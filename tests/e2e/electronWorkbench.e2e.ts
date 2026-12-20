@@ -123,9 +123,75 @@ function extractCharId(promptText: string, name: string): string | null {
   return reverse ? reverse[1]! : null;
 }
 
-function pickStructuredJson(promptText: string): string {
+function pickStructuredJson(
+  promptText: string,
+  state: { ch3CriticCalls: number }
+): string {
   if (promptText.includes('【任务模式】') && promptText.includes('【需要改写的选中原文】')) {
     return '```markdown\n他右腕的旧疤如烙铁般滚烫，无形的账册正缓缓翻页。\n```';
+  }
+  if (promptText.includes('world_rules') && promptText.includes('core_characters') && promptText.includes('master_outline')) {
+    return JSON.stringify({
+      world_rules: {
+        era_and_geography: '寒潮纪元，东海群岛孤舟漂泊。',
+        power_or_tech_system: [
+          { tier_order: 1, name: '听潮境', capability_boundary: '感应三里暗流', scarce_resource: '潮珠' }
+        ],
+        factions: [{ name: '渡海盟', alignment: '中立', core_interest: '护航商道', keys: ['渡海盟'] }],
+        hard_taboos: ['不可逆潮强渡']
+      },
+      core_characters: [
+        {
+          name: '顾舟',
+          aliases: ['孤客'],
+          role_tier: 'protagonist',
+          personality: '沉静坚韧',
+          speech_style: '话少而准',
+          initial_location: '青石港',
+          initial_power_realm: '听潮初期',
+          core_motivation: '寻回沉船海图',
+          secret: '怀藏半枚铜罗盘',
+          arc_goal: '重开东海航路'
+        }
+      ],
+      master_outline: {
+        logline: '孤舟少年顾舟追索父亲遗落的海图。',
+        central_conflict: '迷雾封海与旧盟分裂。',
+        volumes: [
+          {
+            volume_index: 1,
+            title: '青石启航',
+            estimated_chapters: 2,
+            arc_goal: '夺回铜罗盘并出海',
+            protagonist_growth: '初入听潮境',
+            key_foreshadowing_to_plant: ['半枚铜罗盘'],
+            transition_hook: '雾中现黑帆船影'
+          }
+        ]
+      }
+    });
+  }
+  if (promptText.includes('featured_character_names') && promptText.includes('foreshadowing_actions')) {
+    return JSON.stringify({
+      chapters: [
+        {
+          chapter_index: 1,
+          title: '潮起青石',
+          outline_brief: '顾舟在港市识破暗算，护住铜罗盘。',
+          featured_character_names: ['顾舟'],
+          chapter_hook: '夜半港灯熄灭',
+          foreshadowing_actions: []
+        },
+        {
+          chapter_index: 2,
+          title: '夜帆入雾',
+          outline_brief: '顾舟趁潮出港，首次感知暗流。',
+          featured_character_names: ['顾舟'],
+          chapter_hook: '黑帆掠过船舷',
+          foreshadowing_actions: []
+        }
+      ]
+    });
   }
   if (promptText.includes('continuity_warning') && promptText.includes('forbidden_spoilers')) {
     return JSON.stringify({
@@ -145,6 +211,31 @@ function pickStructuredJson(promptText: string): string {
     });
   }
   if (promptText.includes('dimension_scores') && promptText.includes('overall_repair_prompt')) {
+    if (promptText.includes('第 3 章')) {
+      state.ch3CriticCalls += 1;
+      if (state.ch3CriticCalls <= 2) {
+        return JSON.stringify({
+          total_score: 60,
+          passed: false,
+          dimension_scores: {
+            world_consistency: 15,
+            character_ooc_and_info_gap: 15,
+            pacing_and_transition: 15,
+            prose_style_and_pov: 15
+          },
+          issues: [
+            {
+              severity: 'critical',
+              category: 'lore_conflict',
+              quote: '青铜秤',
+              explanation: '模拟第3章人工裁决拦截',
+              fix_instruction: '请补充过渡细节或人工放行'
+            }
+          ],
+          overall_repair_prompt: '补充场景过渡并核对设定'
+        });
+      }
+    }
     return JSON.stringify({
       total_score: 91,
       passed: true,
@@ -225,6 +316,7 @@ function pickStructuredJson(promptText: string): string {
 }
 
 async function startMockOpenAiServer(): Promise<{ url: string; close: () => Promise<void> }> {
+  const mockState = { ch3CriticCalls: 0 };
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method !== 'POST' || !req.url?.includes('/chat/completions')) {
       res.writeHead(404);
@@ -299,7 +391,7 @@ async function startMockOpenAiServer(): Promise<{ url: string; close: () => Prom
       return;
     }
 
-    const content = pickStructuredJson(combinedPrompt);
+    const content = pickStructuredJson(combinedPrompt, mockState);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(
       JSON.stringify({
@@ -775,6 +867,49 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     expect(splitEntries.some((e) => e.name === '00-导出清单.txt')).toBe(true);
     expect(splitEntries.some((e) => e.name.endsWith('.epub'))).toBe(true);
 
+    // Custom cover upload validation: reject .gif, reject corrupt .png on export, accept real PNG & clear
+    await window.getByTestId('export-split-volume-checkbox').uncheck();
+    const badGifPath = join(tempUserData, 'bad-cover.gif');
+    writeFileSync(badGifPath, Buffer.from('GIF89a'));
+    await window.getByTestId('export-cover-file-input').setInputFiles(badGifPath);
+    await expect(window.getByText('封面仅支持 PNG 或 JPEG 图片')).toBeVisible();
+
+    const corruptPngPath = join(tempUserData, 'corrupt-cover.png');
+    writeFileSync(
+      corruptPngPath,
+      Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('bad')])
+    );
+    await window.getByTestId('export-cover-file-input').setInputFiles(corruptPngPath);
+    await window.getByTestId('confirm-export-btn').click();
+    await expect(window.getByText(/损坏|不合法/)).toBeVisible();
+
+    await window.getByTestId('export-cover-file-input').setInputFiles(cardPngPath);
+    await expect(window.getByText('已选自定义封面：shenjin-v2.png')).toBeVisible();
+    await window.getByTestId('confirm-export-btn').click();
+    await expect
+      .poll(
+        () =>
+          app.evaluate(() =>
+            ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter(
+              (f) => f.endsWith('.epub')
+            )
+          ),
+        { timeout: 10_000 }
+      )
+      .toHaveLength(2);
+    const allEpubFiles = await app.evaluate(() =>
+      ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter((f) =>
+        f.endsWith('.epub')
+      )
+    );
+    const customEpubPath = allEpubFiles[allEpubFiles.length - 1]!;
+    const customEpubEntries = listZipEntriesWithData(readFileSync(customEpubPath));
+    const uploadedCoverBytes = readFileSync(cardPngPath);
+    expect(customEpubEntries.find((e) => e.name === 'OEBPS/cover.png')!.data.equals(uploadedCoverBytes)).toBe(true);
+    expect(customEpubEntries.find((e) => e.name === 'OEBPS/cover.xhtml')!.data.toString('utf8')).not.toContain('cover-overlay');
+    await window.getByLabel('清除自定义封面').click();
+    await expect(window.getByText(/默认自动生成体裁配色典雅封面/)).toBeVisible();
+
     // Close export modal before rollback & secondary UI checks
     await window.getByLabel('关闭导出弹窗').click();
 
@@ -825,12 +960,26 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.getByRole('button', { name: '删除供应商 Temp Delete' }).click();
     await expect(window.getByTestId('provider-card-temp-del')).toHaveCount(0);
 
-    // Book isolation check: create second book & switch back
+    // Verify Factory target volume select shows clean localized label without raw "(approved)"
+    await window.getByTestId('nav-factory').click();
+    await expect(window.locator('label:has-text("目标卷") + div select')).not.toContainText('(approved)');
+
+    // Book isolation check: create second book, run Architect AI blueprint + volume chapters, then switch back
     await window.getByTestId('open-book-manager-btn').click();
     await window.getByTestId('new-book-title').fill('孤舟记');
     await window.getByTestId('create-book-submit').click();
     await expect(window.getByTestId('open-book-manager-btn')).toContainText('孤舟记');
     await expect(window.getByText('共 0 卷 · 0 章')).toBeVisible();
+
+    await window.getByTestId('nav-architect').click();
+    await window.getByPlaceholder(/凡人炼气士在寿命折损/).fill('少年持半枚铜罗盘漂泊东海寻回父亲海图。');
+    await window.getByRole('button', { name: '生成顶层蓝图' }).click();
+    await expect(window.getByRole('heading', { name: '第1卷《青石启航》' })).toBeVisible();
+    await window.getByTestId('approve-master-outline-btn').click();
+    await expect(window.getByText('总纲已批准锁定').first()).toBeVisible();
+    await window.getByRole('button', { name: 'AI 生成批章细纲' }).click();
+    await expect(window.getByText('潮起青石')).toBeVisible();
+
     await window.getByTestId('open-book-manager-btn').click();
     await window.getByRole('button', { name: /烬火问天录/ }).click();
     await expect(window.getByTestId('open-book-manager-btn')).toContainText('烬火问天录');
@@ -844,6 +993,17 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.getByTestId('studio-prose-textarea').fill(`${curVal}\n\n（人工补充句）`);
     await window.getByTestId('save-chapter-btn').click();
     await expect(window.getByText('正文已保存为人工修订版本')).toBeVisible();
+
+    // 8d. Studio single-chapter run -> paused_critic -> Inspector force-approve & targeted retry
+    await window.getByTestId('studio-chapter-item-3').click();
+    await window.getByTestId('run-single-chapter-btn').click();
+    await expect(window.getByTestId('studio-chapter-item-3')).toContainText('质检暂停', { timeout: 15_000 });
+    await window.getByTestId('inspector-tab-critic').click();
+    await expect(window.getByTestId('critic-report-panel')).toContainText('未通过拦截');
+    await window.getByRole('button', { name: '忽略并放行' }).click();
+    await expect(window.getByText('已忽略告警并放行第3章')).toBeVisible();
+    await window.getByRole('button', { name: '定向返修' }).click();
+    await expect(window.getByText(/已按质检意见完成定向返修并定稿/)).toBeVisible({ timeout: 15_000 });
 
     // 9. Right-click rollback confirmation dialog on Chapter 2
     await window.getByTestId('nav-studio').click();

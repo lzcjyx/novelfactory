@@ -13,6 +13,43 @@ import {
   parsePngChunks
 } from '@main/infra/formats';
 
+const RFC4122_URN_UUID_RE =
+  /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Lightweight strict XML tag-nesting & entity well-formedness checker for unit tests
+ * (external .NET XmlReader verification is also run separately).
+ */
+function assertWellFormedXml(xml: string, label: string): void {
+  expect(xml, `${label} forbidden control char`).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+  // Check raw unescaped `&` (allow only standard XML entities or numeric char refs)
+  expect(xml, `${label} unescaped ampersand`).not.toMatch(
+    /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/
+  );
+
+  // Strip XML declaration, DOCTYPE, and comments before tag stack verification
+  const body = xml
+    .replace(/<\?xml[\s\S]*?\?>/g, '')
+    .replace(/<!DOCTYPE[^>]*>/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  const stack: string[] = [];
+  const tagRe = /<(\/?)([A-Za-z_][\w:.-]*)(?:\s[^<>]*?)?(\/?)>/g;
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(body)) !== null) {
+    const isClose = match[1] === '/';
+    const name = match[2]!;
+    const isSelfClosing = match[3] === '/';
+    if (isSelfClosing) continue;
+    if (isClose) {
+      const popped = stack.pop();
+      expect(popped, `${label} mismatched close tag </${name}> (top=${popped})`).toBe(name);
+    } else {
+      stack.push(name);
+    }
+  }
+  expect(stack, `${label} unclosed tags`).toEqual([]);
+}
+
 interface ParsedZipEntry {
   name: string;
   method: number;
@@ -316,9 +353,12 @@ describe('Manuscript Exporter (MD / TXT / EPUB 3 Cover+TOC / Split-Volume ZIP)',
     expect(nav).toContain('epub:type="landmarks"');
     expect(nav).toContain('epub:type="bodymatter" href="vol_0001.xhtml"');
 
-    // EPUB 2 toc.ncx matches book ID & volume nesting
+    // EPUB 2 toc.ncx matches book ID (valid RFC 4122 urn:uuid:) & volume nesting
     const ncx = entries.find((e) => e.name === 'OEBPS/toc.ncx')!.data.toString('utf8');
-    expect(ncx).toContain('content="urn:uuid:b-exp"');
+    const opfIdMatch = opf.match(/<dc:identifier[^>]*>([^<]+)<\/dc:identifier>/);
+    expect(opfIdMatch).not.toBeNull();
+    expect(opfIdMatch![1]).toMatch(RFC4122_URN_UUID_RE);
+    expect(ncx).toContain(`content="${opfIdMatch![1]}"`);
     expect(ncx).toContain('name="dtb:depth" content="2"');
     expect(ncx).toContain('playOrder="1"');
     expect(ncx).toContain('playOrder="4"');
@@ -333,6 +373,88 @@ describe('Manuscript Exporter (MD / TXT / EPUB 3 Cover+TOC / Split-Volume ZIP)',
     expect(ch1Xml).toContain('<hr />');
     expect(ch1Xml).toContain('<ul><li>铁镐</li><li>残灯</li></ul>');
     expect(ch1Xml).not.toContain('\u0007');
+
+    // Validate every XML/OPF/XHTML/NCX file is well-formed
+    for (const entry of entries) {
+      if (/\.(xml|opf|xhtml|ncx)$/i.test(entry.name)) {
+        assertWellFormedXml(entry.data.toString('utf8'), entry.name);
+      }
+    }
+  });
+
+  it('keeps EPUB XHTML strictly well-formed on tricky Markdown and sanitizes TXT output', () => {
+    const repo = createSeededBook();
+    const nastyProse = [
+      '这里有 ***加粗斜体*** 和 **粗体里的 *斜体** 交叉*。',
+      '行内代码里有星号：`**不是粗体**` 以及 `a * b` 和 `**unclosed` 接 `end**`，还有 **外层 `code` 包裹**。',
+      '# 单行标题紧接正文\n紧跟着的第二行正文不该吞成标题。',
+      '#### 四级标题测试',
+      '> 引用第一行\n非引用正文行',
+      '1. 有序A\n2. 有序B',
+      '```\n<raw> & *not-em*\n```',
+      '控制字符 \u0000\u0007\u0008\u001b 和 3 * 4 * 5 以及 ---'
+    ].join('\n\n');
+
+    const ch = repo.createChapter({
+      id: 'c-nasty',
+      volumeId: 'v1',
+      chapterIndex: 99,
+      title: '边界<测试> & "引号"',
+      outlineBrief: 'edge cases',
+      beatsJson: '[]',
+      activeVersionId: null,
+      status: 'finalized',
+      summaryShort: '',
+      wordCount: 0
+    });
+    const ver = repo.createChapterVersion({
+      id: 'ver-nasty',
+      chapterId: ch.id,
+      source: 'ai_initial',
+      contentMd: nastyProse,
+      contextManifestJson: '{}',
+      criticReportJson: null,
+      modelUsed: 'mock/test',
+      tokenUsageJson: '{}'
+    });
+    repo.setActiveChapterVersion(ch.id, ver.id);
+
+    const epub = exportBookManuscript(repo, {
+      bookId: 'b-exp',
+      format: 'epub',
+      volumeId: 'v1'
+    });
+    const entries = parseAndValidateZip(Buffer.from(epub.contentBase64, 'base64'));
+    for (const entry of entries) {
+      if (/\.(xml|opf|xhtml|ncx)$/i.test(entry.name)) {
+        assertWellFormedXml(entry.data.toString('utf8'), entry.name);
+      }
+    }
+    const chXml = entries.find((e) => e.name === 'OEBPS/ch_0002.xhtml')!.data.toString('utf8');
+    expect(chXml).toContain('<em><strong>加粗斜体</strong></em>');
+    expect(chXml).toContain('<code>**不是粗体**</code>');
+    expect(chXml).toContain('<code>**unclosed</code> 接 <code>end**</code>');
+    expect(chXml).toContain('<strong>外层 <code>code</code> 包裹</strong>');
+    expect(chXml).toContain('<h2>单行标题紧接正文</h2>');
+    expect(chXml).toContain('<p>紧跟着的第二行正文不该吞成标题。</p>');
+    expect(chXml).toContain('<h4>四级标题测试</h4>');
+    expect(chXml).toContain('<blockquote><p>引用第一行</p></blockquote>');
+    expect(chXml).toContain('<p>非引用正文行</p>');
+    expect(chXml).toContain('<ol><li>有序A</li><li>有序B</li></ol>');
+    expect(chXml).toContain('<pre><code>&lt;raw&gt; &amp; *not-em*</code></pre>');
+    expect(chXml).toContain('3 * 4 * 5');
+
+    const txt = exportBookManuscript(repo, {
+      bookId: 'b-exp',
+      format: 'txt',
+      volumeId: 'v1'
+    });
+    const txtContent = Buffer.from(txt.contentBase64, 'base64').toString('utf8');
+    expect(txtContent).toContain('3 * 4 * 5');
+    expect(txtContent).toContain('**不是粗体**');
+    expect(txtContent).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+    expect(txtContent).not.toContain('#### ');
+    expect(txtContent).toContain('四级标题测试');
   });
 
   it('supports custom JPEG/PNG covers and rejects mismatched or corrupt cover data', () => {
@@ -369,6 +491,20 @@ describe('Manuscript Exporter (MD / TXT / EPUB 3 Cover+TOC / Split-Volume ZIP)',
         coverImageBase64: Buffer.from('not-an-image').toString('base64')
       })
     ).toThrow(/PNG|JPEG/);
+
+    // Valid PNG 8-byte signature followed by corrupt/truncated body must be rejected
+    const corruptPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from('corrupt-png-payload')
+    ]);
+    expect(() =>
+      exportBookManuscript(repo, {
+        bookId: 'b-exp',
+        format: 'epub',
+        coverImageBase64: corruptPng.toString('base64'),
+        coverImageMimeType: 'image/png'
+      })
+    ).toThrow(/损坏|不合法/);
   });
 
   it('exports split-volume ZIP bundles for MD, TXT, and nested EPUB 3 volumes', () => {
@@ -408,12 +544,15 @@ describe('Manuscript Exporter (MD / TXT / EPUB 3 Cover+TOC / Split-Volume ZIP)',
     expect(vol1EpubEntries[0]?.name).toBe('mimetype');
     expect(vol1EpubEntries[0]?.method).toBe(0);
     const vol1Opf = vol1EpubEntries.find((e) => e.name === 'OEBPS/content.opf')!.data.toString('utf8');
-    expect(vol1Opf).toContain('urn:uuid:b-exp:vol-1');
+    const vol1Id = vol1Opf.match(/<dc:identifier[^>]*>([^<]+)<\/dc:identifier>/)?.[1];
+    expect(vol1Id).toMatch(RFC4122_URN_UUID_RE);
     expect(vol1EpubEntries.some((e) => e.name === 'OEBPS/cover.png')).toBe(true);
 
     const vol2EpubEntries = parseAndValidateZip(epubBundleEntries[2]!.data);
     const vol2Opf = vol2EpubEntries.find((e) => e.name === 'OEBPS/content.opf')!.data.toString('utf8');
-    expect(vol2Opf).toContain('urn:uuid:b-exp:vol-2');
+    const vol2Id = vol2Opf.match(/<dc:identifier[^>]*>([^<]+)<\/dc:identifier>/)?.[1];
+    expect(vol2Id).toMatch(RFC4122_URN_UUID_RE);
+    expect(vol2Id).not.toBe(vol1Id);
     const vol2Nav = vol2EpubEntries.find((e) => e.name === 'OEBPS/nav.xhtml')!.data.toString('utf8');
     expect(vol2Nav).toContain('第2章 雪夜来客');
     expect(vol2Nav).not.toContain('残秤醒来');

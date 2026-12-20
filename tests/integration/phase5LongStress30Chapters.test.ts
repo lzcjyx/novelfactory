@@ -572,6 +572,20 @@ describe('Phase 5 Simulated 30-Chapter (~100k-char) Consistency & Stress Test', 
     const vols = repo.listVolumes('book-stress');
     expect(vols.every((v) => v.summaryText.length > 0)).toBe(true);
 
+    // Verify budget ceiling across ALL 30 chapters and rolling summaries on ch30
+    for (const ch of allChapters) {
+      const ver = repo.getChapterVersion(ch.activeVersionId!)!;
+      const manifest = JSON.parse(ver.contextManifestJson) as ContextManifest;
+      expect(manifest.totalUsedTokens, `ch${ch.chapterIndex} budget`).toBeLessThanOrEqual(16_000);
+      expect(manifest.retrievalMode).toBe('fts_fallback');
+    }
+    const ch30 = allChapters.find((c) => c.chapterIndex === 30)!;
+    const ch30Manifest = JSON.parse(
+      repo.getChapterVersion(ch30.activeVersionId!)!.contextManifestJson
+    ) as ContextManifest;
+    expect(ch30Manifest.rollingSummaries.volumeSummaries).toEqual([1, 2]);
+    expect(ch30Manifest.rollingSummaries.arcChunks.length).toBeGreaterThanOrEqual(2);
+
     // Verify Mode B recall of ch1 planted foreshadowing/item at ch25-28
     const ch26 = allChapters.find((c) => c.chapterIndex === 26)!;
     const ch26Ver = repo.getChapterVersion(ch26.activeVersionId!)!;

@@ -448,7 +448,7 @@ export function FactoryView() {
                   >
                     {bookState.volumes.map((v) => (
                       <option key={v.id} value={v.id}>
-                        第{v.volumeIndex}卷 {v.title} ({v.outlineStatus})
+                        第{v.volumeIndex}卷 {v.title}
                       </option>
                     ))}
                   </select>

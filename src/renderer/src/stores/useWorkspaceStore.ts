@@ -248,12 +248,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         ? [...state.pipelineRuns].sort((a, b) => b.updatedAt - a.updatedAt)[0]!
         : null;
 
+    const nextRun = latestRun ?? get().liveRun;
+    const nextStage =
+      latestRun && latestRun.status !== 'running'
+        ? latestRun.currentStage
+        : get().liveStage ?? latestRun?.currentStage ?? null;
+
     set({
       bookState: state,
       selectedVolumeId: nextVolId,
       selectedChapterId: nextChId,
       selectedCharacterId: nextCharId,
-      liveRun: latestRun ?? get().liveRun
+      liveRun: nextRun,
+      liveStage: nextStage
     });
 
     await get().refreshBooks();

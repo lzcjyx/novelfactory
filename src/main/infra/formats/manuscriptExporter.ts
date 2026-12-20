@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { deflateRawSync, deflateSync } from 'node:zlib';
 import type { BookRepositoryPort } from '@main/domain/ports';
 import { GENRE_PRESETS } from '@shared/presets/genres';
@@ -8,7 +9,7 @@ import type {
   ManuscriptExportResult,
   VolumeRecord
 } from '@shared/types/domain';
-import { computePngChunkCrc, crc32 } from './charaCardV2';
+import { computePngChunkCrc, crc32, parsePngChunks } from './charaCardV2';
 
 export interface ExportManuscriptOptions {
   bookId: string;
@@ -50,9 +51,14 @@ const MAX_CUSTOM_COVER_BYTES = 10 * 1024 * 1024;
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DEFAULT_AUTHOR = 'AI Novel Factory';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function stripControlChars(raw: string): string {
+  return raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+}
+
 function escapeXml(raw: string): string {
-  return raw
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+  return stripControlChars(raw)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -60,11 +66,218 @@ function escapeXml(raw: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function toUrnUuid(seed: string, existingUuid?: string): string {
+  if (existingUuid && UUID_REGEX.test(existingUuid)) {
+    return `urn:uuid:${existingUuid.toLowerCase()}`;
+  }
+  const hash = createHash('sha256').update(seed, 'utf8').digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x50; // RFC 4122 v5-shaped version nibble
+  hash[8] = (hash[8]! & 0x3f) | 0x80; // RFC 4122 variant 10xx
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `urn:uuid:${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+function isWhitespaceChar(ch: string | undefined): boolean {
+  return ch === undefined || /\s/.test(ch);
+}
+
+/**
+ * Balanced stack-based `*` emphasis renderer operating on already XML-escaped text.
+ * Guarantees strictly nested, well-formed XHTML tags (`<strong>`/`<em>`) even for
+ * `***bold-italic***` or overlapping delimiters, and leaves spaced asterisks untouched.
+ */
+function renderEmphasisSegment(escaped: string): string {
+  const tokens: Array<{ count: number; canOpen: boolean; canClose: boolean; outIdx: number }> = [];
+  const pieces: string[] = [];
+
+  let i = 0;
+  while (i < escaped.length) {
+    if (escaped[i] !== '*') {
+      const start = i;
+      while (i < escaped.length && escaped[i] !== '*') i += 1;
+      pieces.push(escaped.slice(start, i));
+      continue;
+    }
+    const start = i;
+    while (i < escaped.length && escaped[i] === '*') i += 1;
+    const count = i - start;
+    const prev = start > 0 ? escaped[start - 1] : undefined;
+    const next = i < escaped.length ? escaped[i] : undefined;
+    tokens.push({
+      count,
+      canOpen: !isWhitespaceChar(next),
+      canClose: !isWhitespaceChar(prev),
+      outIdx: pieces.length
+    });
+    pieces.push(escaped.slice(start, i));
+  }
+
+  const remaining = tokens.map((d) => d.count);
+  const openTags = tokens.map(() => '');
+  const closeTags = tokens.map(() => '');
+  const stack: number[] = [];
+
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const token = tokens[idx]!;
+    if (token.canClose && remaining[idx]! > 0) {
+      while (remaining[idx]! > 0) {
+        let matchStackPos = -1;
+        for (let s = stack.length - 1; s >= 0; s -= 1) {
+          if (remaining[stack[s]!]! > 0) {
+            matchStackPos = s;
+            break;
+          }
+        }
+        if (matchStackPos < 0) break;
+
+        const opIdx = stack[matchStackPos]!;
+        const useStrong = remaining[opIdx]! >= 2 && remaining[idx]! >= 2;
+        const step = useStrong ? 2 : 1;
+        const tag = useStrong ? 'strong' : 'em';
+
+        // Discard unclosed inner openers so tag intervals never cross.
+        while (stack.length - 1 > matchStackPos) {
+          stack.pop();
+        }
+
+        openTags[opIdx] = `<${tag}>${openTags[opIdx]}`;
+        closeTags[idx] = `${closeTags[idx]}</${tag}>`;
+        remaining[opIdx]! -= step;
+        remaining[idx]! -= step;
+        if (remaining[opIdx]! === 0) {
+          stack.pop();
+        }
+      }
+    }
+    if (token.canOpen && remaining[idx]! > 0) {
+      stack.push(idx);
+    }
+  }
+
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    pieces[tokens[idx]!.outIdx] = `${closeTags[idx]}${'*'.repeat(remaining[idx]!)}${openTags[idx]}`;
+  }
+  return pieces.join('');
+}
+
+function tokenizeInlineCode(raw: string): {
+  masked: string;
+  restore: (text: string, renderCode: (code: string) => string) => string;
+} {
+  let sentinel = 'NFCODEPH';
+  while (raw.includes(sentinel)) {
+    sentinel += 'X';
+  }
+  const codes: string[] = [];
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < raw.length) {
+    const tick = raw.indexOf('`', i);
+    if (tick === -1) {
+      out.push(raw.slice(i));
+      break;
+    }
+    let tickEnd = tick;
+    while (tickEnd < raw.length && raw[tickEnd] === '`') tickEnd += 1;
+    const fence = raw.slice(tick, tickEnd);
+    let closePos = -1;
+    let search = tickEnd;
+    while (search < raw.length) {
+      const next = raw.indexOf(fence, search);
+      if (next === -1) break;
+      const beforeOk = raw[next - 1] !== '`';
+      const afterOk = raw[next + fence.length] !== '`';
+      if (beforeOk && afterOk) {
+        closePos = next;
+        break;
+      }
+      search = next + 1;
+      while (search < raw.length && raw[search] === '`') search += 1;
+    }
+    const codeBody = closePos === -1 ? '' : raw.slice(tickEnd, closePos);
+    if (closePos === -1 || codeBody.length === 0) {
+      out.push(raw.slice(i, tickEnd));
+      i = tickEnd;
+    } else {
+      out.push(raw.slice(i, tick));
+      const tokenId = codes.length;
+      codes.push(codeBody);
+      out.push(`${sentinel}${tokenId}END`);
+      i = closePos + fence.length;
+    }
+  }
+
+  const restoreRegex = new RegExp(`${sentinel}(\\d+)END`, 'g');
+  return {
+    masked: out.join(''),
+    restore: (text, renderCode) =>
+      text.replace(restoreRegex, (_m, idxStr: string) => renderCode(codes[Number(idxStr)]!))
+  };
+}
+
 function renderInlineMarkdownXhtml(raw: string): string {
-  return escapeXml(raw)
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
+  const cleaned = stripControlChars(raw);
+  const { masked, restore } = tokenizeInlineCode(cleaned);
+  const rendered = renderEmphasisSegment(escapeXml(masked));
+  return restore(rendered, (code) => `<code>${escapeXml(code)}</code>`);
+}
+
+function stripEmphasisMarkersForTxt(raw: string): string {
+  const tokens: Array<{ count: number; canOpen: boolean; canClose: boolean; outIdx: number }> = [];
+  const pieces: string[] = [];
+
+  let i = 0;
+  while (i < raw.length) {
+    if (raw[i] !== '*') {
+      const start = i;
+      while (i < raw.length && raw[i] !== '*') i += 1;
+      pieces.push(raw.slice(start, i));
+      continue;
+    }
+    const start = i;
+    while (i < raw.length && raw[i] === '*') i += 1;
+    const prev = start > 0 ? raw[start - 1] : undefined;
+    const next = i < raw.length ? raw[i] : undefined;
+    tokens.push({
+      count: i - start,
+      canOpen: !isWhitespaceChar(next),
+      canClose: !isWhitespaceChar(prev),
+      outIdx: pieces.length
+    });
+    pieces.push(raw.slice(start, i));
+  }
+
+  const remaining = tokens.map((d) => d.count);
+  const stack: number[] = [];
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const token = tokens[idx]!;
+    if (token.canClose && remaining[idx]! > 0) {
+      while (remaining[idx]! > 0) {
+        let matchStackPos = -1;
+        for (let s = stack.length - 1; s >= 0; s -= 1) {
+          if (remaining[stack[s]!]! > 0) {
+            matchStackPos = s;
+            break;
+          }
+        }
+        if (matchStackPos < 0) break;
+        const opIdx = stack[matchStackPos]!;
+        const step = remaining[opIdx]! >= 2 && remaining[idx]! >= 2 ? 2 : 1;
+        while (stack.length - 1 > matchStackPos) stack.pop();
+        remaining[opIdx]! -= step;
+        remaining[idx]! -= step;
+        if (remaining[opIdx]! === 0) stack.pop();
+      }
+    }
+    if (token.canOpen && remaining[idx]! > 0) {
+      stack.push(idx);
+    }
+  }
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    pieces[tokens[idx]!.outIdx] = '*'.repeat(remaining[idx]!);
+  }
+  return pieces.join('');
 }
 
 function sanitizeFileSlug(title: string, maxLen = 60): string {
@@ -78,57 +291,134 @@ function sanitizeFileSlug(title: string, maxLen = 60): string {
 }
 
 function stripMarkdownForTxt(md: string): string {
-  return md
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/\*(.*?)\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/^>\s?/gm, '')
-    .replace(/\r\n/g, '\n')
-    .trim();
+  const lines = stripControlChars(md).replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let inFence = false;
+
+  for (const line of lines) {
+    if (/^```/.test(line.trim())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+    if (/^(?:[-*_]\s*){3,}$/.test(line.trim())) {
+      out.push('----------------------------------------');
+      continue;
+    }
+    const strippedLine = line
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^>\s?/, '');
+    const { masked, restore } = tokenizeInlineCode(strippedLine);
+    out.push(restore(stripEmphasisMarkersForTxt(masked), (code) => code));
+  }
+
+  return out.join('\n').trim();
+}
+
+function isHorizontalRuleLine(line: string): boolean {
+  return /^(?:[-*_]\s*){3,}$/.test(line.trim());
 }
 
 function markdownToXhtmlParagraphs(md: string): string {
-  const blocks = md
-    .replace(/\r\n/g, '\n')
-    .split(/\n{2,}/)
-    .map((block) => block.trim())
-    .filter((block) => block.length > 0);
+  const lines = stripControlChars(md).replace(/\r\n/g, '\n').split('\n');
+  const htmlBlocks: string[] = [];
+  let i = 0;
 
-  if (blocks.length === 0) {
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (line.trim().length === 0) {
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block
+    if (/^```/.test(line.trim())) {
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !/^```/.test(lines[i]!.trim())) {
+        codeLines.push(escapeXml(lines[i]!));
+        i += 1;
+      }
+      if (i < lines.length) i += 1; // consume closing fence
+      htmlBlocks.push(`<pre><code>${codeLines.join('\n')}</code></pre>`);
+      continue;
+    }
+
+    // Horizontal rule
+    if (isHorizontalRuleLine(line)) {
+      htmlBlocks.push('<hr />');
+      i += 1;
+      continue;
+    }
+
+    // ATX heading (single line only; `#` maps to `<h2>` since chapter title is `<h1>`)
+    const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
+    if (headingMatch) {
+      const level = Math.min(6, Math.max(2, headingMatch[1]!.length));
+      htmlBlocks.push(`<h${level}>${renderInlineMarkdownXhtml(headingMatch[2]!)}</h${level}>`);
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (line.startsWith('>')) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && lines[i]!.startsWith('>')) {
+        quoteLines.push(renderInlineMarkdownXhtml(lines[i]!.replace(/^>\s?/, '')));
+        i += 1;
+      }
+      htmlBlocks.push(`<blockquote><p>${quoteLines.join('<br/>')}</p></blockquote>`);
+      continue;
+    }
+
+    // Unordered list
+    if (/^[-*+]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i]!)) {
+        items.push(`<li>${renderInlineMarkdownXhtml(lines[i]!.replace(/^[-*+]\s+/, ''))}</li>`);
+        i += 1;
+      }
+      htmlBlocks.push(`<ul>${items.join('')}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i]!)) {
+        items.push(`<li>${renderInlineMarkdownXhtml(lines[i]!.replace(/^\d+[.)]\s+/, ''))}</li>`);
+        i += 1;
+      }
+      htmlBlocks.push(`<ol>${items.join('')}</ol>`);
+      continue;
+    }
+
+    // Regular paragraph (stop before next blank line or block-level construct)
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i]!.trim().length > 0 &&
+      !/^```/.test(lines[i]!.trim()) &&
+      !isHorizontalRuleLine(lines[i]!) &&
+      !/^#{1,6}\s+/.test(lines[i]!) &&
+      !lines[i]!.startsWith('>') &&
+      !/^[-*+]\s+/.test(lines[i]!) &&
+      !/^\d+[.)]\s+/.test(lines[i]!)
+    ) {
+      paraLines.push(renderInlineMarkdownXhtml(lines[i]!));
+      i += 1;
+    }
+    htmlBlocks.push(`<p>${paraLines.join('<br/>')}</p>`);
+  }
+
+  if (htmlBlocks.length === 0) {
     return '<p>（本章暂无正文）</p>';
   }
 
-  return blocks
-    .map((block) => {
-      if (/^[-*_]{3,}$/.test(block)) {
-        return '<hr />';
-      }
-      if (block.startsWith('### ')) {
-        return `<h3>${renderInlineMarkdownXhtml(block.slice(4))}</h3>`;
-      }
-      if (block.startsWith('## ')) {
-        return `<h2>${renderInlineMarkdownXhtml(block.slice(3))}</h2>`;
-      }
-      if (block.startsWith('# ')) {
-        return `<h2>${renderInlineMarkdownXhtml(block.slice(2))}</h2>`;
-      }
-      const lines = block.split('\n');
-      if (lines.every((line) => line.startsWith('>'))) {
-        const quoted = lines.map((line) =>
-          renderInlineMarkdownXhtml(line.replace(/^>\s?/, ''))
-        );
-        return `<blockquote><p>${quoted.join('<br/>')}</p></blockquote>`;
-      }
-      if (lines.every((line) => /^[-*]\s+/.test(line))) {
-        const items = lines
-          .map((line) => `<li>${renderInlineMarkdownXhtml(line.replace(/^[-*]\s+/, ''))}</li>`)
-          .join('');
-        return `<ul>${items}</ul>`;
-      }
-      return `<p>${lines.map((line) => renderInlineMarkdownXhtml(line)).join('<br/>')}</p>`;
-    })
-    .join('\n    ');
+  return htmlBlocks.join('\n    ');
 }
 
 function buildPngChunk(type: string, data: Buffer): Buffer {
@@ -296,9 +586,15 @@ function resolveCoverAsset(
     throw new Error('声明为 JPEG 的封面文件头不匹配。');
   }
 
-  return detectedPng
-    ? { bytes, ext: 'png', mimeType: 'image/png', isCustom: true }
-    : { bytes, ext: 'jpg', mimeType: 'image/jpeg', isCustom: true };
+  if (detectedPng) {
+    try {
+      parsePngChunks(bytes, { verifyCrc: true });
+    } catch {
+      throw new Error('自定义 PNG 封面文件已损坏或结构不合法。');
+    }
+    return { bytes, ext: 'png', mimeType: 'image/png', isCustom: true };
+  }
+  return { bytes, ext: 'jpg', mimeType: 'image/jpeg', isCustom: true };
 }
 
 /**
@@ -915,7 +1211,7 @@ export function exportBookManuscript(
           authorName,
           displayTitle: book.title,
           subtitle: `第${group.volume.volumeIndex}卷 ${group.volume.title}`,
-          bookIdentifier: `urn:uuid:${book.id}:vol-${group.volume.volumeIndex}`,
+          bookIdentifier: toUrnUuid(`novelfactory:${book.id}:vol-${group.volume.volumeIndex}`),
           coverAsset: coverAsset!,
           totalChapters: group.chapters.length,
           totalWords: group.wordCount
@@ -1014,8 +1310,8 @@ export function exportBookManuscript(
       ? `第${singleGroup.volume.volumeIndex}卷 ${singleGroup.volume.title}`
       : undefined,
     bookIdentifier: singleGroup
-      ? `urn:uuid:${book.id}:vol-${singleGroup.volume.volumeIndex}`
-      : `urn:uuid:${book.id}`,
+      ? toUrnUuid(`novelfactory:${book.id}:vol-${singleGroup.volume.volumeIndex}`)
+      : toUrnUuid(`novelfactory:${book.id}`, book.id),
     coverAsset: coverAsset!,
     totalChapters: chapters.length,
     totalWords
