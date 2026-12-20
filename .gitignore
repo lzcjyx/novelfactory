@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+out/
+dist/
+release/
+.vite/
+coverage/
+test-results/
+playwright-report/
+
+# Local SQLite databases & user novel data
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+userData/
+
+# Secrets & environment variables
+.env
+.env.*
+!.env.example
+
+# Internal development & planning docs (never push to GitHub)
+_dev_docs/
+_planning/
+docs/internal/
+*.plan.md
+*.spec.md
+SPEC.md
+PLAN.md
+PROMPTS.md
+REPO_HYGIENE.md
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

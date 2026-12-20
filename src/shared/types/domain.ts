@@ -1,0 +1,905 @@
+export type GenrePresetId =
+  | 'cn_xuanhuan'
+  | 'cn_urban'
+  | 'scifi'
+  | 'mystery'
+  | 'cn_romance';
+
+export type PovMode = 'third_limited' | 'first_person' | 'third_omniscient';
+
+export type ApprovalStatus = 'draft' | 'approved' | 'completed';
+
+export type ChapterStatus =
+  | 'planned'
+  | 'generating'
+  | 'critic_paused'
+  | 'approved'
+  | 'finalized';
+
+export type PipelineStage =
+  | 'beat'
+  | 'assemble'
+  | 'write'
+  | 'critic'
+  | 'extract';
+
+export type PipelineRunStatus =
+  | 'running'
+  | 'paused_critic'
+  | 'paused_budget'
+  | 'paused_user'
+  | 'failed'
+  | 'completed';
+
+export type AgentRole =
+  | 'architect'
+  | 'planner'
+  | 'writer'
+  | 'critic'
+  | 'extractor';
+
+export type RoleTier = 'protagonist' | 'major' | 'supporting' | 'antagonist';
+
+export type ChapterVersionSource =
+  | 'ai_initial'
+  | 'critic_rewrite'
+  | 'human_edit'
+  | 'partial_regen';
+
+export type LoreCategory =
+  | 'faction'
+  | 'location'
+  | 'magic_tech'
+  | 'item'
+  | 'history'
+  | 'rule';
+
+export type ForeshadowingImportance = 'main_arc' | 'sub_plot' | 'flavor';
+
+export type ForeshadowingStatus = 'open' | 'hinted' | 'resolved' | 'abandoned';
+
+export type MemoryChunkSourceType = 'chapter_prose' | 'chapter_summary' | 'lore';
+
+export type ProviderType =
+  | 'gemini'
+  | 'deepseek'
+  | 'openai'
+  | 'openrouter'
+  | 'siliconflow'
+  | 'ollama'
+  | 'openai_compatible';
+
+export type ThinkingLevelOption =
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh';
+
+export interface ThinkingOptions {
+  enabled?: boolean;
+  level?: ThinkingLevelOption;
+  budgetTokens?: number;
+}
+
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+}
+
+export interface ModelPricing {
+  inputPerMillionUsd: number;
+  outputPerMillionUsd: number;
+  cachedInputPerMillionUsd?: number;
+}
+
+export interface ProviderProfileMeta {
+  id: string;
+  name: string;
+  providerType: ProviderType;
+  baseUrl: string | null;
+  hasApiKey: boolean;
+  apiKeyMasked: string | null;
+  timeoutMs: number;
+  extraHeaders: Record<string, string>;
+  isEnabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ModelBinding {
+  providerId: string;
+  model: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  thinking?: ThinkingOptions;
+}
+
+export interface AgentRouteConfig {
+  role: AgentRole;
+  primary: ModelBinding;
+  fallback?: ModelBinding;
+}
+
+export interface BookIndexRecord {
+  id: string;
+  title: string;
+  slug: string;
+  dbPath: string;
+  genrePreset: GenrePresetId;
+  targetTotalWords: number;
+  wordCount: number;
+  lastOpenedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UsageLogRecord {
+  id: string;
+  bookId: string | null;
+  chapterId: string | null;
+  pipelineRunId: string | null;
+  agentRole: AgentRole | 'embedding' | 'connection_test';
+  providerId: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  durationMs: number;
+  success: boolean;
+  errorCode: string | null;
+  createdAt: number;
+}
+
+export interface BookRecord {
+  id: string;
+  title: string;
+  genrePreset: GenrePresetId;
+  povMode: PovMode;
+  targetTotalWords: number;
+  targetChapterWords: number;
+  worldRulesJson: string;
+  masterOutlineJson: string;
+  masterOutlineStatus: 'draft' | 'approved';
+  styleProfileJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface VolumeRecord {
+  id: string;
+  bookId: string;
+  volumeIndex: number;
+  title: string;
+  arcGoal: string;
+  outlineJson: string;
+  outlineStatus: ApprovalStatus;
+  summaryText: string;
+  budgetLimitUsd: number | null;
+}
+
+export interface ChapterRecord {
+  id: string;
+  volumeId: string;
+  chapterIndex: number;
+  title: string;
+  outlineBrief: string;
+  beatsJson: string;
+  activeVersionId: string | null;
+  status: ChapterStatus;
+  summaryShort: string;
+  wordCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChapterVersionRecord {
+  id: string;
+  chapterId: string;
+  versionNo: number;
+  source: ChapterVersionSource;
+  contentMd: string;
+  contextManifestJson: string;
+  criticReportJson: string | null;
+  modelUsed: string;
+  tokenUsageJson: string;
+  createdAt: number;
+}
+
+export interface CharacterRecord {
+  id: string;
+  name: string;
+  aliasesJson: string;
+  roleTier: RoleTier;
+  coreCardV2Json: string;
+  avatarPng: Uint8Array | null;
+  arcPlanJson: string;
+  isActive: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CharacterSnapshotRecord {
+  id: string;
+  characterId: string;
+  effectiveChapterIndex: number;
+  location: string;
+  powerRealm: string;
+  physicalMentalStatus: string;
+  inventoryJson: string;
+  relationshipsJson: string;
+  knownSecretsJson: string;
+  isAlive: boolean;
+  sourceChapterId: string | null;
+  createdAt: number;
+}
+
+export interface LoreEntryRecord {
+  id: string;
+  category: LoreCategory;
+  title: string;
+  keysJson: string;
+  secondaryKeysJson: string;
+  content: string;
+  constant: boolean;
+  selective: boolean;
+  insertionOrder: number;
+  tokenEstimate: number;
+  unlockedChapterIndex: number;
+  enabled: boolean;
+  ownerCharacterId?: string | null;
+  v2MetaJson?: string;
+}
+
+export interface ForeshadowingRecord {
+  id: string;
+  title: string;
+  description: string;
+  importance: ForeshadowingImportance;
+  plantedChapterIndex: number;
+  targetResolveVolume: number | null;
+  resolvedChapterIndex: number | null;
+  status: ForeshadowingStatus;
+  relatedCharacterIdsJson: string;
+  lastReferencedChapter: number;
+}
+
+export interface TimelineEventRecord {
+  id: string;
+  chapterIndex: number;
+  storyTimeLabel: string;
+  location: string;
+  eventSummary: string;
+  participantsJson: string;
+}
+
+export interface ArcChunkSummaryRecord {
+  id: string;
+  volumeId: string;
+  startChapter: number;
+  endChapter: number;
+  summaryText: string;
+  createdAt: number;
+}
+
+export interface MemoryChunkRecord {
+  id: string;
+  sourceType: MemoryChunkSourceType;
+  sourceId: string;
+  chapterIndex: number;
+  chunkText: string;
+  segmentedTokens: string;
+  embeddingModel: string | null;
+  embeddingDim: number | null;
+  embeddingBlob: Uint8Array | null;
+}
+
+export interface PipelineRunRecord {
+  id: string;
+  volumeId: string;
+  startChapterIndex: number;
+  endChapterIndex: number;
+  currentChapterIndex: number;
+  currentStage: PipelineStage;
+  status: PipelineRunStatus;
+  pauseReason: string | null;
+  retryCount: number;
+  spentUsd: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CharacterRelationship {
+  targetId: string;
+  attitudeScore: number;
+  label: string;
+  note: string;
+}
+
+export interface CharacterDynamicState {
+  id: string;
+  characterId: string;
+  effectiveChapterIndex: number;
+  location: string;
+  powerRealm: string;
+  physicalMentalStatus: string;
+  inventory: string[];
+  relationships: CharacterRelationship[];
+  knownSecrets: string[];
+  isAlive: boolean;
+  sourceChapterId: string | null;
+  createdAt: number;
+}
+
+export interface RelationshipDeltaInput {
+  targetCharacterId: string;
+  attitudeDelta: number;
+  newLabel: string;
+  reason: string;
+}
+
+export interface ChapterCharacterDelta {
+  characterId: string;
+  location?: string | null;
+  powerRealm?: string | null;
+  physicalMentalStatus?: string | null;
+  isAlive?: boolean | null;
+  inventoryAdd?: string[];
+  inventoryRemove?: string[];
+  relationshipChanges?: RelationshipDeltaInput[];
+  newlyLearnedSecrets?: string[];
+}
+
+export interface RollbackReport {
+  targetChapterIndex: number;
+  deletedSnapshots: number;
+  deletedTimelineEvents: number;
+  deletedForeshadowing: number;
+  reopenedForeshadowing: number;
+  clampedForeshadowingReferences: number;
+  deletedMemoryChunks: number;
+  deletedArcSummaries: number;
+  resetChapters: number;
+  deletedChapterVersions: number;
+  resetVolumes: number;
+}
+
+export type RetrievalMode = 'hybrid' | 'fts_fallback';
+
+export type ContextPriorityTier = 'P0' | 'P1' | 'P2' | 'P3';
+
+export interface ContextManifestItem {
+  id: string;
+  tier: ContextPriorityTier;
+  sourceType:
+    | 'style_and_rules'
+    | 'chapter_mission'
+    | 'prev_chapter_tail'
+    | 'character_snapshot'
+    | 'volume_goal'
+    | 'foreshadowing'
+    | 'lore_constant'
+    | 'lore_triggered'
+    | 'summary_recent_chapter'
+    | 'summary_arc_chunk'
+    | 'summary_volume'
+    | 'rag_chunk';
+  label: string;
+  tokenCount: number;
+  reason: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ContextManifestDroppedItem {
+  id: string;
+  tier: ContextPriorityTier;
+  sourceType: ContextManifestItem['sourceType'];
+  label: string;
+  tokenCount: number;
+  dropReason: 'budget_exceeded' | 'deduplicated' | 'spoiler_locked';
+}
+
+export interface ContextManifest {
+  chapterIndex: number;
+  totalBudgetTokens: number;
+  totalUsedTokens: number;
+  retrievalMode: RetrievalMode;
+  retrievalNotice?: string;
+  tierUsage: {
+    p0: number;
+    p1: number;
+    p2: number;
+    p3: number;
+  };
+  includedCharacterSnapshots: Array<{
+    characterId: string;
+    name: string;
+    effectiveChapterIndex: number;
+    tokenCount: number;
+  }>;
+  triggeredLoreEntries: Array<{
+    loreId: string;
+    title: string;
+    depth: number;
+    matchedKeys: string[];
+    constant: boolean;
+    tokenCount: number;
+  }>;
+  rollingSummaries: {
+    recentChapters: number[];
+    arcChunks: Array<{ startChapter: number; endChapter: number }>;
+    volumeSummaries: number[];
+  };
+  ragChunks: Array<{
+    chunkId: string;
+    chapterIndex: number;
+    sourceType: MemoryChunkSourceType;
+    score: number;
+    tokenCount: number;
+  }>;
+  foreshadowingIds: string[];
+  items: ContextManifestItem[];
+  droppedItems: ContextManifestDroppedItem[];
+}
+
+export interface StyleGuardReport {
+  passed: boolean;
+  wordCount: number;
+  bannedPhraseHits: Array<{
+    phrase: string;
+    count: number;
+    positions: number[];
+  }>;
+  povIssues: Array<{
+    kind: 'first_person_leak' | 'second_person_leak' | 'omniscient_mind_read';
+    excerpt: string;
+    position: number;
+    message: string;
+  }>;
+  repetitionIssues: Array<{
+    kind:
+      | 'consecutive_paragraph_openers'
+      | 'repeated_sentence_endings'
+      | 'repeated_phrase';
+    token: string;
+    count: number;
+    message: string;
+  }>;
+  wordCountDeviation?: {
+    targetWords: number;
+    actualWords: number;
+    ratioDelta: number;
+    withinTolerance: boolean;
+  };
+  warnings: string[];
+}
+
+export interface BookWorkspaceState {
+  book: BookRecord;
+  volumes: VolumeRecord[];
+  chapters: ChapterRecord[];
+  characters: CharacterRecord[];
+  loreEntries: LoreEntryRecord[];
+  foreshadowing: ForeshadowingRecord[];
+  timelineEvents: TimelineEventRecord[];
+  arcChunkSummaries: ArcChunkSummaryRecord[];
+  pipelineRuns: PipelineRunRecord[];
+}
+
+export interface LoreTestMatchResult {
+  constantEntries: Array<{
+    loreId: string;
+    title: string;
+    depth: number;
+    matchedKeys: string[];
+    tokenCount: number;
+  }>;
+  dynamicEntries: Array<{
+    loreId: string;
+    title: string;
+    depth: number;
+    matchedKeys: string[];
+    tokenCount: number;
+  }>;
+  spoilerLockedIds: string[];
+  matchedCharacters: Array<{
+    characterId: string;
+    name: string;
+    matchedTerms: string[];
+  }>;
+}
+
+export interface ConnectionTestSummary {
+  ok: boolean;
+  providerId: string;
+  model: string;
+  latencyMs: number;
+  replyPreview?: string;
+  errorMessage?: string;
+  errorCode?: string;
+}
+
+export interface EmbeddingBindingStatus {
+  binding: ModelBinding | null;
+  effectiveMode: RetrievalMode;
+  notice: string;
+}
+
+export interface ManuscriptExportResult {
+  fileName: string;
+  mimeType: string;
+  contentBase64: string;
+  byteLength: number;
+  chapterCount: number;
+  totalWords: number;
+  format: 'md' | 'txt' | 'epub';
+  volumeCount?: number;
+  fileCount?: number;
+  isArchive?: boolean;
+  archiveEntries?: string[];
+}
+
+export interface PartialRewriteResult {
+  rewrittenText: string;
+  modelUsed: string;
+  usage: TokenUsage;
+  costUsd: number;
+}
+
+export type NovelFactoryApi = {
+  healthPing: (payload: { clientTime: number }) => Promise<{
+    ok: true;
+    serverTime: number;
+    electronVersion: string;
+    nodeVersion: string;
+    platform: string;
+  }>;
+  getAppInfo: () => Promise<{
+    name: string;
+    version: string;
+    isPackaged: boolean;
+  }>;
+
+  // Book workspace
+  listBooks: () => Promise<BookIndexRecord[]>;
+  createBook: (input: {
+    title: string;
+    genrePreset?: GenrePresetId;
+    povMode?: PovMode;
+    targetTotalWords?: number;
+    targetChapterWords?: number;
+    styleProfile?: {
+      toneDescription?: string;
+      fewShotSamples?: string[];
+      bannedPhrases?: string[];
+    };
+  }) => Promise<BookWorkspaceState>;
+  openBook: (input: { bookId: string }) => Promise<BookWorkspaceState>;
+  getBookState: (input: { bookId: string }) => Promise<BookWorkspaceState>;
+  updateBook: (input: {
+    bookId: string;
+    title?: string;
+    genrePreset?: GenrePresetId;
+    povMode?: PovMode;
+    targetTotalWords?: number;
+    targetChapterWords?: number;
+    styleProfile?: {
+      toneDescription?: string;
+      fewShotSamples?: string[];
+      bannedPhrases?: string[];
+    };
+  }) => Promise<BookRecord>;
+  exportManuscript: (input: {
+    bookId: string;
+    format: 'md' | 'txt' | 'epub';
+    volumeId?: string;
+    includeUnwrittenOutline?: boolean;
+    splitByVolume?: boolean;
+    authorName?: string;
+    coverImageBase64?: string;
+    coverImageMimeType?: 'image/png' | 'image/jpeg';
+  }) => Promise<ManuscriptExportResult>;
+
+  // Architect & approval gates
+  generateBlueprint: (input: {
+    bookId: string;
+    userPremise: string;
+    estimatedVolumes?: number;
+  }) => Promise<BookWorkspaceState>;
+  updateMasterOutline: (input: {
+    bookId: string;
+    worldRulesJson?: string;
+    masterOutlineJson?: string;
+    keepApproved?: boolean;
+  }) => Promise<BookRecord>;
+  approveMasterOutline: (input: { bookId: string }) => Promise<BookRecord>;
+  createVolume: (input: {
+    bookId: string;
+    volumeIndex?: number;
+    title: string;
+    arcGoal?: string;
+    transitionHook?: string;
+    budgetLimitUsd?: number | null;
+  }) => Promise<VolumeRecord>;
+  generateVolumeChapters: (input: {
+    bookId: string;
+    volumeId: string;
+    chapterCount: number;
+    startChapterIndex?: number;
+    transitionHook?: string;
+  }) => Promise<{ volume: VolumeRecord; chapters: ChapterRecord[] }>;
+  updateVolume: (input: {
+    bookId: string;
+    volumeId: string;
+    title?: string;
+    arcGoal?: string;
+    outlineJson?: string;
+    outlineStatus?: ApprovalStatus;
+    budgetLimitUsd?: number | null;
+  }) => Promise<VolumeRecord>;
+  approveVolume: (input: {
+    bookId: string;
+    volumeId: string;
+  }) => Promise<VolumeRecord>;
+  createChapter: (input: {
+    bookId: string;
+    volumeId: string;
+    chapterIndex?: number;
+    title: string;
+    outlineBrief?: string;
+  }) => Promise<ChapterRecord>;
+  updateChapterOutline: (input: {
+    bookId: string;
+    chapterId: string;
+    title?: string;
+    outlineBrief?: string;
+    beatsJson?: string;
+  }) => Promise<ChapterRecord>;
+
+  // Studio & chapter operations
+  listChaptersByVolume: (input: {
+    bookId: string;
+    volumeId: string;
+  }) => Promise<ChapterRecord[]>;
+  getChapterDetail: (input: {
+    bookId: string;
+    chapterId: string;
+  }) => Promise<{
+    chapter: ChapterRecord;
+    activeVersion: ChapterVersionRecord | null;
+    versions: ChapterVersionRecord[];
+  }>;
+  listChapterVersions: (input: {
+    bookId: string;
+    chapterId: string;
+  }) => Promise<ChapterVersionRecord[]>;
+  saveHumanEdit: (input: {
+    bookId: string;
+    chapterId: string;
+    contentMd: string;
+    source?: 'human_edit' | 'partial_regen';
+  }) => Promise<{ chapter: ChapterRecord; version: ChapterVersionRecord }>;
+  partialRewrite: (input: {
+    bookId: string;
+    chapterId: string;
+    fullContentMd: string;
+    selectedText: string;
+    selectionStart: number;
+    selectionEnd: number;
+    mode?: 'polish' | 'expand' | 'rewrite';
+    instruction?: string;
+  }) => Promise<PartialRewriteResult>;
+  switchChapterVersion: (input: {
+    bookId: string;
+    chapterId: string;
+    versionId: string;
+  }) => Promise<ChapterRecord>;
+  rollbackToChapter: (input: {
+    bookId: string;
+    targetChapterIndex: number;
+    resetChapters?: boolean;
+    deleteFutureVersions?: boolean;
+  }) => Promise<RollbackReport>;
+  forceApproveChapter: (input: {
+    bookId: string;
+    chapterId: string;
+    runId?: string;
+  }) => Promise<{ chapter: ChapterRecord; run: PipelineRunRecord | null }>;
+  runSingleChapter: (input: {
+    bookId: string;
+    chapterId: string;
+    startStage?: PipelineStage;
+    humanFeedback?: string;
+    options?: {
+      passThreshold?: number;
+      maxCriticRetries?: number;
+      inputBudgetTokens?: number;
+      segmentedThresholdWords?: number;
+      wordToleranceRatio?: number;
+    };
+  }) => Promise<{
+    runId: string;
+    status: 'finalized' | 'paused_critic' | 'paused_budget' | 'paused_user';
+    chapter: ChapterRecord;
+    version: ChapterVersionRecord | null;
+    pauseReason: string | null;
+    spentUsd: number;
+  }>;
+
+  // Codex, dual-layer character cards & ledgers
+  listCharacters: (input: { bookId: string }) => Promise<CharacterRecord[]>;
+  upsertCharacter: (input: {
+    bookId: string;
+    id?: string;
+    name: string;
+    aliasesJson?: string;
+    roleTier?: RoleTier;
+    coreCardV2Json: string;
+    arcPlanJson?: string;
+    isActive?: boolean;
+  }) => Promise<CharacterRecord>;
+  getCharacterSnapshots: (input: {
+    bookId: string;
+    characterId: string;
+  }) => Promise<CharacterSnapshotRecord[]>;
+  importCharacterV2Json: (input: {
+    bookId: string;
+    jsonText: string;
+    characterId?: string;
+    roleTier?: RoleTier;
+  }) => Promise<{
+    character: CharacterRecord;
+    importedLoreCount: number;
+  }>;
+  importCharacterV2Png: (input: {
+    bookId: string;
+    pngBase64: string;
+    characterId?: string;
+    roleTier?: RoleTier;
+  }) => Promise<{
+    character: CharacterRecord;
+    importedLoreCount: number;
+  }>;
+  exportCharacterV2Json: (input: {
+    bookId: string;
+    characterId: string;
+    asOfChapterIndex?: number;
+  }) => Promise<{ jsonText: string }>;
+  exportCharacterV2Png: (input: {
+    bookId: string;
+    characterId: string;
+    asOfChapterIndex?: number;
+  }) => Promise<{ pngBase64: string }>;
+  listLoreEntries: (input: { bookId: string }) => Promise<LoreEntryRecord[]>;
+  upsertLoreEntry: (input: {
+    bookId: string;
+    id?: string;
+    category: LoreCategory;
+    title: string;
+    keysJson?: string;
+    secondaryKeysJson?: string;
+    content: string;
+    constant?: boolean;
+    selective?: boolean;
+    insertionOrder?: number;
+    unlockedChapterIndex?: number;
+    enabled?: boolean;
+    ownerCharacterId?: string | null;
+    v2MetaJson?: string;
+  }) => Promise<LoreEntryRecord>;
+  testLoreMatch: (input: {
+    bookId: string;
+    seedText: string;
+    currentChapterIndex: number;
+  }) => Promise<LoreTestMatchResult>;
+  listForeshadowing: (input: { bookId: string }) => Promise<ForeshadowingRecord[]>;
+  upsertForeshadowing: (input: {
+    bookId: string;
+    id?: string;
+    title: string;
+    description: string;
+    importance?: ForeshadowingImportance;
+    plantedChapterIndex: number;
+    targetResolveVolume: number | null;
+    resolvedChapterIndex: number | null;
+    status?: ForeshadowingStatus;
+    relatedCharacterIdsJson?: string;
+    lastReferencedChapter: number;
+  }) => Promise<ForeshadowingRecord>;
+  listTimelineEvents: (input: {
+    bookId: string;
+    maxChapterIndex?: number;
+  }) => Promise<TimelineEventRecord[]>;
+
+  // Batch pipeline runner
+  startPipeline: (input: {
+    bookId: string;
+    volumeId: string;
+    startChapterIndex: number;
+    endChapterIndex: number;
+    options?: {
+      passThreshold?: number;
+      maxCriticRetries?: number;
+      inputBudgetTokens?: number;
+      segmentedThresholdWords?: number;
+      wordToleranceRatio?: number;
+    };
+  }) => Promise<PipelineRunRecord>;
+  pausePipeline: (input: {
+    bookId: string;
+    runId: string;
+  }) => Promise<PipelineRunRecord>;
+  resumePipeline: (input: {
+    bookId: string;
+    runId: string;
+    action?: 'continue' | 'force_approve' | 'retry_critic' | 'retry_write';
+    humanFeedback?: string;
+    newBudgetLimitUsd?: number | null;
+    options?: {
+      passThreshold?: number;
+      maxCriticRetries?: number;
+      inputBudgetTokens?: number;
+      segmentedThresholdWords?: number;
+      wordToleranceRatio?: number;
+    };
+  }) => Promise<PipelineRunRecord>;
+  getPipelineRun: (input: {
+    bookId: string;
+    runId: string;
+  }) => Promise<PipelineRunRecord | null>;
+  listPipelineRuns: (input: {
+    bookId: string;
+    volumeId?: string;
+  }) => Promise<PipelineRunRecord[]>;
+  onPipelineEvent: (listener: (event: Record<string, unknown>) => void) => () => void;
+
+  // AI providers, routes, pricing & usage
+  listProviders: () => Promise<ProviderProfileMeta[]>;
+  saveProvider: (input: {
+    id: string;
+    name: string;
+    providerType: ProviderType;
+    baseUrl?: string | null;
+    apiKey?: string | null;
+    timeoutMs?: number;
+    extraHeaders?: Record<string, string>;
+    isEnabled?: boolean;
+  }) => Promise<ProviderProfileMeta>;
+  deleteProvider: (input: { providerId: string }) => Promise<{ ok: true }>;
+  listRoutes: () => Promise<AgentRouteConfig[]>;
+  saveRoute: (input: AgentRouteConfig) => Promise<AgentRouteConfig>;
+  getEmbeddingBinding: () => Promise<EmbeddingBindingStatus>;
+  saveEmbeddingBinding: (input: {
+    binding: ModelBinding | null;
+  }) => Promise<EmbeddingBindingStatus>;
+  testConnection: (input: {
+    binding: ModelBinding;
+  }) => Promise<ConnectionTestSummary>;
+  listPricing: () => Promise<
+    Array<{
+      providerType: ProviderType;
+      modelPattern: string;
+      pricing: ModelPricing;
+    }>
+  >;
+  savePricing: (input: {
+    providerType: ProviderType;
+    modelPattern: string;
+    pricing: ModelPricing;
+  }) => Promise<{ ok: true }>;
+  getUsageSummary: (input?: {
+    bookId?: string;
+    sinceMs?: number;
+  }) => Promise<{
+    totalCalls: number;
+    totalTokens: number;
+    totalCostUsd: number;
+  }>;
+  listUsageLogs: (input?: { limit?: number }) => Promise<UsageLogRecord[]>;
+};

@@ -1,0 +1,266 @@
+import { z } from 'zod';
+import type { ModelPricing, ProviderType } from '../types/domain';
+
+export const AgentRoleSchema = z.enum([
+  'architect',
+  'planner',
+  'writer',
+  'critic',
+  'extractor'
+]);
+
+export const ProviderTypeSchema = z.enum([
+  'gemini',
+  'deepseek',
+  'openai',
+  'openrouter',
+  'siliconflow',
+  'ollama',
+  'openai_compatible'
+]);
+
+export const ThinkingLevelSchema = z.enum([
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh'
+]);
+
+export const ThinkingOptionsSchema = z.object({
+  enabled: z.boolean().optional(),
+  level: ThinkingLevelSchema.optional(),
+  budgetTokens: z.number().int().min(0).optional()
+});
+
+export const ModelBindingSchema = z.object({
+  providerId: z.string().min(1),
+  model: z.string().min(1),
+  temperature: z.number().min(0).max(2).optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+  thinking: ThinkingOptionsSchema.optional()
+});
+
+export const AgentRouteConfigSchema = z.object({
+  role: AgentRoleSchema,
+  primary: ModelBindingSchema,
+  fallback: ModelBindingSchema.optional()
+});
+
+export const ProviderConfigInputSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  providerType: ProviderTypeSchema,
+  baseUrl: z.string().url().nullable().optional(),
+  apiKey: z.string().nullable().optional(),
+  timeoutMs: z.number().int().min(1000).max(600_000).default(60_000),
+  extraHeaders: z.record(z.string(), z.string()).default({}),
+  isEnabled: z.boolean().default(true)
+});
+
+export const ModelPricingSchema = z.object({
+  inputPerMillionUsd: z.number().nonnegative(),
+  outputPerMillionUsd: z.number().nonnegative(),
+  cachedInputPerMillionUsd: z.number().nonnegative().optional()
+});
+
+export const TokenUsageSchema = z.object({
+  promptTokens: z.number().int().nonnegative(),
+  completionTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative().default(0),
+  cachedTokens: z.number().int().nonnegative().default(0),
+  totalTokens: z.number().int().nonnegative()
+});
+
+export const DEFAULT_PROVIDER_ENDPOINTS: Record<ProviderType, string | null> = {
+  gemini: null,
+  deepseek: 'https://api.deepseek.com',
+  openai: 'https://api.openai.com/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+  siliconflow: 'https://api.siliconflow.cn/v1',
+  ollama: 'http://localhost:11434/v1',
+  openai_compatible: null
+};
+
+export interface DefaultPricingEntry {
+  providerType: ProviderType;
+  modelPattern: string;
+  pricing: ModelPricing;
+}
+
+/**
+ * Reference USD pricing per 1M tokens. Users can override any entry in global.sqlite.
+ */
+export const DEFAULT_MODEL_PRICING: readonly DefaultPricingEntry[] = [
+  {
+    providerType: 'deepseek',
+    modelPattern: 'deepseek-chat',
+    pricing: {
+      inputPerMillionUsd: 0.27,
+      outputPerMillionUsd: 1.1,
+      cachedInputPerMillionUsd: 0.07
+    }
+  },
+  {
+    providerType: 'deepseek',
+    modelPattern: 'deepseek-reasoner',
+    pricing: {
+      inputPerMillionUsd: 0.55,
+      outputPerMillionUsd: 2.19,
+      cachedInputPerMillionUsd: 0.14
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-4-carbon',
+    pricing: {
+      inputPerMillionUsd: 2.0,
+      outputPerMillionUsd: 12.0,
+      cachedInputPerMillionUsd: 0.5
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-4-neon',
+    pricing: {
+      inputPerMillionUsd: 1.25,
+      outputPerMillionUsd: 10.0,
+      cachedInputPerMillionUsd: 0.31
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-4-hydrogen',
+    pricing: {
+      inputPerMillionUsd: 0.3,
+      outputPerMillionUsd: 2.5,
+      cachedInputPerMillionUsd: 0.075
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-3.5-flash-lite',
+    pricing: {
+      inputPerMillionUsd: 0.1,
+      outputPerMillionUsd: 0.4,
+      cachedInputPerMillionUsd: 0.025
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-2.5-pro',
+    pricing: {
+      inputPerMillionUsd: 1.25,
+      outputPerMillionUsd: 10.0,
+      cachedInputPerMillionUsd: 0.3125
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-2.5-flash',
+    pricing: {
+      inputPerMillionUsd: 0.3,
+      outputPerMillionUsd: 2.5,
+      cachedInputPerMillionUsd: 0.075
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-2.5-flash-lite',
+    pricing: {
+      inputPerMillionUsd: 0.1,
+      outputPerMillionUsd: 0.4,
+      cachedInputPerMillionUsd: 0.025
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-3-pro-preview',
+    pricing: {
+      inputPerMillionUsd: 2.0,
+      outputPerMillionUsd: 12.0,
+      cachedInputPerMillionUsd: 0.5
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-3-flash-preview',
+    pricing: {
+      inputPerMillionUsd: 0.5,
+      outputPerMillionUsd: 3.0,
+      cachedInputPerMillionUsd: 0.125
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-embedding-001',
+    pricing: {
+      inputPerMillionUsd: 0.15,
+      outputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0
+    }
+  },
+  {
+    providerType: 'gemini',
+    modelPattern: 'gemini-embedding-2',
+    pricing: {
+      inputPerMillionUsd: 0.15,
+      outputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0
+    }
+  },
+  {
+    providerType: 'openai',
+    modelPattern: 'gpt-4.1',
+    pricing: {
+      inputPerMillionUsd: 2.0,
+      outputPerMillionUsd: 8.0,
+      cachedInputPerMillionUsd: 0.5
+    }
+  },
+  {
+    providerType: 'openai',
+    modelPattern: 'gpt-4.1-mini',
+    pricing: {
+      inputPerMillionUsd: 0.4,
+      outputPerMillionUsd: 1.6,
+      cachedInputPerMillionUsd: 0.1
+    }
+  },
+  {
+    providerType: 'openai',
+    modelPattern: 'gpt-4o',
+    pricing: {
+      inputPerMillionUsd: 2.5,
+      outputPerMillionUsd: 10.0,
+      cachedInputPerMillionUsd: 1.25
+    }
+  },
+  {
+    providerType: 'openai',
+    modelPattern: 'text-embedding-3-small',
+    pricing: {
+      inputPerMillionUsd: 0.02,
+      outputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0
+    }
+  },
+  {
+    providerType: 'openai',
+    modelPattern: 'text-embedding-3-large',
+    pricing: {
+      inputPerMillionUsd: 0.13,
+      outputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0
+    }
+  },
+  {
+    providerType: 'ollama',
+    modelPattern: '*',
+    pricing: {
+      inputPerMillionUsd: 0,
+      outputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0
+    }
+  }
+];

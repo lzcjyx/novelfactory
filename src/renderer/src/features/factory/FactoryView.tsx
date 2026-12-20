@@ -1,0 +1,1174 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  Cpu,
+  Download,
+  KeyRound,
+  Pause,
+  Play,
+  Plus,
+  RotateCw,
+  Save,
+  Sparkles,
+  Trash2,
+  Wifi
+} from 'lucide-react';
+import { DEFAULT_PROVIDER_ENDPOINTS } from '@shared/contracts/ai';
+import type {
+  AgentRole,
+  AgentRouteConfig,
+  ModelBinding,
+  PipelineStage,
+  ProviderType
+} from '@shared/types/domain';
+import {
+  ApprovalBadge,
+  Badge,
+  RunStatusBadge
+} from '@renderer/components/Badge';
+import { useAppStore } from '@renderer/stores/useAppStore';
+import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import { getApi } from '@renderer/lib/ipc';
+
+const STAGES: ReadonlyArray<{ id: PipelineStage; label: string }> = [
+  { id: 'beat', label: '1. 节拍编排' },
+  { id: 'assemble', label: '2. 记忆装配' },
+  { id: 'write', label: '3. 流式写稿' },
+  { id: 'critic', label: '4. 质检门禁' },
+  { id: 'extract', label: '5. 状态落库' }
+];
+
+const AGENT_ROLES: ReadonlyArray<{ role: AgentRole; label: string; hint: string }> = [
+  { role: 'architect', label: 'Architect 策划师', hint: '世界观/总纲/卷纲' },
+  { role: 'planner', label: 'Planner 分镜师', hint: '细纲拆节拍' },
+  { role: 'writer', label: 'Writer 写手', hint: '流式正文生成' },
+  { role: 'critic', label: 'Critic 审计官', hint: '逻辑/OOC/文风质检' },
+  { role: 'extractor', label: 'Extractor 档案员', hint: '增量状态与摘要' }
+];
+
+export function FactoryView() {
+  const { pushToast, setShowExportModal } = useAppStore();
+  const {
+    bookState,
+    providers,
+    routes,
+    pricing,
+    embeddingStatus,
+    todayUsage,
+    totalUsage,
+    usageLogs,
+    liveRun,
+    liveStage,
+    reasoningLogs,
+    eventLogs,
+    refreshActiveBook,
+    refreshAiConfig,
+    refreshUsage,
+    clearStreamingLogs
+  } = useWorkspaceStore();
+
+  // Batch runner state
+  const [selectedVolId, setSelectedVolId] = useState('');
+  const [startCh, setStartCh] = useState(1);
+  const [endCh, setEndCh] = useState(2);
+  const [passThreshold, setPassThreshold] = useState(75);
+  const [maxRetries, setMaxRetries] = useState(1);
+  const [inputBudgetTokens, setInputBudgetTokens] = useState(16000);
+  const [newBudgetLimit, setNewBudgetLimit] = useState('');
+  const [isStarting, setIsStarting] = useState(false);
+
+  // Provider form
+  const [provId, setProvId] = useState('');
+  const [provName, setProvName] = useState('');
+  const [provType, setProvType] = useState<ProviderType>('deepseek');
+  const [provBaseUrl, setProvBaseUrl] = useState<string>('https://api.deepseek.com');
+  const [provApiKey, setProvApiKey] = useState('');
+  const [provTimeoutMs, setProvTimeoutMs] = useState(60000);
+  const [provEnabled, setProvEnabled] = useState(true);
+
+  // Route draft map
+  const [routeDrafts, setRouteDrafts] = useState<
+    Record<AgentRole, { primaryProviderId: string; primaryModel: string; fallbackProviderId: string; fallbackModel: string }>
+  >({
+    architect: { primaryProviderId: '', primaryModel: 'deepseek-reasoner', fallbackProviderId: '', fallbackModel: '' },
+    planner: { primaryProviderId: '', primaryModel: 'deepseek-chat', fallbackProviderId: '', fallbackModel: '' },
+    writer: { primaryProviderId: '', primaryModel: 'deepseek-chat', fallbackProviderId: '', fallbackModel: '' },
+    critic: { primaryProviderId: '', primaryModel: 'deepseek-reasoner', fallbackProviderId: '', fallbackModel: '' },
+    extractor: { primaryProviderId: '', primaryModel: 'deepseek-chat', fallbackProviderId: '', fallbackModel: '' }
+  });
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
+
+  // Embedding binding draft
+  const [embProviderId, setEmbProviderId] = useState('');
+  const [embModel, setEmbModel] = useState('text-embedding-3-small');
+
+  // Pricing draft
+  const [priceProvType, setPriceProvType] = useState<ProviderType>('deepseek');
+  const [pricePattern, setPricePattern] = useState('');
+  const [priceIn, setPriceIn] = useState(0.27);
+  const [priceOut, setPriceOut] = useState(1.1);
+
+  useEffect(() => {
+    if (!bookState || bookState.volumes.length === 0) {
+      if (selectedVolId) setSelectedVolId('');
+      return;
+    }
+    if (!bookState.volumes.some((v) => v.id === selectedVolId)) {
+      const vol = bookState.volumes[0]!;
+      setSelectedVolId(vol.id);
+      const chs = bookState.chapters
+        .filter((c) => c.volumeId === vol.id)
+        .sort((a, b) => a.chapterIndex - b.chapterIndex);
+      if (chs.length > 0) {
+        setStartCh(chs[0]!.chapterIndex);
+        setEndCh(chs[chs.length - 1]!.chapterIndex);
+      }
+    }
+  }, [bookState, selectedVolId]);
+
+  useEffect(() => {
+    const providerIdSet = new Set(providers.map((p) => p.id));
+    setRouteDrafts((prev) => {
+      const next = { ...prev };
+      for (const r of routes) {
+        next[r.role] = {
+          primaryProviderId: providerIdSet.has(r.primary.providerId) ? r.primary.providerId : '',
+          primaryModel: r.primary.model,
+          fallbackProviderId:
+            r.fallback && providerIdSet.has(r.fallback.providerId) ? r.fallback.providerId : '',
+          fallbackModel: r.fallback?.model ?? ''
+        };
+      }
+      const defaultPid = providers[0]?.id ?? '';
+      for (const role of Object.keys(next) as AgentRole[]) {
+        if (next[role].primaryProviderId && !providerIdSet.has(next[role].primaryProviderId)) {
+          next[role] = { ...next[role], primaryProviderId: defaultPid };
+        } else if (!next[role].primaryProviderId && defaultPid) {
+          next[role] = { ...next[role], primaryProviderId: defaultPid };
+        }
+        if (next[role].fallbackProviderId && !providerIdSet.has(next[role].fallbackProviderId)) {
+          next[role] = { ...next[role], fallbackProviderId: '' };
+        }
+      }
+      return next;
+    });
+  }, [routes, providers]);
+
+  useEffect(() => {
+    if (embeddingStatus?.binding && providers.some((p) => p.id === embeddingStatus.binding?.providerId)) {
+      setEmbProviderId(embeddingStatus.binding.providerId);
+      setEmbModel(embeddingStatus.binding.model);
+    } else if (embProviderId && !providers.some((p) => p.id === embProviderId)) {
+      setEmbProviderId(providers[0]?.id ?? '');
+    } else if (!embProviderId && providers.length > 0 && embeddingStatus?.binding === null) {
+      setEmbProviderId(providers[0]!.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embeddingStatus, providers]);
+
+  const activeVolume = useMemo(
+    () => bookState?.volumes.find((v) => v.id === selectedVolId) ?? null,
+    [bookState?.volumes, selectedVolId]
+  );
+
+  const handleSaveProvider = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = provId.trim() || `${provType}-${Date.now().toString(36)}`;
+    if (!provName.trim()) {
+      pushToast('warn', '请输入供应商名称');
+      return;
+    }
+    try {
+      await getApi().saveProvider({
+        id,
+        name: provName.trim(),
+        providerType: provType,
+        baseUrl: provBaseUrl.trim() || null,
+        apiKey: provApiKey.trim() ? provApiKey.trim() : undefined,
+        timeoutMs: Math.max(1000, Math.min(600_000, Math.trunc(provTimeoutMs) || 60000)),
+        isEnabled: provEnabled
+      });
+      await refreshAiConfig();
+      const savedName = provName.trim();
+      setProvId('');
+      setProvName('');
+      setProvApiKey('');
+      setProvTimeoutMs(60000);
+      setProvEnabled(true);
+      pushToast('ok', `已加密保存供应商「${savedName}」（Windows DPAPI safeStorage）`);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleDeleteProvider = async (providerId: string) => {
+    try {
+      await getApi().deleteProvider({ providerId });
+      await refreshAiConfig();
+      pushToast('info', '已删除供应商配置');
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleSaveRoute = async (role: AgentRole) => {
+    const draft = routeDrafts[role];
+    if (!draft.primaryProviderId || !draft.primaryModel.trim()) {
+      pushToast('warn', `请为 ${role} 选择主供应商和模型名称`);
+      return;
+    }
+    const route: AgentRouteConfig = {
+      role,
+      primary: {
+        providerId: draft.primaryProviderId,
+        model: draft.primaryModel.trim()
+      },
+      ...(draft.fallbackProviderId && draft.fallbackModel.trim()
+        ? {
+            fallback: {
+              providerId: draft.fallbackProviderId,
+              model: draft.fallbackModel.trim()
+            }
+          }
+        : {})
+    };
+    try {
+      await getApi().saveRoute(route);
+      await refreshAiConfig();
+      pushToast('ok', `已保存 ${role} 模型路由`);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleTestRoute = async (role: AgentRole) => {
+    const draft = routeDrafts[role];
+    if (!draft.primaryProviderId || !draft.primaryModel.trim()) {
+      pushToast('warn', '请先填写主供应商和模型名称');
+      return;
+    }
+    try {
+      const res = await getApi().testConnection({
+        binding: {
+          providerId: draft.primaryProviderId,
+          model: draft.primaryModel.trim()
+        }
+      });
+      setTestResults((prev) => ({
+        ...prev,
+        [role]: {
+          ok: res.ok,
+          text: res.ok
+            ? `OK · ${res.latencyMs}ms · ${res.replyPreview ?? ''}`
+            : `失败 · ${res.errorMessage ?? res.errorCode ?? '未知错误'}`
+        }
+      }));
+      void refreshUsage();
+    } catch (error) {
+      setTestResults((prev) => ({
+        ...prev,
+        [role]: { ok: false, text: error instanceof Error ? error.message : String(error) }
+      }));
+    }
+  };
+
+  const handleSaveEmbedding = async (binding: ModelBinding | null) => {
+    try {
+      const status = await getApi().saveEmbeddingBinding({ binding });
+      await refreshAiConfig();
+      pushToast(status.effectiveMode === 'hybrid' ? 'ok' : 'info', status.notice);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleSavePricing = async () => {
+    if (!pricePattern.trim()) {
+      pushToast('warn', '请输入模型匹配名');
+      return;
+    }
+    try {
+      await getApi().savePricing({
+        providerType: priceProvType,
+        modelPattern: pricePattern.trim(),
+        pricing: {
+          inputPerMillionUsd: priceIn,
+          outputPerMillionUsd: priceOut
+        }
+      });
+      await refreshAiConfig();
+      setPricePattern('');
+      pushToast('ok', '自定义模型单价已保存');
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleStartBatch = async () => {
+    if (!bookState || !activeVolume) {
+      pushToast('warn', '请先打开书籍并选择目标卷');
+      return;
+    }
+    setIsStarting(true);
+    try {
+      const run = await getApi().startPipeline({
+        bookId: bookState.book.id,
+        volumeId: activeVolume.id,
+        startChapterIndex: startCh,
+        endChapterIndex: endCh,
+        options: {
+          passThreshold,
+          maxCriticRetries: maxRetries,
+          inputBudgetTokens
+        }
+      });
+      await refreshActiveBook();
+      if (run.status === 'completed') {
+        pushToast('ok', `批量流水线完成（第${startCh}–${endCh}章）`);
+      } else if (run.status === 'failed') {
+        pushToast('danger', `批量流水线异常终止：${run.pauseReason ?? run.status}`);
+      } else {
+        pushToast('warn', `批量流水线已暂停（${run.status}）：${run.pauseReason ?? '等待人工处理'}`);
+      }
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsStarting(false);
+    }
+  };
+
+  const handlePauseBatch = async () => {
+    if (!bookState || !liveRun) return;
+    try {
+      await getApi().pausePipeline({
+        bookId: bookState.book.id,
+        runId: liveRun.id
+      });
+      pushToast('info', '已发送安全暂停信号，当前步骤结束后将停驻断点');
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleResumeBatch = async (action: 'continue' | 'force_approve' | 'retry_critic') => {
+    if (!bookState || !liveRun) return;
+    let parsedBudget: number | undefined;
+    if (newBudgetLimit.trim() !== '') {
+      const val = Number(newBudgetLimit);
+      if (!Number.isFinite(val) || val < 0) {
+        pushToast('warn', '新预算上限必须为大于或等于 0 的数字');
+        return;
+      }
+      parsedBudget = val;
+    }
+    try {
+      const run = await getApi().resumePipeline({
+        bookId: bookState.book.id,
+        runId: liveRun.id,
+        action,
+        ...(parsedBudget !== undefined ? { newBudgetLimitUsd: parsedBudget } : {})
+      });
+      await refreshActiveBook();
+      if (run.status === 'completed') {
+        pushToast('ok', `已按 [${action}] 恢复并完成流水线运行`);
+      } else if (run.status === 'failed') {
+        pushToast('danger', `恢复后运行异常：${run.pauseReason ?? run.status}`);
+      } else {
+        pushToast('warn', `恢复后已暂停（${run.status}）：${run.pauseReason ?? '等待人工处理'}`);
+      }
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const stageIdx = liveStage ? STAGES.findIndex((s) => s.id === liveStage) : -1;
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 p-6 pb-16 animate-nf-in">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-serif-prose text-2xl font-bold tracking-tight">
+            工厂监控、模型路由与导出
+          </h1>
+          <p className="mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+            卷内半自动五步批跑控制台 · DPAPI 加密供应商管理 · 5 角色主备路由 · Mode A/B 混合检索切换
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={!bookState}
+          onClick={() => setShowExportModal(true)}
+          data-testid="open-export-modal-btn"
+          className="nf-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs"
+        >
+          <Download size={14} />
+          导出全书书稿 (MD / TXT / EPUB)
+        </button>
+      </header>
+
+      {/* Batch Pipeline Monitor */}
+      <section className="nf-panel space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Activity size={16} style={{ color: 'var(--accent)' }} />
+            <h2 className="font-serif-prose text-base font-semibold">卷内五步闭环批跑控制台</h2>
+            {liveRun && <RunStatusBadge status={liveRun.status} />}
+          </div>
+          {liveRun && (
+            <span className="font-mono-data text-xs" style={{ color: 'var(--text-secondary)' }}>
+              当前：第{liveRun.currentChapterIndex}章 · 已耗 ${liveRun.spentUsd.toFixed(4)}
+            </span>
+          )}
+        </div>
+
+        {!bookState ? (
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            请先创建或打开书籍以启动批跑任务；下方供应商与路由设置可随时提前配置。
+          </p>
+        ) : (
+          <>
+            <div className="grid gap-3 md:grid-cols-6">
+              <div className="space-y-1 md:col-span-2">
+                <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>目标卷</label>
+                <div className="flex items-center gap-2">
+                  <select
+                    className="nf-input min-w-0 flex-1 px-2.5 py-1.5 text-xs"
+                    value={selectedVolId}
+                    onChange={(e) => {
+                      const vid = e.target.value;
+                      setSelectedVolId(vid);
+                      const chs = bookState.chapters
+                        .filter((c) => c.volumeId === vid)
+                        .sort((a, b) => a.chapterIndex - b.chapterIndex);
+                      if (chs.length > 0) {
+                        setStartCh(chs[0]!.chapterIndex);
+                        setEndCh(chs[chs.length - 1]!.chapterIndex);
+                      }
+                    }}
+                  >
+                    {bookState.volumes.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        第{v.volumeIndex}卷 {v.title} ({v.outlineStatus})
+                      </option>
+                    ))}
+                  </select>
+                  {activeVolume && <ApprovalBadge status={activeVolume.outlineStatus} />}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>起始章</label>
+                <input
+                  type="number"
+                  min={1}
+                  className="nf-input font-mono-data w-full px-2.5 py-1.5 text-xs"
+                  value={startCh}
+                  onChange={(e) => setStartCh(Number(e.target.value) || 1)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>结束章</label>
+                <input
+                  type="number"
+                  min={1}
+                  className="nf-input font-mono-data w-full px-2.5 py-1.5 text-xs"
+                  value={endCh}
+                  onChange={(e) => setEndCh(Number(e.target.value) || 1)}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>质检阈值</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  className="nf-input font-mono-data w-full px-2.5 py-1.5 text-xs"
+                  value={passThreshold}
+                  onChange={(e) => {
+                    const num = Number(e.target.value);
+                    if (e.target.value === '') {
+                      setPassThreshold(0);
+                    } else if (Number.isFinite(num)) {
+                      setPassThreshold(Math.max(0, Math.min(100, num)));
+                    }
+                  }}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>输入预算</label>
+                <input
+                  type="number"
+                  min={1000}
+                  step={1000}
+                  className="nf-input font-mono-data w-full px-2.5 py-1.5 text-xs"
+                  value={inputBudgetTokens}
+                  onChange={(e) => setInputBudgetTokens(Number(e.target.value) || 16000)}
+                />
+              </div>
+            </div>
+
+            {/* 5-Stage Progress Stepper */}
+            <div className="grid grid-cols-5 gap-2">
+              {STAGES.map((st, idx) => {
+                const isActive = liveRun?.status === 'running' && idx === stageIdx;
+                const isPausedHere =
+                  liveRun &&
+                  (liveRun.status === 'paused_critic' ||
+                    liveRun.status === 'paused_budget' ||
+                    liveRun.status === 'paused_user' ||
+                    liveRun.status === 'failed') &&
+                  idx === stageIdx;
+                const isPassed = idx < stageIdx || liveRun?.status === 'completed';
+                const pausedTone =
+                  liveRun?.status === 'paused_critic' || liveRun?.status === 'failed'
+                    ? 'danger'
+                    : 'warn';
+                return (
+                  <div
+                    key={st.id}
+                    className="rounded-md border px-2 py-2 text-center text-[11px] font-medium transition"
+                    style={{
+                      borderColor: isActive
+                        ? 'var(--status-info)'
+                        : isPausedHere
+                          ? `var(--status-${pausedTone})`
+                          : isPassed
+                            ? 'var(--status-ok)'
+                            : 'var(--border-subtle)',
+                      background: isActive
+                        ? 'var(--status-info-soft)'
+                        : isPausedHere
+                          ? `var(--status-${pausedTone}-soft)`
+                          : isPassed
+                            ? 'var(--status-ok-soft)'
+                            : 'var(--bg-input)',
+                      color: isActive
+                        ? 'var(--status-info)'
+                        : isPausedHere
+                          ? `var(--status-${pausedTone})`
+                          : isPassed
+                            ? 'var(--status-ok)'
+                            : 'var(--text-muted)'
+                    }}
+                  >
+                    {st.label}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isStarting || liveRun?.status === 'running'}
+                onClick={() => void handleStartBatch()}
+                data-testid="start-batch-pipeline-btn"
+                className="nf-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs"
+              >
+                <Play size={13} />
+                {isStarting ? '批量运行中...' : '启动卷内批量生成'}
+              </button>
+              <button
+                type="button"
+                disabled={!liveRun || liveRun.status !== 'running'}
+                onClick={() => void handlePauseBatch()}
+                className="nf-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs"
+              >
+                <Pause size={13} />
+                暂停
+              </button>
+              {liveRun &&
+                (liveRun.status === 'paused_critic' ||
+                  liveRun.status === 'paused_budget' ||
+                  liveRun.status === 'paused_user' ||
+                  liveRun.status === 'failed') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleResumeBatch('continue')}
+                      className="nf-btn-ok inline-flex items-center gap-1 px-3 py-2 text-xs"
+                    >
+                      <RotateCw size={13} />
+                      断点续跑
+                    </button>
+                    {liveRun.status === 'paused_critic' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleResumeBatch('force_approve')}
+                        className="nf-btn-secondary px-3 py-2 text-xs"
+                      >
+                        强行放行本段
+                      </button>
+                    )}
+                    {liveRun.status === 'paused_budget' && (
+                      <input
+                        type="number"
+                        step="0.5"
+                        placeholder="新预算 USD"
+                        value={newBudgetLimit}
+                        onChange={(e) => setNewBudgetLimit(e.target.value)}
+                        className="nf-input font-mono-data w-28 px-2 py-1.5 text-xs"
+                      />
+                    )}
+                  </>
+                )}
+              <label className="ml-auto flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                返修重试上限
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  value={maxRetries}
+                  onChange={(e) => setMaxRetries(Number(e.target.value) || 0)}
+                  className="nf-input font-mono-data w-14 px-2 py-1 text-xs"
+                />
+              </label>
+            </div>
+
+            {liveRun?.pauseReason && (
+              <div
+                className="rounded-lg border px-3 py-2 text-xs"
+                style={{
+                  borderColor: 'var(--status-warn)',
+                  background: 'var(--status-warn-soft)',
+                  color: 'var(--status-warn)'
+                }}
+              >
+                暂停原因：{liveRun.pauseReason}
+              </div>
+            )}
+
+            {/* Collapsible Reasoning Content & Event Log */}
+            <div className="grid gap-3 md:grid-cols-2">
+              <div
+                className="rounded-lg border p-3"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+              >
+                <div className="mb-2 flex items-center justify-between text-xs font-semibold">
+                  <span>可折叠思考链日志 (reasoning_content)</span>
+                  <button
+                    type="button"
+                    className="text-[11px] underline"
+                    style={{ color: 'var(--text-muted)' }}
+                    onClick={clearStreamingLogs}
+                  >
+                    清空
+                  </button>
+                </div>
+                <div className="max-h-44 space-y-1.5 overflow-y-auto">
+                  {reasoningLogs.length === 0 ? (
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      暂无推理思考流（使用 deepseek-reasoner 或开启思考模式的 Gemini 时自动捕获）。
+                    </p>
+                  ) : (
+                    reasoningLogs.map((log) => (
+                      <details
+                        key={log.id}
+                        className="rounded border px-2.5 py-1.5 text-xs"
+                        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+                      >
+                        <summary className="cursor-pointer font-medium">
+                          第{log.chapterIndex}章 · 思考链 ({log.text.length} 字符)
+                        </summary>
+                        <pre className="font-mono-data mt-2 whitespace-pre-wrap text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          {log.text}
+                        </pre>
+                      </details>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div
+                className="rounded-lg border p-3"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+              >
+                <div className="mb-2 text-xs font-semibold">流水线实时事件流</div>
+                <div className="font-mono-data max-h-44 space-y-1 overflow-y-auto text-[11px]">
+                  {eventLogs.length === 0 ? (
+                    <p style={{ color: 'var(--text-muted)' }}>等待事件...</p>
+                  ) : (
+                    [...eventLogs].reverse().map((ev) => (
+                      <div key={ev.id} style={{ color: 'var(--text-secondary)' }}>
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {new Date(ev.timestamp).toLocaleTimeString()}
+                        </span>{' '}
+                        {ev.message}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Providers & API Keys (DPAPI) */}
+      <section className="nf-panel space-y-4 p-5">
+        <div className="flex items-center gap-2">
+          <KeyRound size={16} style={{ color: 'var(--accent)' }} />
+          <h2 className="font-serif-prose text-base font-semibold">
+            供应商配置与 Windows DPAPI 密钥库
+          </h2>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+          {providers.map((p) => (
+            <div
+              key={p.id}
+              className="flex flex-col justify-between space-y-2 rounded-lg border p-3"
+              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+              data-testid={`provider-card-${p.id}`}
+            >
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-sm font-semibold">{p.name}</span>
+                  <Badge tone={p.isEnabled ? 'ok' : 'warn'}>
+                    {p.isEnabled ? p.providerType : `${p.providerType} · 已禁用`}
+                  </Badge>
+                </div>
+                <div className="font-mono-data truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  ID: {p.id} · 超时 {(p.timeoutMs / 1000).toFixed(0)}s
+                </div>
+                <div className="font-mono-data truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  {p.baseUrl || 'SDK 默认端点'}
+                </div>
+                <div className="font-mono-data text-[11px]" style={{ color: 'var(--accent-text)' }}>
+                  密钥：{p.hasApiKey ? (p.apiKeyMasked ?? '已加密保存') : '未设置'}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  className="nf-btn-secondary px-2 py-1 text-[11px]"
+                  data-testid={`edit-provider-${p.id}`}
+                  onClick={() => {
+                    setProvId(p.id);
+                    setProvName(p.name);
+                    setProvType(p.providerType);
+                    setProvBaseUrl(p.baseUrl ?? '');
+                    setProvTimeoutMs(p.timeoutMs);
+                    setProvEnabled(p.isEnabled);
+                    setProvApiKey('');
+                  }}
+                >
+                  编辑
+                </button>
+                <button
+                  type="button"
+                  className="nf-btn-danger px-2 py-1 text-[11px]"
+                  onClick={() => void handleDeleteProvider(p.id)}
+                  aria-label={`删除供应商 ${p.name}`}
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => void handleSaveProvider(e)}
+          className="grid gap-3 rounded-lg border p-4 md:grid-cols-6"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
+        >
+          <input
+            className="nf-input px-2.5 py-1.5 text-xs"
+            placeholder="供应商 ID（可选）"
+            value={provId}
+            onChange={(e) => setProvId(e.target.value)}
+            data-testid="provider-id-input"
+          />
+          <input
+            className="nf-input px-2.5 py-1.5 text-xs"
+            placeholder="显示名称 *"
+            value={provName}
+            onChange={(e) => setProvName(e.target.value)}
+            data-testid="provider-name-input"
+            required
+          />
+          <select
+            className="nf-input px-2.5 py-1.5 text-xs"
+            value={provType}
+            onChange={(e) => {
+              const t = e.target.value as ProviderType;
+              setProvType(t);
+              setProvBaseUrl(DEFAULT_PROVIDER_ENDPOINTS[t] ?? '');
+            }}
+            data-testid="provider-type-select"
+          >
+            <option value="deepseek">DeepSeek</option>
+            <option value="gemini">Google Gemini (@google/genai)</option>
+            <option value="openai">OpenAI</option>
+            <option value="siliconflow">SiliconFlow 硅基流动</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="ollama">Ollama 本地</option>
+            <option value="openai_compatible">自定义 OpenAI 兼容</option>
+          </select>
+          <input
+            className="nf-input font-mono-data px-2.5 py-1.5 text-xs md:col-span-2"
+            placeholder="Base URL（Gemini 可留空）"
+            value={provBaseUrl}
+            onChange={(e) => setProvBaseUrl(e.target.value)}
+            data-testid="provider-baseurl-input"
+          />
+          <input
+            type="password"
+            className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
+            placeholder="API Key（留空则保留原密钥）"
+            value={provApiKey}
+            onChange={(e) => setProvApiKey(e.target.value)}
+            data-testid="provider-apikey-input"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3 md:col-span-6">
+            <div className="flex flex-wrap items-center gap-4 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              <label className="flex items-center gap-1.5">
+                超时 (ms)
+                <input
+                  type="number"
+                  min={1000}
+                  max={600000}
+                  step={1000}
+                  className="nf-input font-mono-data w-24 px-2 py-1 text-xs"
+                  value={provTimeoutMs}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) setProvTimeoutMs(val);
+                  }}
+                  data-testid="provider-timeout-input"
+                />
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={provEnabled}
+                  onChange={(e) => setProvEnabled(e.target.checked)}
+                  data-testid="provider-enabled-checkbox"
+                />
+                启用该供应商
+              </label>
+              <span style={{ color: 'var(--text-muted)' }}>
+                密钥经 safeStorage 加密存盘，日志自动脱敏。
+              </span>
+            </div>
+            <button
+              type="submit"
+              data-testid="save-provider-btn"
+              className="nf-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-xs"
+            >
+              <Plus size={13} />
+              保存供应商
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Embedding Mode A / B Configuration */}
+      <section className="nf-panel space-y-3 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles size={16} style={{ color: 'var(--accent)' }} />
+            <h2 className="font-serif-prose text-base font-semibold">
+              混合检索 Embedding 绑定（Mode A / Mode B 自动切换）
+            </h2>
+          </div>
+          <Badge tone={embeddingStatus?.effectiveMode === 'hybrid' ? 'ok' : 'warn'} >
+            <span data-testid="embedding-mode-badge">
+              {embeddingStatus?.effectiveMode === 'hybrid'
+                ? 'Mode A · 混合向量 + FTS5'
+                : 'Mode B · FTS5 本地降级'}
+            </span>
+          </Badge>
+        </div>
+
+        <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+          {embeddingStatus?.notice ?? '未配置 Embedding 时系统零死锁自动降级为 FTS5 中文分词 + 实体共现检索。'}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            className="nf-input px-3 py-1.5 text-xs"
+            value={embProviderId}
+            onChange={(e) => setEmbProviderId(e.target.value)}
+            data-testid="embedding-provider-select"
+          >
+            <option value="">-- 选择 Embedding 供应商 --</option>
+            {providers.map((p) => (
+              <option key={p.id} value={p.id}>{p.name} ({p.providerType})</option>
+            ))}
+          </select>
+          <input
+            className="nf-input font-mono-data w-64 px-3 py-1.5 text-xs"
+            placeholder="例如：gemini-embedding-001 / text-embedding-3-small"
+            value={embModel}
+            onChange={(e) => setEmbModel(e.target.value)}
+            data-testid="embedding-model-input"
+          />
+          <button
+            type="button"
+            disabled={!embProviderId || !embModel.trim()}
+            onClick={() =>
+              void handleSaveEmbedding({
+                providerId: embProviderId,
+                model: embModel.trim()
+              })
+            }
+            data-testid="save-embedding-btn"
+            className="nf-btn-primary px-3.5 py-1.5 text-xs"
+          >
+            启用 Mode A 混合检索
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSaveEmbedding(null)}
+            data-testid="clear-embedding-btn"
+            className="nf-btn-secondary px-3.5 py-1.5 text-xs"
+          >
+            清除并降级 Mode B
+          </button>
+        </div>
+      </section>
+
+      {/* 5-Role Routing */}
+      <section className="nf-panel space-y-4 p-5">
+        <div className="flex items-center gap-2">
+          <Cpu size={16} style={{ color: 'var(--accent)' }} />
+          <h2 className="font-serif-prose text-base font-semibold">
+            五大 Agent 角色模型路由（主备自动降级）
+          </h2>
+        </div>
+
+        <div className="space-y-2.5">
+          {AGENT_ROLES.map(({ role, label, hint }) => {
+            const draft = routeDrafts[role];
+            const testRes = testResults[role];
+            return (
+              <div
+                key={role}
+                className="grid items-center gap-2 rounded-lg border p-3 xl:grid-cols-[12rem_1fr_1fr_auto]"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+              >
+                <div>
+                  <div className="text-xs font-semibold">{label}</div>
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{hint}</div>
+                </div>
+                <div className="flex gap-1.5">
+                  <select
+                    className="nf-input w-32 px-2 py-1 text-xs"
+                    value={draft.primaryProviderId}
+                    onChange={(e) =>
+                      setRouteDrafts((p) => ({
+                        ...p,
+                        [role]: { ...p[role], primaryProviderId: e.target.value }
+                      }))
+                    }
+                  >
+                    <option value="">主供应商</option>
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
+                    placeholder="主模型名"
+                    value={draft.primaryModel}
+                    onChange={(e) =>
+                      setRouteDrafts((p) => ({
+                        ...p,
+                        [role]: { ...p[role], primaryModel: e.target.value }
+                      }))
+                    }
+                  />
+                </div>
+                <div className="flex gap-1.5">
+                  <select
+                    className="nf-input w-32 px-2 py-1 text-xs"
+                    value={draft.fallbackProviderId}
+                    onChange={(e) =>
+                      setRouteDrafts((p) => ({
+                        ...p,
+                        [role]: { ...p[role], fallbackProviderId: e.target.value }
+                      }))
+                    }
+                  >
+                    <option value="">备选（可选）</option>
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
+                    placeholder="备选模型名"
+                    value={draft.fallbackModel}
+                    onChange={(e) =>
+                      setRouteDrafts((p) => ({
+                        ...p,
+                        [role]: { ...p[role], fallbackModel: e.target.value }
+                      }))
+                    }
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid={`test-route-${role}`}
+                    className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+                    onClick={() => void handleTestRoute(role)}
+                  >
+                    <Wifi size={12} />
+                    测试
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`save-route-${role}`}
+                    className="nf-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+                    onClick={() => void handleSaveRoute(role)}
+                  >
+                    <Save size={12} />
+                    保存
+                  </button>
+                </div>
+                {testRes && (
+                  <div
+                    data-testid={`test-route-result-${role}`}
+                    className="font-mono-data text-[11px] xl:col-span-4"
+                    style={{ color: testRes.ok ? 'var(--status-ok)' : 'var(--status-danger)' }}
+                  >
+                    {testRes.text}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Budget & Usage Statistics + Custom Pricing */}
+      <section className="grid gap-5 lg:grid-cols-2">
+        <div className="nf-panel space-y-4 p-5">
+          <h2 className="font-serif-prose text-base font-semibold">费用统计与调用日志</h2>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>今日花费</div>
+              <div className="font-mono-data mt-0.5 text-xl font-bold" style={{ color: 'var(--accent-text)' }}>
+                ${todayUsage.totalCostUsd.toFixed(4)}
+              </div>
+              <div className="font-mono-data text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                {todayUsage.totalCalls} 次 · {todayUsage.totalTokens.toLocaleString()} t
+              </div>
+            </div>
+            <div className="rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>累计总花费</div>
+              <div className="font-mono-data mt-0.5 text-xl font-bold">
+                ${totalUsage.totalCostUsd.toFixed(4)}
+              </div>
+              <div className="font-mono-data text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                {totalUsage.totalCalls} 次 · {totalUsage.totalTokens.toLocaleString()} t
+              </div>
+            </div>
+          </div>
+
+          <div className="max-h-52 overflow-y-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
+            <table className="w-full text-left text-[11px]">
+              <thead style={{ background: 'var(--bg-rail)', color: 'var(--text-muted)' }}>
+                <tr>
+                  <th className="px-2.5 py-1.5">角色</th>
+                  <th className="px-2.5 py-1.5">模型</th>
+                  <th className="px-2.5 py-1.5 text-right">Tokens</th>
+                  <th className="px-2.5 py-1.5 text-right">USD</th>
+                </tr>
+              </thead>
+              <tbody className="font-mono-data">
+                {usageLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="p-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                      暂无调用记录
+                    </td>
+                  </tr>
+                ) : (
+                  usageLogs.map((log) => (
+                    <tr key={log.id} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <td className="px-2.5 py-1.5">{log.agentRole}</td>
+                      <td className="max-w-[10rem] truncate px-2.5 py-1.5">{log.model}</td>
+                      <td className="px-2.5 py-1.5 text-right">{log.totalTokens}</td>
+                      <td className="px-2.5 py-1.5 text-right">${log.costUsd.toFixed(5)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="nf-panel space-y-4 p-5">
+          <h2 className="font-serif-prose text-base font-semibold">自定义模型单价（每百万 Token / USD）</h2>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              className="nf-input px-2.5 py-1.5 text-xs"
+              value={priceProvType}
+              onChange={(e) => setPriceProvType(e.target.value as ProviderType)}
+            >
+              <option value="deepseek">deepseek</option>
+              <option value="gemini">gemini</option>
+              <option value="openai">openai</option>
+              <option value="siliconflow">siliconflow</option>
+              <option value="openai_compatible">openai_compatible</option>
+            </select>
+            <input
+              className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
+              placeholder="模型匹配名（如 my-model*）"
+              value={pricePattern}
+              onChange={(e) => setPricePattern(e.target.value)}
+            />
+            <input
+              type="number"
+              step="0.01"
+              className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
+              placeholder="输入价"
+              value={priceIn}
+              onChange={(e) => setPriceIn(Number(e.target.value) || 0)}
+            />
+            <input
+              type="number"
+              step="0.01"
+              className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
+              placeholder="输出价"
+              value={priceOut}
+              onChange={(e) => setPriceOut(Number(e.target.value) || 0)}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSavePricing()}
+            className="nf-btn-secondary w-full py-1.5 text-xs"
+          >
+            保存 / 覆盖单价
+          </button>
+
+          <div className="max-h-44 overflow-y-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
+            <table className="w-full text-left text-[11px]">
+              <thead style={{ background: 'var(--bg-rail)', color: 'var(--text-muted)' }}>
+                <tr>
+                  <th className="px-2.5 py-1.5">供应商</th>
+                  <th className="px-2.5 py-1.5">模式</th>
+                  <th className="px-2.5 py-1.5 text-right">入/出 ($)</th>
+                </tr>
+              </thead>
+              <tbody className="font-mono-data">
+                {pricing.map((p) => (
+                  <tr key={`${p.providerType}-${p.modelPattern}`} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <td className="px-2.5 py-1">{p.providerType}</td>
+                    <td className="px-2.5 py-1">{p.modelPattern}</td>
+                    <td className="px-2.5 py-1 text-right">
+                      {p.pricing.inputPerMillionUsd} / {p.pricing.outputPerMillionUsd}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

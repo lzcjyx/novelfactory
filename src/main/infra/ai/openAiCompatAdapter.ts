@@ -1,0 +1,550 @@
+import OpenAI from 'openai';
+import type {
+  ChatCompletion,
+  ChatCompletionChunk,
+  ChatCompletionCreateParamsNonStreaming,
+  ChatCompletionCreateParamsStreaming,
+  ChatCompletionMessageParam
+} from 'openai/resources/chat/completions';
+import type {
+  CreateEmbeddingResponse,
+  EmbeddingCreateParams
+} from 'openai/resources/embeddings';
+import { z } from 'zod';
+
+type OpenAIRequestOptions = Parameters<OpenAI['embeddings']['create']>[1];
+import type {
+  AiProviderAdapterPort,
+  LlmBaseRequest,
+  LlmEmbedRequest,
+  LlmEmbedResponse,
+  LlmStreamEvent,
+  LlmStructuredJsonRequest,
+  LlmStructuredJsonResponse,
+  LlmTextResponse,
+  PricingLookupPort,
+  ProviderRuntimeConfig
+} from '@main/domain/ports';
+import { DEFAULT_PROVIDER_ENDPOINTS } from '@shared/contracts/ai';
+import type { ModelBinding, ProviderType, TokenUsage } from '@shared/types/domain';
+import { AiGatewayError, classifyAiError } from './errors';
+import { parseAndValidateStructuredJson } from './jsonRepair';
+import { calculateUsageCostUsd } from './pricing';
+
+export interface OpenAICompatClientLike {
+  chat: {
+    completions: {
+      create(
+        body: ChatCompletionCreateParamsNonStreaming,
+        options?: OpenAIRequestOptions
+      ): Promise<ChatCompletion>;
+      create(
+        body: ChatCompletionCreateParamsStreaming,
+        options?: OpenAIRequestOptions
+      ): Promise<AsyncIterable<ChatCompletionChunk>>;
+    };
+  };
+  embeddings: {
+    create(
+      body: EmbeddingCreateParams,
+      options?: OpenAIRequestOptions
+    ): Promise<CreateEmbeddingResponse>;
+  };
+}
+
+export type OpenAICompatClientFactory = (
+  provider: ProviderRuntimeConfig
+) => OpenAICompatClientLike;
+
+const ZERO_PRICING_LOOKUP: PricingLookupPort = {
+  getPricing: () => ({
+    inputPerMillionUsd: 0,
+    outputPerMillionUsd: 0,
+    cachedInputPerMillionUsd: 0
+  })
+};
+
+const SUPPORTED_TYPES: ReadonlySet<ProviderType> = new Set([
+  'deepseek',
+  'openai',
+  'openrouter',
+  'siliconflow',
+  'ollama',
+  'openai_compatible'
+]);
+
+function resolveBaseUrl(provider: ProviderRuntimeConfig): string {
+  const configured = provider.baseUrl?.trim();
+  if (configured) {
+    return configured;
+  }
+  const fallback = DEFAULT_PROVIDER_ENDPOINTS[provider.providerType];
+  if (fallback) {
+    return fallback;
+  }
+  throw new AiGatewayError(
+    `Provider "${provider.id}" (${provider.providerType}) requires a baseUrl.`,
+    {
+      code: 'INVALID_REQUEST',
+      retryable: false,
+      providerId: provider.id
+    }
+  );
+}
+
+function defaultOpenAiClientFactory(
+  provider: ProviderRuntimeConfig
+): OpenAICompatClientLike {
+  const requiresApiKey = provider.providerType !== 'ollama';
+  if (requiresApiKey && !provider.apiKey) {
+    throw new AiGatewayError(
+      `Provider "${provider.id}" (${provider.providerType}) is missing an API key.`,
+      {
+        code: 'AUTH_ERROR',
+        retryable: false,
+        providerId: provider.id
+      }
+    );
+  }
+
+  return new OpenAI({
+    apiKey: provider.apiKey || 'ollama',
+    baseURL: resolveBaseUrl(provider),
+    timeout: provider.timeoutMs,
+    maxRetries: 0,
+    ...(Object.keys(provider.extraHeaders).length > 0
+      ? { defaultHeaders: provider.extraHeaders }
+      : {})
+  });
+}
+
+function isDeepSeekReasoner(
+  provider: ProviderRuntimeConfig,
+  model: string
+): boolean {
+  return (
+    provider.providerType === 'deepseek' &&
+    model.toLowerCase().includes('reasoner')
+  );
+}
+
+function buildMessages(
+  request: LlmBaseRequest,
+  extraSystemSuffix?: string
+): ChatCompletionMessageParam[] {
+  const messages: ChatCompletionMessageParam[] = [];
+  const systemParts: string[] = [];
+
+  if (request.systemPrompt?.trim()) {
+    systemParts.push(request.systemPrompt.trim());
+  }
+
+  if (request.messages && request.messages.length > 0) {
+    for (const msg of request.messages) {
+      if (msg.role === 'system') {
+        if (msg.content.trim()) {
+          systemParts.push(msg.content.trim());
+        }
+      } else {
+        messages.push({ role: msg.role, content: msg.content });
+      }
+    }
+  }
+  if (request.userPrompt !== undefined) {
+    messages.push({ role: 'user', content: request.userPrompt });
+  }
+
+  if (extraSystemSuffix?.trim()) {
+    systemParts.push(extraSystemSuffix.trim());
+  }
+
+  if (systemParts.length > 0) {
+    messages.unshift({
+      role: 'system',
+      content: systemParts.join('\n\n')
+    });
+  }
+
+  return messages;
+}
+
+function extractOpenAiUsage(
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number | null } | null;
+    completion_tokens_details?: { reasoning_tokens?: number | null } | null;
+  } | null
+): TokenUsage {
+  if (!usage) {
+    return {
+      promptTokens: 0,
+      completionTokens: 0,
+      reasoningTokens: 0,
+      cachedTokens: 0,
+      totalTokens: 0
+    };
+  }
+
+  const promptTokens = usage.prompt_tokens ?? 0;
+  const completionTokens = usage.completion_tokens ?? 0;
+  const reasoningTokens =
+    usage.completion_tokens_details?.reasoning_tokens ?? 0;
+  const cachedTokens = usage.prompt_tokens_details?.cached_tokens ?? 0;
+  const totalTokens = usage.total_tokens ?? promptTokens + completionTokens;
+
+  return {
+    promptTokens,
+    completionTokens,
+    reasoningTokens,
+    cachedTokens,
+    totalTokens
+  };
+}
+
+export class OpenAICompatAdapter implements AiProviderAdapterPort {
+  private readonly clientFactory: OpenAICompatClientFactory;
+  private readonly pricingLookup: PricingLookupPort;
+
+  constructor(options: {
+    clientFactory?: OpenAICompatClientFactory;
+    pricingLookup?: PricingLookupPort;
+  } = {}) {
+    this.clientFactory = options.clientFactory ?? defaultOpenAiClientFactory;
+    this.pricingLookup = options.pricingLookup ?? ZERO_PRICING_LOOKUP;
+  }
+
+  supports(providerType: ProviderType): boolean {
+    return SUPPORTED_TYPES.has(providerType);
+  }
+
+  async generateText(
+    provider: ProviderRuntimeConfig,
+    binding: ModelBinding,
+    request: LlmBaseRequest
+  ): Promise<LlmTextResponse> {
+    const messages = buildMessages(request);
+    const omitSampling = isDeepSeekReasoner(provider, binding.model);
+    const temperature = request.temperature ?? binding.temperature;
+    const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
+
+    const body: ChatCompletionCreateParamsNonStreaming = {
+      model: binding.model,
+      messages,
+      stream: false,
+      ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {})
+    };
+
+    try {
+      const client = this.clientFactory(provider);
+      const response = await client.chat.completions.create(body, {
+        signal: request.abortSignal
+      });
+      const choice = response.choices?.[0];
+      const msg = choice?.message as
+        | {
+            content?: string | null;
+            reasoning_content?: string | null;
+            reasoning?: string | null;
+          }
+        | undefined;
+
+      const text = msg?.content ?? '';
+      const reasoningText = msg?.reasoning_content ?? msg?.reasoning ?? undefined;
+      const usage = extractOpenAiUsage(response.usage);
+      const pricing = this.pricingLookup.getPricing(
+        provider.providerType,
+        binding.model
+      );
+      const costUsd = calculateUsageCostUsd(usage, pricing);
+
+      return {
+        text,
+        ...(reasoningText ? { reasoningText } : {}),
+        model: response.model || binding.model,
+        providerId: provider.id,
+        usage,
+        costUsd,
+        ...(choice?.finish_reason ? { finishReason: choice.finish_reason } : {})
+      };
+    } catch (err) {
+      throw classifyAiError(err, {
+        providerId: provider.id,
+        model: binding.model,
+        abortSignal: request.abortSignal,
+        treatUnabortedAbortAsTimeout: true,
+        secretsToRedact: [provider.apiKey]
+      });
+    }
+  }
+
+  async *generateStream(
+    provider: ProviderRuntimeConfig,
+    binding: ModelBinding,
+    request: LlmBaseRequest
+  ): AsyncIterable<LlmStreamEvent> {
+    const messages = buildMessages(request);
+    const omitSampling = isDeepSeekReasoner(provider, binding.model);
+    const temperature = request.temperature ?? binding.temperature;
+    const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
+
+    const body: ChatCompletionCreateParamsStreaming = {
+      model: binding.model,
+      messages,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {})
+    };
+
+    try {
+      const client = this.clientFactory(provider);
+      const stream = await client.chat.completions.create(body, {
+        signal: request.abortSignal
+      });
+
+      let fullText = '';
+      let fullReasoning = '';
+      let resolvedModel = binding.model;
+      let finishReason: string | undefined;
+      let lastUsage: TokenUsage = {
+        promptTokens: 0,
+        completionTokens: 0,
+        reasoningTokens: 0,
+        cachedTokens: 0,
+        totalTokens: 0
+      };
+
+      for await (const chunk of stream) {
+        if (request.abortSignal?.aborted) {
+          throw new AiGatewayError('AI stream aborted by caller.', {
+            code: 'ABORTED',
+            retryable: false,
+            providerId: provider.id,
+            model: binding.model
+          });
+        }
+
+        if (chunk.model) {
+          resolvedModel = chunk.model;
+        }
+
+        const choice = chunk.choices?.[0];
+        if (choice) {
+          if (choice.finish_reason) {
+            finishReason = choice.finish_reason;
+          }
+          const delta = choice.delta as {
+            content?: string | null;
+            reasoning_content?: string | null;
+            reasoning?: string | null;
+          };
+
+          const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
+          if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
+            fullReasoning += reasoningDelta;
+            yield { type: 'reasoning', delta: reasoningDelta };
+          }
+          if (typeof delta.content === 'string' && delta.content.length > 0) {
+            fullText += delta.content;
+            yield { type: 'text', delta: delta.content };
+          }
+        }
+
+        if (chunk.usage) {
+          lastUsage = extractOpenAiUsage(chunk.usage);
+        }
+      }
+
+      const pricing = this.pricingLookup.getPricing(
+        provider.providerType,
+        binding.model
+      );
+      const costUsd = calculateUsageCostUsd(lastUsage, pricing);
+
+      yield { type: 'usage', usage: lastUsage, costUsd };
+      yield {
+        type: 'done',
+        result: {
+          text: fullText,
+          ...(fullReasoning ? { reasoningText: fullReasoning } : {}),
+          model: resolvedModel,
+          providerId: provider.id,
+          usage: lastUsage,
+          costUsd,
+          ...(finishReason ? { finishReason } : {})
+        }
+      };
+    } catch (err) {
+      throw classifyAiError(err, {
+        providerId: provider.id,
+        model: binding.model,
+        abortSignal: request.abortSignal,
+        treatUnabortedAbortAsTimeout: true,
+        secretsToRedact: [provider.apiKey]
+      });
+    }
+  }
+
+  async generateStructuredJson<T>(
+    provider: ProviderRuntimeConfig,
+    binding: ModelBinding,
+    request: LlmStructuredJsonRequest<T>
+  ): Promise<LlmStructuredJsonResponse<T>> {
+    const jsonSchema = z.toJSONSchema(request.schema, { unrepresentable: 'any' });
+    const schemaHint = [
+      'You MUST output ONLY a valid JSON object matching this JSON Schema (no markdown fences, no commentary):',
+      JSON.stringify(jsonSchema)
+    ].join('\n');
+
+    const messages = buildMessages(request, schemaHint);
+    const omitSampling = isDeepSeekReasoner(provider, binding.model);
+    const temperature = request.temperature ?? binding.temperature;
+    const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
+
+    const body: ChatCompletionCreateParamsNonStreaming = {
+      model: binding.model,
+      messages,
+      stream: false,
+      response_format: { type: 'json_object' },
+      ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {})
+    };
+
+    try {
+      const client = this.clientFactory(provider);
+      const response = await client.chat.completions.create(body, {
+        signal: request.abortSignal
+      });
+      const choice = response.choices?.[0];
+      const msg = choice?.message as
+        | {
+            content?: string | null;
+            reasoning_content?: string | null;
+            reasoning?: string | null;
+          }
+        | undefined;
+
+      const rawText = msg?.content ?? '';
+      const reasoningText = msg?.reasoning_content ?? msg?.reasoning ?? undefined;
+      const usage = extractOpenAiUsage(response.usage);
+      const pricing = this.pricingLookup.getPricing(
+        provider.providerType,
+        binding.model
+      );
+      const costUsd = calculateUsageCostUsd(usage, pricing);
+
+      const validated = parseAndValidateStructuredJson(rawText, request.schema, {
+        providerId: provider.id,
+        model: binding.model
+      });
+
+      return {
+        data: validated.data,
+        rawText: validated.rawText,
+        repaired: validated.repaired,
+        ...(reasoningText ? { reasoningText } : {}),
+        model: response.model || binding.model,
+        providerId: provider.id,
+        usage,
+        costUsd
+      };
+    } catch (err) {
+      throw classifyAiError(err, {
+        providerId: provider.id,
+        model: binding.model,
+        abortSignal: request.abortSignal,
+        treatUnabortedAbortAsTimeout: true,
+        secretsToRedact: [provider.apiKey]
+      });
+    }
+  }
+
+  async embedContent(
+    provider: ProviderRuntimeConfig,
+    binding: ModelBinding,
+    request: LlmEmbedRequest
+  ): Promise<LlmEmbedResponse> {
+    if (provider.providerType === 'deepseek') {
+      throw new AiGatewayError(
+        'DeepSeek API does not provide an embeddings endpoint; use Gemini/OpenAI/SiliconFlow or local FTS5 fallback.',
+        {
+          code: 'UNSUPPORTED_OPERATION',
+          retryable: false,
+          providerId: provider.id,
+          model: binding.model
+        }
+      );
+    }
+
+    if (request.texts.length === 0) {
+      return {
+        vectors: [],
+        dimensions: request.outputDimensionality ?? 0,
+        model: binding.model,
+        providerId: provider.id,
+        usage: {
+          promptTokens: 0,
+          completionTokens: 0,
+          reasoningTokens: 0,
+          cachedTokens: 0,
+          totalTokens: 0
+        },
+        costUsd: 0
+      };
+    }
+
+    try {
+      const client = this.clientFactory(provider);
+      const response = await client.embeddings.create(
+        {
+          model: binding.model,
+          input: request.texts,
+          ...(request.outputDimensionality !== undefined
+            ? { dimensions: request.outputDimensionality }
+            : {})
+        },
+        { signal: request.abortSignal }
+      );
+
+      const sorted = [...response.data].sort((a, b) => a.index - b.index);
+      const vectors = sorted.map((item) => new Float32Array(item.embedding));
+      const dimensions = vectors[0]?.length ?? 0;
+
+      const promptTokens = response.usage?.prompt_tokens ?? 0;
+      const totalTokens = response.usage?.total_tokens ?? promptTokens;
+      const usage: TokenUsage = {
+        promptTokens,
+        completionTokens: 0,
+        reasoningTokens: 0,
+        cachedTokens: 0,
+        totalTokens
+      };
+
+      const pricing = this.pricingLookup.getPricing(
+        provider.providerType,
+        binding.model
+      );
+      const costUsd = calculateUsageCostUsd(usage, pricing);
+
+      return {
+        vectors,
+        dimensions,
+        model: response.model || binding.model,
+        providerId: provider.id,
+        usage,
+        costUsd
+      };
+    } catch (err) {
+      throw classifyAiError(err, {
+        providerId: provider.id,
+        model: binding.model,
+        abortSignal: request.abortSignal,
+        treatUnabortedAbortAsTimeout: true,
+        secretsToRedact: [provider.apiKey]
+      });
+    }
+  }
+}

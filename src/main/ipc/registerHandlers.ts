@@ -1,0 +1,692 @@
+import { randomUUID } from 'node:crypto';
+import { ipcMain, type WebContents } from 'electron';
+import { IPC_CHANNELS } from '@shared/contracts/channels';
+import {
+  AgentRouteConfigSchema,
+  ApproveMasterOutlineInputSchema,
+  ApproveVolumeInputSchema,
+  ChapterIdInputSchema,
+  CharacterIdInputSchema,
+  CreateBookInputSchema,
+  CreateChapterInputSchema,
+  CreateVolumeInputSchema,
+  DeleteProviderInputSchema,
+  ExportManuscriptInputSchema,
+  ExportV2InputSchema,
+  ForceApproveChapterInputSchema,
+  GenerateBlueprintInputSchema,
+  GenerateVolumeChaptersInputSchema,
+  ImportV2JsonInputSchema,
+  ImportV2PngInputSchema,
+  ListChaptersByVolumeInputSchema,
+  OpenBookInputSchema,
+  PartialRewriteInputSchema,
+  PausePipelineInputSchema,
+  PipelineListRunsSchema,
+  PipelineRunLookupSchema,
+  ProviderConfigInputSchema,
+  ResumePipelineInputSchema,
+  RollbackChapterInputSchema,
+  RunSingleChapterInputSchema,
+  SaveEmbeddingBindingInputSchema,
+  SaveHumanEditInputSchema,
+  SavePricingInputSchema,
+  StartPipelineInputSchema,
+  SwitchVersionInputSchema,
+  TestConnectionInputSchema,
+  TestLoreMatchInputSchema,
+  TimelineListInputSchema,
+  UpdateBookInputSchema,
+  UpdateChapterOutlineInputSchema,
+  UpdateMasterOutlineInputSchema,
+  UpdateVolumeInputSchema,
+  UpsertCharacterInputSchema,
+  UpsertForeshadowingInputSchema,
+  UpsertLoreInputSchema,
+  UsageFilterInputSchema,
+  type PipelineStreamEvent
+} from '@shared/contracts/pipeline';
+import type { GlobalRepositoryPort } from '@main/domain/ports';
+import type { ModelRouter } from '@main/infra/ai/modelRouter';
+import { redactSecrets } from '@main/infra/security/logRedactor';
+import type { HealthService } from '@main/app/healthService';
+import type { BookWorkspaceManager } from '@main/app/bookWorkspaceManager';
+
+export interface IpcServices {
+  healthService: HealthService;
+  workspaceManager?: BookWorkspaceManager;
+  globalRepo?: GlobalRepositoryPort;
+  modelRouter?: ModelRouter;
+}
+
+export function createPipelineBroadcaster(
+  getTargets: () => readonly WebContents[]
+): (event: PipelineStreamEvent) => void {
+  return (event) => {
+    for (const target of getTargets()) {
+      if (!target.isDestroyed()) {
+        try {
+          target.send(IPC_CHANNELS.PIPELINE_EVENT, event);
+        } catch {
+          // Window may close between isDestroyed() and send()
+        }
+      }
+    }
+  };
+}
+
+/**
+ * Registers all main-process IPC handlers with strict Zod boundary validation
+ * and secret redaction on error paths.
+ */
+export function registerIpcHandlers(services: IpcServices): void {
+  const getSecrets = (): string[] => {
+    if (!services.globalRepo) {
+      return [];
+    }
+    try {
+      return services.globalRepo
+        .listProviders()
+        .map((meta) => {
+          try {
+            return services.globalRepo?.getDecryptedProvider(meta.id)?.apiKey;
+          } catch {
+            return null;
+          }
+        })
+        .filter((key): key is string => Boolean(key));
+    } catch {
+      return [];
+    }
+  };
+
+  const handleSafe = (
+    channel: string,
+    handler: (payload: unknown) => unknown | Promise<unknown>
+  ): void => {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, async (_event, payload: unknown) => {
+      try {
+        return await handler(payload);
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        const safeMessage = redactSecrets(raw, getSecrets());
+        const sanitized = new Error(safeMessage);
+        if (err instanceof Error && err.name) {
+          sanitized.name = err.name;
+        }
+        throw sanitized;
+      }
+    });
+  };
+
+  const requireWorkspace = (): BookWorkspaceManager => {
+    if (!services.workspaceManager) {
+      throw new Error('BookWorkspaceManager is not initialized.');
+    }
+    return services.workspaceManager;
+  };
+
+  const requireGlobalRepo = (): GlobalRepositoryPort => {
+    if (!services.globalRepo) {
+      throw new Error('GlobalRepository is not initialized.');
+    }
+    return services.globalRepo;
+  };
+
+  const requireModelRouter = (): ModelRouter => {
+    if (!services.modelRouter) {
+      throw new Error('ModelRouter is not initialized.');
+    }
+    return services.modelRouter;
+  };
+
+  // Diagnostics
+  handleSafe(IPC_CHANNELS.HEALTH_PING, (payload) =>
+    services.healthService.ping(payload as { clientTime: number })
+  );
+  handleSafe(IPC_CHANNELS.APP_INFO, () => services.healthService.getAppInfo());
+
+  // Book workspace
+  handleSafe(IPC_CHANNELS.BOOK_LIST, () => requireWorkspace().listBooks());
+  handleSafe(IPC_CHANNELS.BOOK_CREATE, (payload) =>
+    requireWorkspace().createBook(CreateBookInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.BOOK_OPEN, (payload) => {
+    const input = OpenBookInputSchema.parse(payload);
+    return requireWorkspace().openBook(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_GET_STATE, (payload) => {
+    const input = OpenBookInputSchema.parse(payload);
+    return requireWorkspace().getBookState(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_UPDATE, (payload) => {
+    const input = UpdateBookInputSchema.parse(payload);
+    const wm = requireWorkspace();
+    const ctx = wm.ensureOpened(input.bookId);
+    let nextStyleProfileJson: string | undefined;
+    if (input.styleProfile !== undefined) {
+      const currentBook = ctx.repo.getBook(input.bookId);
+      let existingProfile: Record<string, unknown> = {};
+      if (currentBook?.styleProfileJson) {
+        try {
+          const parsed = JSON.parse(currentBook.styleProfileJson);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            existingProfile = parsed as Record<string, unknown>;
+          }
+        } catch {
+          existingProfile = {};
+        }
+      }
+      const mergedProfile: Record<string, unknown> = { ...existingProfile };
+      if (input.styleProfile.toneDescription !== undefined) {
+        mergedProfile.toneDescription = input.styleProfile.toneDescription;
+      }
+      if (input.styleProfile.fewShotSamples !== undefined) {
+        mergedProfile.fewShotSamples = input.styleProfile.fewShotSamples;
+      }
+      if (input.styleProfile.bannedPhrases !== undefined) {
+        mergedProfile.bannedPhrases = input.styleProfile.bannedPhrases;
+      }
+      nextStyleProfileJson = JSON.stringify(mergedProfile);
+    }
+    const updated = ctx.repo.updateBook(input.bookId, {
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.genrePreset !== undefined ? { genrePreset: input.genrePreset } : {}),
+      ...(input.povMode !== undefined ? { povMode: input.povMode } : {}),
+      ...(input.targetTotalWords !== undefined
+        ? { targetTotalWords: input.targetTotalWords }
+        : {}),
+      ...(input.targetChapterWords !== undefined
+        ? { targetChapterWords: input.targetChapterWords }
+        : {}),
+      ...(nextStyleProfileJson !== undefined
+        ? { styleProfileJson: nextStyleProfileJson }
+        : {})
+    });
+    wm.syncBookIndex(input.bookId);
+    return updated;
+  });
+  handleSafe(IPC_CHANNELS.BOOK_EXPORT_MANUSCRIPT, (payload) => {
+    const input = ExportManuscriptInputSchema.parse(payload);
+    return requireWorkspace().exportManuscript(input);
+  });
+
+  // Architect & approval gates
+  handleSafe(IPC_CHANNELS.ARCHITECT_GENERATE_BLUEPRINT, async (payload) => {
+    const input = GenerateBlueprintInputSchema.parse(payload);
+    const wm = requireWorkspace();
+    const ctx = wm.ensureOpened(input.bookId);
+    await ctx.gateService.generateWorldAndMasterOutline(ctx.repo, input.bookId, {
+      userPremise: input.userPremise,
+      estimatedVolumes: input.estimatedVolumes
+    });
+    return wm.getBookState(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_UPDATE_MASTER_OUTLINE, (payload) => {
+    const input = UpdateMasterOutlineInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.gateService.updateMasterOutline(ctx.repo, input.bookId, {
+      worldRulesJson: input.worldRulesJson,
+      masterOutlineJson: input.masterOutlineJson,
+      keepApproved: input.keepApproved
+    });
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_APPROVE_MASTER_OUTLINE, (payload) => {
+    const input = ApproveMasterOutlineInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.gateService.approveMasterOutline(ctx.repo, input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_CREATE_VOLUME, (payload) => {
+    const input = CreateVolumeInputSchema.parse(payload);
+    return requireWorkspace().createVolume(input);
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_GENERATE_VOLUME_CHAPTERS, async (payload) => {
+    const input = GenerateVolumeChaptersInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    const res = await ctx.gateService.generateVolumeChapters(
+      ctx.repo,
+      input.bookId,
+      input.volumeId,
+      {
+        chapterCount: input.chapterCount,
+        startChapterIndex: input.startChapterIndex,
+        transitionHook: input.transitionHook
+      }
+    );
+    return { volume: res.volume, chapters: res.chapters };
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_UPDATE_VOLUME, (payload) => {
+    const input = UpdateVolumeInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.gateService.updateVolume(ctx.repo, input.bookId, input.volumeId, {
+      title: input.title,
+      arcGoal: input.arcGoal,
+      outlineJson: input.outlineJson,
+      outlineStatus: input.outlineStatus,
+      budgetLimitUsd: input.budgetLimitUsd
+    });
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_APPROVE_VOLUME, (payload) => {
+    const input = ApproveVolumeInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.gateService.approveVolume(ctx.repo, input.bookId, input.volumeId);
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_CREATE_CHAPTER, (payload) => {
+    const input = CreateChapterInputSchema.parse(payload);
+    return requireWorkspace().createChapter(input);
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_UPDATE_CHAPTER_OUTLINE, (payload) => {
+    const input = UpdateChapterOutlineInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.gateService.updateChapterOutline(ctx.repo, input.chapterId, {
+      title: input.title,
+      outlineBrief: input.outlineBrief,
+      beatsJson: input.beatsJson
+    });
+  });
+
+  // Studio & chapter operations
+  handleSafe(IPC_CHANNELS.CHAPTER_LIST_BY_VOLUME, (payload) => {
+    const input = ListChaptersByVolumeInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.repo.listChaptersByVolume(input.volumeId);
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_GET_DETAIL, (payload) => {
+    const input = ChapterIdInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    const chapter = ctx.repo.getChapter(input.chapterId);
+    if (!chapter) {
+      throw new Error(`Chapter "${input.chapterId}" not found.`);
+    }
+    const versions = ctx.repo.listChapterVersions(input.chapterId);
+    const activeVersion = chapter.activeVersionId
+      ? ctx.repo.getChapterVersion(chapter.activeVersionId)
+      : null;
+    return { chapter, activeVersion, versions };
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_LIST_VERSIONS, (payload) => {
+    const input = ChapterIdInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.repo.listChapterVersions(input.chapterId);
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_SAVE_HUMAN_EDIT, (payload) => {
+    const input = SaveHumanEditInputSchema.parse(payload);
+    const wm = requireWorkspace();
+    const ctx = wm.ensureOpened(input.bookId);
+    const result = ctx.repo.transaction(() => {
+      if (ctx.pipelineRunner.isBookLocked(input.bookId)) {
+        throw new Error('当前有运行中的流水线任务，请先暂停或等待完成后再保存或应用正文修订。');
+      }
+      const existingChapter = ctx.repo.getChapter(input.chapterId);
+      if (!existingChapter) {
+        throw new Error(`Chapter "${input.chapterId}" not found.`);
+      }
+      const priorActiveVersion =
+        input.source === 'partial_regen' && existingChapter.activeVersionId
+          ? ctx.repo.getChapterVersion(existingChapter.activeVersionId)
+          : null;
+      const version = ctx.repo.createChapterVersion({
+        id: randomUUID(),
+        chapterId: input.chapterId,
+        source: input.source ?? 'human_edit',
+        contentMd: input.contentMd,
+        contextManifestJson: priorActiveVersion?.contextManifestJson ?? '{}',
+        criticReportJson: null,
+        modelUsed: 'human',
+        tokenUsageJson: JSON.stringify({
+          promptTokens: 0,
+          completionTokens: 0,
+          reasoningTokens: 0,
+          cachedTokens: 0,
+          totalTokens: 0
+        })
+      });
+      ctx.repo.setActiveChapterVersion(input.chapterId, version.id);
+      const chapter = ctx.repo.getChapter(input.chapterId);
+      if (!chapter) {
+        throw new Error(`Chapter "${input.chapterId}" not found.`);
+      }
+      return { chapter, version };
+    });
+    wm.syncBookIndex(input.bookId);
+    return result;
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_SWITCH_VERSION, (payload) => {
+    const input = SwitchVersionInputSchema.parse(payload);
+    const wm = requireWorkspace();
+    const ctx = wm.ensureOpened(input.bookId);
+    if (ctx.pipelineRunner.isBookLocked(input.bookId)) {
+      throw new Error('当前有运行中的流水线任务，请先暂停或等待完成后再切换章节版本。');
+    }
+    ctx.repo.setActiveChapterVersion(input.chapterId, input.versionId);
+    wm.syncBookIndex(input.bookId);
+    const updated = ctx.repo.getChapter(input.chapterId);
+    if (!updated) {
+      throw new Error(`Chapter "${input.chapterId}" not found.`);
+    }
+    return updated;
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_ROLLBACK_TO, (payload) => {
+    const input = RollbackChapterInputSchema.parse(payload);
+    return requireWorkspace().rollbackToChapter(input);
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_FORCE_APPROVE, (payload) => {
+    const input = ForceApproveChapterInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.pipelineRunner.forceApproveChapter(
+      ctx.repo,
+      input.bookId,
+      input.chapterId,
+      input.runId
+    );
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_RUN_SINGLE, async (payload) => {
+    const input = RunSingleChapterInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.pipelineRunner.runSingleChapter({
+      repo: ctx.repo,
+      bookId: input.bookId,
+      chapterId: input.chapterId,
+      startStage: input.startStage,
+      humanFeedback: input.humanFeedback,
+      options: input.options
+    });
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_PARTIAL_REWRITE, async (payload) => {
+    const input = PartialRewriteInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    const book = ctx.repo.getBook(input.bookId);
+    const chapter = ctx.repo.getChapter(input.chapterId);
+    if (!book || !chapter) {
+      throw new Error('Book or chapter not found.');
+    }
+    if (input.selectionEnd <= input.selectionStart || input.selectionEnd > input.fullContentMd.length) {
+      throw new Error('Invalid text selection bounds.');
+    }
+    if (!input.selectedText.trim()) {
+      throw new Error('Selected text cannot be empty or whitespace only.');
+    }
+    const sliced = input.fullContentMd.slice(input.selectionStart, input.selectionEnd);
+    if (sliced !== input.selectedText) {
+      throw new Error('Selection offsets do not match selectedText; please re-select text and try again.');
+    }
+
+    const modeLabel =
+      input.mode === 'polish'
+        ? '精细润色（保持原意与事件顺序，增强画面感、动作颗粒度与对白质感，消除 AI 套话）'
+        : input.mode === 'expand'
+          ? '扩写展开（在不破坏上下文因果的前提下增加环境细节、心理微动作与潜台词）'
+          : '定向重写（严格依据作者指令重构选中段落）';
+
+    let bannedList: string[] = [];
+    try {
+      const profile = JSON.parse(book.styleProfileJson) as { bannedPhrases?: unknown };
+      if (Array.isArray(profile.bannedPhrases)) {
+        bannedList = profile.bannedPhrases.filter((item): item is string => typeof item === 'string');
+      }
+    } catch {
+      bannedList = [];
+    }
+
+    const beforeCtx = input.fullContentMd.slice(Math.max(0, input.selectionStart - 350), input.selectionStart);
+    const afterCtx = input.fullContentMd.slice(
+      input.selectionEnd,
+      Math.min(input.fullContentMd.length, input.selectionEnd + 350)
+    );
+
+    const response = await requireModelRouter().generateTextForRole('writer', {
+      systemPrompt: [
+        '你是一位资深长篇小说修订编辑与执笔作家。',
+        `必须严格保持叙事视角：${book.povMode}。`,
+        bannedList.length > 0 ? `禁用 AI 套话黑名单：${bannedList.join('、')}。` : '',
+        '只输出替换选中片段后的纯正文文本，绝不要包含解释、标题、前后文重复内容或 Markdown 代码围栏。'
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      userPrompt: [
+        `【章节】第${chapter.chapterIndex}章《${chapter.title}》`,
+        `【任务模式】${modeLabel}`,
+        input.instruction.trim() ? `【作者补充指令】${input.instruction.trim()}` : '',
+        `【前文衔接（仅供语境参考，勿重复输出）】\n${beforeCtx || '（段首）'}`,
+        `【需要改写的选中原文】\n${input.selectedText}`,
+        `【后文衔接（仅供语境参考，勿重复输出）】\n${afterCtx || '（段尾）'}`,
+        '请直接输出替换【需要改写的选中原文】的新文本：'
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      metadata: {
+        bookId: input.bookId,
+        chapterId: input.chapterId,
+        agentRole: 'writer'
+      }
+    });
+
+    const rawRewritten = response.text.trim();
+    const fenceMatch = !input.selectedText.includes('```')
+      ? rawRewritten.match(/^```[^\r\n]*\r?\n([\s\S]*?)\r?\n```$/)
+      : null;
+    const rewrittenText = fenceMatch ? fenceMatch[1]!.trim() : rawRewritten;
+
+    return {
+      rewrittenText,
+      modelUsed: `${response.providerId}/${response.model}`,
+      usage: response.usage,
+      costUsd: response.costUsd
+    };
+  });
+
+  // Codex, V2 character cards & ledgers
+  handleSafe(IPC_CHANNELS.CHARACTER_LIST, (payload) => {
+    const input = OpenBookInputSchema.parse(payload);
+    return requireWorkspace().ensureOpened(input.bookId).repo.listCharacters();
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_UPSERT, (payload) =>
+    requireWorkspace().upsertCharacter(UpsertCharacterInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.CHARACTER_GET_SNAPSHOTS, (payload) => {
+    const input = CharacterIdInputSchema.parse(payload);
+    return requireWorkspace()
+      .ensureOpened(input.bookId)
+      .repo.listCharacterSnapshots(input.characterId);
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_IMPORT_V2_JSON, (payload) =>
+    requireWorkspace().importCharacterV2Json(ImportV2JsonInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.CHARACTER_IMPORT_V2_PNG, (payload) =>
+    requireWorkspace().importCharacterV2Png(ImportV2PngInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.CHARACTER_EXPORT_V2_JSON, (payload) =>
+    requireWorkspace().exportCharacterV2Json(ExportV2InputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.CHARACTER_EXPORT_V2_PNG, (payload) =>
+    requireWorkspace().exportCharacterV2Png(ExportV2InputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.LORE_LIST, (payload) => {
+    const input = OpenBookInputSchema.parse(payload);
+    return requireWorkspace().ensureOpened(input.bookId).repo.listLoreEntries();
+  });
+  handleSafe(IPC_CHANNELS.LORE_UPSERT, (payload) =>
+    requireWorkspace().upsertLoreEntry(UpsertLoreInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.LORE_TEST_MATCH, (payload) =>
+    requireWorkspace().testLoreMatch(TestLoreMatchInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.FORESHADOWING_LIST, (payload) => {
+    const input = OpenBookInputSchema.parse(payload);
+    return requireWorkspace().ensureOpened(input.bookId).repo.listForeshadowing();
+  });
+  handleSafe(IPC_CHANNELS.FORESHADOWING_UPSERT, (payload) =>
+    requireWorkspace().upsertForeshadowing(UpsertForeshadowingInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.TIMELINE_LIST, (payload) => {
+    const input = TimelineListInputSchema.parse(payload);
+    return requireWorkspace()
+      .ensureOpened(input.bookId)
+      .repo.listTimelineEvents(input.maxChapterIndex);
+  });
+
+  // Batch pipeline runner
+  handleSafe(IPC_CHANNELS.PIPELINE_START, async (payload) => {
+    const input = StartPipelineInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.pipelineRunner.startVolumeRun({
+      repo: ctx.repo,
+      bookId: input.bookId,
+      volumeId: input.volumeId,
+      startChapterIndex: input.startChapterIndex,
+      endChapterIndex: input.endChapterIndex,
+      options: input.options
+    });
+  });
+  handleSafe(IPC_CHANNELS.PIPELINE_PAUSE, (payload) => {
+    const input = PausePipelineInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.pipelineRunner.pauseRun(ctx.repo, input.bookId, input.runId);
+  });
+  handleSafe(IPC_CHANNELS.PIPELINE_RESUME, async (payload) => {
+    const input = ResumePipelineInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.pipelineRunner.resumeRun({
+      repo: ctx.repo,
+      bookId: input.bookId,
+      runId: input.runId,
+      action: input.action,
+      humanFeedback: input.humanFeedback,
+      newBudgetLimitUsd: input.newBudgetLimitUsd,
+      options: input.options
+    });
+  });
+  handleSafe(IPC_CHANNELS.PIPELINE_GET_RUN, (payload) => {
+    const input = PipelineRunLookupSchema.parse(payload);
+    return requireWorkspace()
+      .ensureOpened(input.bookId)
+      .repo.getPipelineRun(input.runId);
+  });
+  handleSafe(IPC_CHANNELS.PIPELINE_LIST_RUNS, (payload) => {
+    const input = PipelineListRunsSchema.parse(payload);
+    return requireWorkspace()
+      .ensureOpened(input.bookId)
+      .repo.listPipelineRuns(input.volumeId);
+  });
+
+  // AI providers, routes, pricing & usage
+  handleSafe(IPC_CHANNELS.AI_LIST_PROVIDERS, () => requireGlobalRepo().listProviders());
+  handleSafe(IPC_CHANNELS.AI_SAVE_PROVIDER, (payload) => {
+    const input = ProviderConfigInputSchema.parse(payload);
+    const saved = requireGlobalRepo().saveProvider({
+      id: input.id,
+      name: input.name,
+      providerType: input.providerType,
+      baseUrl: input.baseUrl,
+      apiKey: input.apiKey,
+      timeoutMs: input.timeoutMs,
+      extraHeaders: input.extraHeaders,
+      isEnabled: input.isEnabled
+    });
+    services.workspaceManager?.refreshAllEmbeddingClients();
+    return saved;
+  });
+  handleSafe(IPC_CHANNELS.AI_DELETE_PROVIDER, (payload) => {
+    const input = DeleteProviderInputSchema.parse(payload);
+    requireGlobalRepo().deleteProvider(input.providerId);
+    services.workspaceManager?.refreshAllEmbeddingClients();
+    return { ok: true as const };
+  });
+  handleSafe(IPC_CHANNELS.AI_LIST_ROUTES, () => requireGlobalRepo().listAgentRoutes());
+  handleSafe(IPC_CHANNELS.AI_SAVE_ROUTE, (payload) => {
+    const route = AgentRouteConfigSchema.parse(payload);
+    requireGlobalRepo().upsertAgentRoute(route);
+    return route;
+  });
+  handleSafe(IPC_CHANNELS.AI_GET_EMBEDDING_BINDING, () => {
+    if (services.workspaceManager) {
+      return services.workspaceManager.getEmbeddingBindingStatus();
+    }
+    const repo = requireGlobalRepo();
+    const binding = repo.getSetting<{ providerId?: string; model?: string } | null>(
+      'embedding_binding'
+    );
+    if (!binding?.providerId || !binding?.model) {
+      return {
+        binding: null,
+        effectiveMode: 'fts_fallback' as const,
+        notice: '未配置 Embedding 模型，当前启用 Mode B 本地增强检索（FTS5）。'
+      };
+    }
+    const provider = repo.getProviderMeta(binding.providerId);
+    if (!provider?.isEnabled) {
+      return {
+        binding,
+        effectiveMode: 'fts_fallback' as const,
+        notice: 'Embedding 供应商不可用或已禁用，已降级为 Mode B（FTS5）。'
+      };
+    }
+    return {
+      binding,
+      effectiveMode: 'hybrid' as const,
+      notice: `已启用 Mode A 混合检索：${provider.name} / ${binding.model}`
+    };
+  });
+  handleSafe(IPC_CHANNELS.AI_SAVE_EMBEDDING_BINDING, (payload) => {
+    const input = SaveEmbeddingBindingInputSchema.parse(payload);
+    if (services.workspaceManager) {
+      return services.workspaceManager.saveEmbeddingBinding(input.binding);
+    }
+    const repo = requireGlobalRepo();
+    let enabledProviderName: string | null = null;
+    if (input.binding !== null) {
+      const provider = repo.getProviderMeta(input.binding.providerId);
+      if (!provider) {
+        throw new Error(`Embedding provider "${input.binding.providerId}" does not exist.`);
+      }
+      if (provider.isEnabled) {
+        enabledProviderName = provider.name;
+      }
+    }
+    repo.setSetting('embedding_binding', input.binding);
+    if (!input.binding) {
+      return {
+        binding: null,
+        effectiveMode: 'fts_fallback' as const,
+        notice: '已清除 Embedding 绑定，当前使用 Mode B（FTS5）。'
+      };
+    }
+    if (!enabledProviderName) {
+      return {
+        binding: input.binding,
+        effectiveMode: 'fts_fallback' as const,
+        notice: 'Embedding 供应商已禁用，已降级为 Mode B（FTS5）。'
+      };
+    }
+    return {
+      binding: input.binding,
+      effectiveMode: 'hybrid' as const,
+      notice: `已启用 Mode A 混合检索：${enabledProviderName} / ${input.binding.model}`
+    };
+  });
+  handleSafe(IPC_CHANNELS.AI_TEST_CONNECTION, async (payload) => {
+    const input = TestConnectionInputSchema.parse(payload);
+    return requireModelRouter().testConnection(input.binding);
+  });
+  handleSafe(IPC_CHANNELS.AI_LIST_PRICING, () => requireGlobalRepo().listPricing());
+  handleSafe(IPC_CHANNELS.AI_SAVE_PRICING, (payload) => {
+    const input = SavePricingInputSchema.parse(payload);
+    requireGlobalRepo().upsertPricing(
+      input.providerType,
+      input.modelPattern,
+      input.pricing
+    );
+    return { ok: true as const };
+  });
+  handleSafe(IPC_CHANNELS.AI_GET_USAGE_SUMMARY, (payload) => {
+    const filter = payload ? UsageFilterInputSchema.parse(payload) : undefined;
+    return requireGlobalRepo().getUsageSummary(
+      filter ? { bookId: filter.bookId, sinceMs: filter.sinceMs } : undefined
+    );
+  });
+  handleSafe(IPC_CHANNELS.AI_LIST_USAGE_LOGS, (payload) => {
+    const filter = payload ? UsageFilterInputSchema.parse(payload) : undefined;
+    return requireGlobalRepo().listUsageLogs(filter?.limit);
+  });
+}

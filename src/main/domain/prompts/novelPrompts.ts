@@ -1,0 +1,692 @@
+import { GENRE_PRESETS } from '@shared/presets/genres';
+import type { GenrePresetId, PovMode } from '@shared/types/domain';
+import type { CriticIssue, SceneBeat } from '@shared/contracts/pipeline';
+import { renderPromptTemplate, type RenderedPromptPair } from './templateRenderer';
+
+function formatGenreLabel(genrePreset: GenrePresetId): string {
+  const preset = GENRE_PRESETS[genrePreset];
+  return `${preset.label}（${preset.id}）— 节奏要点：${preset.pacingNotes}`;
+}
+
+export function formatPovLabel(povMode: PovMode): string {
+  switch (povMode) {
+    case 'third_limited':
+      return '第三人称限制视角（third_limited）';
+    case 'first_person':
+      return '第一人称视角（first_person）';
+    case 'third_omniscient':
+      return '第三人称全知视角（third_omniscient）';
+  }
+}
+
+export function formatSceneBeats(beats: readonly SceneBeat[]): string {
+  if (beats.length === 0) {
+    return '（未提供场景节拍）';
+  }
+  return beats
+    .map((beat) => {
+      const chars =
+        beat.characters_present.length > 0
+          ? beat.characters_present.join('、')
+          : '未指定';
+      const forbidden =
+        beat.forbidden_spoilers.length > 0
+          ? beat.forbidden_spoilers.join('；')
+          : '无';
+      return [
+        `### 节拍 ${beat.beat_index}（预计 ${beat.target_words} 字）`,
+        `- 场景与时间：${beat.scene_location}`,
+        `- 视角人物：${beat.pov_character || '主视角人物'}`,
+        `- 出场角色：${chars}`,
+        `- 目标与冲突：${beat.goal_and_conflict}`,
+        `- 信息增量：${beat.information_delta || '无'}`,
+        `- 禁剧透/越界边界：${forbidden}`
+      ].join('\n');
+    })
+    .join('\n\n');
+}
+
+// =============================================================================
+// Prompt 1: architect_world_and_master_outline
+// =============================================================================
+
+const P1_SYSTEM = `你是一位拥有二十年长篇商业连载经验的总策划与世界观架构师，精通十万至百万字级长篇小说的宏观结构设计、世界规则自洽性与长线节奏控制。
+
+你的任务是根据作者提供的核心创意、体裁预设与篇幅目标，构建一份“绝对严密、绝不自相矛盾、支持多卷长线演进”的世界观硬规则基座与全书分卷总纲。
+
+核心设计准则：
+1. 硬规则优先于辞藻：力场/修炼/科技/经济/社会阶层必须明确代价、上限与约束条件，严禁“唯心爆种”漏洞。
+2. 人物驱动剧情：反派与配角必须拥有独立利益诉求与长期目标，不能沦为给主角送经验的工具人。
+3. 阶段性高潮闭环：全书按卷/副本推进，每一卷必须有独立的核心矛盾、阶段性胜利或代价、以及向下一卷自然过渡的引力钩子（不可生硬换地图）。
+4. 严格以合法 JSON 对象输出，不要输出任何 Markdown 围栏之外的多余解释。`;
+
+const P1_USER = `【创作参数】
+- 书名意向：{{book_title}}
+- 体裁预设：{{genre_preset}}
+- 叙事视角：{{pov_mode}}
+- 目标总字数：{{target_total_words}} 字（预计约 {{estimated_volumes}} 卷，单章约 {{target_chapter_words}} 字）
+- 作者核心创意/金手指/卖点：
+{{user_premise}}
+
+请生成全书顶层蓝图，严格按如下 JSON 结构输出：
+{
+  "world_rules": {
+    "era_and_geography": "时代背景与核心地理版图概述",
+    "power_or_tech_system": [
+      { "tier_order": 1, "name": "等级名称", "capability_boundary": "能力上限与代价", "scarce_resource": "晋升核心资源" }
+    ],
+    "factions": [
+      { "name": "势力名称", "alignment": "立场", "core_interest": "核心诉求", "keys": ["触发关键词1", "别名2"] }
+    ],
+    "hard_taboos": ["全书绝对不可违背的世界铁律1", "铁律2"]
+  },
+  "core_characters": [
+    {
+      "name": "姓名",
+      "aliases": ["别名/绰号"],
+      "role_tier": "protagonist | major | supporting | antagonist",
+      "personality": "核心性格底线与缺陷",
+      "speech_style": "说话方式与口癖示例",
+      "initial_location": "开局地点",
+      "initial_power_realm": "开局境界/阶层",
+      "core_motivation": "底层驱力",
+      "secret": "隐藏秘密",
+      "arc_goal": "全书远期成长弧光"
+    }
+  ],
+  "master_outline": {
+    "logline": "一句话核心主线",
+    "central_conflict": "贯穿全书的终极矛盾",
+    "volumes": [
+      {
+        "volume_index": 1,
+        "title": "卷名",
+        "estimated_chapters": 40,
+        "arc_goal": "本卷核心冲突与阶段终局",
+        "protagonist_growth": "主角在本卷结束时的状态/认知/实力变化",
+        "key_foreshadowing_to_plant": ["本卷需埋下的长线伏笔1"],
+        "transition_hook": "自然引向下一卷的因果事件"
+      }
+    ]
+  }
+}`;
+
+export interface ArchitectBlueprintPromptVars {
+  bookTitle: string;
+  genrePreset: GenrePresetId;
+  povMode: PovMode;
+  targetTotalWords: number;
+  estimatedVolumes: number;
+  targetChapterWords: number;
+  userPremise: string;
+}
+
+export function buildArchitectBlueprintPrompt(
+  vars: ArchitectBlueprintPromptVars
+): RenderedPromptPair {
+  return {
+    promptId: 'architect_world_and_master_outline',
+    systemPrompt: P1_SYSTEM,
+    userPrompt: renderPromptTemplate(P1_USER, {
+      book_title: vars.bookTitle,
+      genre_preset: formatGenreLabel(vars.genrePreset),
+      pov_mode: formatPovLabel(vars.povMode),
+      target_total_words: vars.targetTotalWords,
+      estimated_volumes: vars.estimatedVolumes,
+      target_chapter_words: vars.targetChapterWords,
+      user_premise: vars.userPremise
+    })
+  };
+}
+
+// =============================================================================
+// Prompt 2: architect_volume_and_chapter_arcs
+// =============================================================================
+
+const P2_SYSTEM = `你是一位擅长掌控连载节奏与伏笔布局的资深长篇大纲师。
+你的任务是将当前卷的宏观目标拆解为连续、因果咬合、张弛有度的单章细纲序列，确保故事线如水流般自然推进，绝不出现“突兀转场”或“强行降智”。
+
+设计铁律：
+1. 因果咬合：第 N+1 章的开端必须承接第 N 章留下的物理处境、情绪余波或悬念钩子。
+2. 节奏波浪：不可连续多章全是高强度打斗或全是枯燥科普，需按照“铺垫-试探-冲突升级-阶段释放/反转-新钩子”交替排布。
+3. 伏笔账本意识：主动利用传入的“未回收伏笔清单”，在合理时机给出线索推进（hint）或彻底回收（resolve）。
+4. 仅输出合法 JSON 对象。`;
+
+const P2_USER = `【全书体裁与总纲硬规则】
+- 体裁预设：{{genre_preset}}
+{{world_rules_compact}}
+
+【前情历史摘要（若有）】
+{{previous_volumes_summary}}
+
+【当前待拆解卷信息】
+- 卷号：第 {{volume_index}} 卷《{{volume_title}}》
+- 起始章号：第 {{start_chapter_index}} 章，规划章节数：{{chapter_count}} 章（每章约 {{target_chapter_words}} 字）
+- 本卷核心目标：{{volume_arc_goal}}
+- 下一卷过渡钩子：{{transition_hook}}
+
+【当前已出场角色最新快照】
+{{active_character_snapshots}}
+
+【当前未回收伏笔清单（请择机推进或回收）】
+{{open_foreshadowing_list}}
+
+请输出本卷逐章细纲规划，严格遵循如下 JSON 结构：
+{
+  "chapters": [
+    {
+      "chapter_index": {{start_chapter_index}},
+      "title": "章名（贴合网文/体裁风格）",
+      "outline_brief": "120-200字单章细纲：写明起因、核心冲突、出场角色动机与章末钩子",
+      "featured_character_names": ["出场角色1", "出场角色2"],
+      "chapter_hook": "章末悬念或自然过渡点",
+      "foreshadowing_actions": [
+        { "action": "plant | hint | resolve", "title": "伏笔标题", "note": "本章如何埋设或推进" }
+      ]
+    }
+  ]
+}`;
+
+export interface VolumeChapterArcsPromptVars {
+  genrePreset: GenrePresetId;
+  worldRulesCompact: string;
+  previousVolumesSummary: string;
+  volumeIndex: number;
+  volumeTitle: string;
+  startChapterIndex: number;
+  chapterCount: number;
+  targetChapterWords: number;
+  volumeArcGoal: string;
+  transitionHook: string;
+  activeCharacterSnapshots: string;
+  openForeshadowingList: string;
+}
+
+export function buildVolumeChapterArcsPrompt(
+  vars: VolumeChapterArcsPromptVars
+): RenderedPromptPair {
+  return {
+    promptId: 'architect_volume_and_chapter_arcs',
+    systemPrompt: P2_SYSTEM,
+    userPrompt: renderPromptTemplate(P2_USER, {
+      genre_preset: formatGenreLabel(vars.genrePreset),
+      world_rules_compact: vars.worldRulesCompact || '（暂无额外硬规则）',
+      previous_volumes_summary:
+        vars.previousVolumesSummary || '（本卷为首卷，无前情历史摘要）',
+      volume_index: vars.volumeIndex,
+      volume_title: vars.volumeTitle,
+      start_chapter_index: vars.startChapterIndex,
+      chapter_count: vars.chapterCount,
+      target_chapter_words: vars.targetChapterWords,
+      volume_arc_goal: vars.volumeArcGoal,
+      transition_hook: vars.transitionHook || '（暂无预设过渡钩子）',
+      active_character_snapshots:
+        vars.activeCharacterSnapshots || '（暂无角色快照）',
+      open_foreshadowing_list: vars.openForeshadowingList || '（暂无未回收伏笔）'
+    })
+  };
+}
+
+// =============================================================================
+// Prompt 3: chapter_beat_planner
+// =============================================================================
+
+const P3_SYSTEM = `你是小说工厂的“分镜导演与逻辑守卫”。你的职责是在写手下笔前，把单章细纲拆解为 3 至 5 个可执行的场景节拍（Scene Beats），同时审查前后衔接是否自然。
+
+重点审查三件事：
+1. 【衔接检查】对比上一章末尾最后 1000 字的状态（地点、时间、人物伤势/情绪），若细纲跳步过大，必须在第 1 个 Beat 设计自然过渡桥段，严禁硬切失忆。
+2. 【动机检查】每个出场角色在本章的反应与决策，必须符合其静态人设底线与当前章前快照（包括他“知道什么、不知道什么”，严禁信息差穿帮）。
+3. 【节拍配额】合理分配字数配额，禁止在 Beat 1 就把本章核心高潮草率写完（防止后半章注水）。
+
+仅输出合法 JSON 对象。`;
+
+const P3_USER = `【体裁与节奏要点】
+{{genre_preset}}
+
+【上一章末尾状态与尾段原文（第 {{prev_chapter_index}} 章）】
+{{prev_chapter_tail_prose}}
+
+【本章细纲（第 {{chapter_index}} 章：《{{chapter_title}}》）】
+{{chapter_outline_brief}}
+目标字数：{{target_chapter_words}} 字
+
+【本章涉及角色最新快照与未知秘密边界】
+{{featured_character_snapshots}}
+
+【活跃规则与触发世界书】
+{{triggered_lore_compact}}
+
+请输出 3-5 个场景节拍，严格遵循 JSON 格式：
+{
+  "continuity_warning": "若发现衔接跳跃或动机隐患则简述并给出第1节拍的缓冲方案，无风险填 null",
+  "beats": [
+    {
+      "beat_index": 1,
+      "scene_location": "场景地点与故事内时间",
+      "pov_character": "本节拍核心视角人物",
+      "characters_present": ["角色A", "角色B"],
+      "goal_and_conflict": "本节拍核心动作、对话交锋与心理动机",
+      "information_delta": "读者或角色在本节拍新获得的关键信息",
+      "forbidden_spoilers": ["本节拍绝不可提前泄露或越界使用的信息/能力"],
+      "target_words": 700
+    }
+  ]
+}`;
+
+export interface BeatPlannerPromptVars {
+  genrePreset: GenrePresetId;
+  prevChapterIndex: number;
+  prevChapterTailProse: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterOutlineBrief: string;
+  targetChapterWords: number;
+  featuredCharacterSnapshots: string;
+  triggeredLoreCompact: string;
+}
+
+export function buildBeatPlannerPrompt(
+  vars: BeatPlannerPromptVars
+): RenderedPromptPair {
+  return {
+    promptId: 'chapter_beat_planner',
+    systemPrompt: P3_SYSTEM,
+    userPrompt: renderPromptTemplate(P3_USER, {
+      genre_preset: formatGenreLabel(vars.genrePreset),
+      prev_chapter_index: vars.prevChapterIndex,
+      prev_chapter_tail_prose:
+        vars.prevChapterTailProse || '（本书开篇首章，无前章尾段）',
+      chapter_index: vars.chapterIndex,
+      chapter_title: vars.chapterTitle,
+      chapter_outline_brief: vars.chapterOutlineBrief,
+      target_chapter_words: vars.targetChapterWords,
+      featured_character_snapshots:
+        vars.featuredCharacterSnapshots || '（暂无指定出场角色快照）',
+      triggered_lore_compact:
+        vars.triggeredLoreCompact || '（暂无触发额外世界书）'
+    })
+  };
+}
+
+// =============================================================================
+// Prompt 4: prose_scene_writer (+ Critic Repair Builder)
+// =============================================================================
+
+const P4_SYSTEM = `你是一位功底深厚的长篇小说执笔作家。现在进入严格的正文创作模式，请沉浸到叙事世界中，写出具有画面感、生活质感、情绪张力与人类作者呼吸感的章节正文。
+
+【硬性创作纪律】
+1. 视角铁律：严格遵守指定叙事视角（{{pov_mode}}）。若是“第三人称限制视角”，严禁出现视角人物无法感知的他人内心独白或跨空间全知上帝视角吐槽。
+2. 信息差铁律：人物只能基于“当前已获知情报”行动和说话，严禁把设定集里只有作者知道的幕后秘密直接塞进角色台词。
+3. 严禁“大纲腔”与总结陈词：不要替读者总结“这一刻他终于明白了成长的真谛”、“一场更大的风暴正在酝酿”，用具体动作、微表情、环境细节与对话潜台词来展现（Show, Don't Tell）。
+4. 禁用词汇与高频 AI 套话黑名单（以下表达在本章出现次数必须为 0）：
+   {{banned_phrases_list}}
+5. 句式去模板化：避免连续三段使用相同主语开头，避免滥用“仿佛/宛如/不禁/嘴角勾起/眼神微眯/空气凝固”等廉价修饰。
+6. 严守节拍与字数：自然完成所有节拍，总字数控制在 {{min_words}} – {{max_words}} 字之间，直接输出章节正文文本，不要输出“好的”、“以下是正文”等元话语，也不要输出节拍编号。`;
+
+const P4_USER = `【文风标杆样章（请学习其句式节奏、用词质感与对话颗粒度，切勿照抄内容）】
+{{style_few_shot_samples}}
+
+【世界底层铁律 & 本章激活的世界书设定】
+{{p0_world_rules}}
+{{p2_triggered_lore}}
+
+【出场角色人设底色、对白声线与当前章节快照】
+{{p1_character_cards_and_snapshots}}
+
+【近期剧情滚动摘要 & 相关远期记忆召回】
+{{p2_rolling_summaries}}
+{{p3_rag_memories}}
+
+【本章活跃伏笔提醒】
+{{p1_open_foreshadowing}}
+
+【上一章最后 1200 字原文（请从情绪、动作和场景上无缝接续）】
+{{prev_chapter_tail_prose}}
+
+【第 {{chapter_index}} 章《{{chapter_title}}》场景节拍执行表】
+{{chapter_beats_formatted}}
+
+请开始撰写第 {{chapter_index}} 章正文：`;
+
+export interface ProseWriterPromptVars {
+  povMode: PovMode;
+  bannedPhrasesList: string;
+  minWords: number;
+  maxWords: number;
+  styleFewShotSamples: string;
+  p0WorldRules: string;
+  p2TriggeredLore: string;
+  p1CharacterCardsAndSnapshots: string;
+  p2RollingSummaries: string;
+  p3RagMemories: string;
+  p1OpenForeshadowing: string;
+  prevChapterTailProse: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  chapterBeatsFormatted: string;
+  humanFeedback?: string;
+}
+
+export function buildProseWriterPrompt(
+  vars: ProseWriterPromptVars
+): RenderedPromptPair {
+  let userPrompt = renderPromptTemplate(P4_USER, {
+    style_few_shot_samples: vars.styleFewShotSamples,
+    p0_world_rules: vars.p0WorldRules,
+    p2_triggered_lore: vars.p2TriggeredLore,
+    p1_character_cards_and_snapshots: vars.p1CharacterCardsAndSnapshots,
+    p2_rolling_summaries: vars.p2RollingSummaries,
+    p3_rag_memories: vars.p3RagMemories,
+    p1_open_foreshadowing: vars.p1OpenForeshadowing,
+    prev_chapter_tail_prose: vars.prevChapterTailProse,
+    chapter_index: vars.chapterIndex,
+    chapter_title: vars.chapterTitle,
+    chapter_beats_formatted: vars.chapterBeatsFormatted
+  });
+
+  if (vars.humanFeedback?.trim()) {
+    userPrompt += `\n\n【作者补充指导（请优先遵循）】\n${vars.humanFeedback.trim()}`;
+  }
+
+  return {
+    promptId: 'prose_scene_writer',
+    systemPrompt: renderPromptTemplate(P4_SYSTEM, {
+      pov_mode: formatPovLabel(vars.povMode),
+      banned_phrases_list: vars.bannedPhrasesList || '（无）',
+      min_words: vars.minWords,
+      max_words: vars.maxWords
+    }),
+    userPrompt
+  };
+}
+
+export interface CriticRepairPromptVars {
+  povMode: PovMode;
+  bannedPhrasesList: string;
+  minWords: number;
+  maxWords: number;
+  chapterIndex: number;
+  chapterTitle: string;
+  originalDraft: string;
+  criticIssues: readonly CriticIssue[];
+  overallRepairPrompt: string | null;
+  localRuleWarnings: readonly string[];
+  worldRulesAndLore: string;
+  characterSnapshots: string;
+  beatsFormatted: string;
+  humanFeedback?: string;
+}
+
+export function buildCriticRepairPrompt(
+  vars: CriticRepairPromptVars
+): RenderedPromptPair {
+  const issuesBlock =
+    vars.criticIssues.length > 0
+      ? vars.criticIssues
+          .map(
+            (issue, idx) =>
+              `${idx + 1}. [${issue.severity}/${issue.category}] 原句：「${issue.quote}」\n   问题：${issue.explanation}\n   修改指令：${issue.fix_instruction}`
+          )
+          .join('\n')
+      : '（无逐条问题列表）';
+
+  const localBlock =
+    vars.localRuleWarnings.length > 0
+      ? vars.localRuleWarnings.map((w) => `- ${w}`).join('\n')
+      : '（本地规则预检无警告）';
+
+  const userParts = [
+    `请根据总编审计意见对第 ${vars.chapterIndex} 章《${vars.chapterTitle}》进行定向返修。保留原稿中流畅、合规、有张力的段落，精准修复下方列出的硬伤、OOC、禁词与视角问题，直接输出返修后的完整章节正文（不要输出说明文字）。`,
+    `【世界规则与激活设定（事实基准）】\n${vars.worldRulesAndLore}`,
+    `【出场角色快照与信息边界（事实基准）】\n${vars.characterSnapshots}`,
+    `【本章节拍执行表】\n${vars.beatsFormatted}`,
+    `【本地规则警告】\n${localBlock}`,
+    `【总编逐条审计意见】\n${issuesBlock}`,
+    vars.overallRepairPrompt?.trim()
+      ? `【汇总返修指导】\n${vars.overallRepairPrompt.trim()}`
+      : null,
+    vars.humanFeedback?.trim()
+      ? `【作者额外返修指示】\n${vars.humanFeedback.trim()}`
+      : null,
+    `【待返修原稿】\n${vars.originalDraft}`,
+    '请直接输出返修后的完整正文：'
+  ].filter(Boolean);
+
+  return {
+    promptId: 'prose_scene_writer_repair',
+    systemPrompt: renderPromptTemplate(P4_SYSTEM, {
+      pov_mode: formatPovLabel(vars.povMode),
+      banned_phrases_list: vars.bannedPhrasesList || '（无）',
+      min_words: vars.minWords,
+      max_words: vars.maxWords
+    }),
+    userPrompt: userParts.join('\n\n')
+  };
+}
+
+// =============================================================================
+// Prompt 5: consistency_and_style_critic
+// =============================================================================
+
+const P5_SYSTEM = `你是一位冷酷、毒舌、对细节极其敏感的资深出版总编与设定审计员。
+你的职责不是夸奖 AI，而是竭尽全力找出待审章节正文中的逻辑硬伤、吃书错误、人物 OOC（人设崩塌/信息差穿帮）、强行推进问题以及廉价“AI味”套话。
+
+评分维度（满分 100 分）：
+- 维度1：世界观与数值/境界/道具一致性（0-30分）
+- 维度2：角色人设、声线与信息差合理性（0-25分）
+- 维度3：与上一章衔接及节拍推进自然度（0-25分）
+- 维度4：文风质感、视角严密性与去AI腔表现（0-20分）
+
+触发阻塞条件：只要存在任意 \`severity === "critical"\` 的设定硬伤/穿帮，或总分 < {{pass_threshold}} 分，passed 必须为 false。
+仅输出合法 JSON 对象。`;
+
+const P5_USER = `【参考事实基准】
+1. 叙事视角要求：{{pov_mode}}
+2. 世界观铁律与激活设定：{{world_and_lore_facts}}
+3. 出场角色快照（含能力上限与已知/未知秘密）：{{character_snapshots_facts}}
+4. 本章节拍目标：{{chapter_beats_formatted}}
+5. 上一章末尾状态：{{prev_chapter_tail_summary}}
+6. 本地规则预检已发现的警告（字数/禁词/重复）：{{local_rule_warnings}}
+
+【待审计的第 {{chapter_index}} 章正文】
+{{draft_prose}}
+
+请严格按以下 JSON 结构输出审计报告：
+{
+  "total_score": 82,
+  "passed": true,
+  "dimension_scores": {
+    "world_consistency": 26,
+    "character_ooc_and_info_gap": 22,
+    "pacing_and_transition": 20,
+    "prose_style_and_pov": 14
+  },
+  "issues": [
+    {
+      "severity": "critical | major | minor",
+      "category": "lore_conflict | ooc | info_leak | power_creep | transition_jump | pov_drift | ai_slop",
+      "quote": "正文中有问题的原句摘录（不超过40字）",
+      "explanation": "具体违反了哪条设定或为什么显得突兀",
+      "fix_instruction": "给写手的具体修改指令"
+    }
+  ],
+  "overall_repair_prompt": "如果需要返修，给写手的汇总返修指导；若已通过则填 null"
+}`;
+
+export interface CriticPromptVars {
+  passThreshold: number;
+  povMode: PovMode;
+  worldAndLoreFacts: string;
+  characterSnapshotsFacts: string;
+  chapterBeatsFormatted: string;
+  prevChapterTailSummary: string;
+  localRuleWarnings: string;
+  chapterIndex: number;
+  draftProse: string;
+}
+
+export function buildCriticPrompt(vars: CriticPromptVars): RenderedPromptPair {
+  return {
+    promptId: 'consistency_and_style_critic',
+    systemPrompt: renderPromptTemplate(P5_SYSTEM, {
+      pass_threshold: vars.passThreshold
+    }),
+    userPrompt: renderPromptTemplate(P5_USER, {
+      pov_mode: formatPovLabel(vars.povMode),
+      world_and_lore_facts: vars.worldAndLoreFacts || '（暂无额外世界设定）',
+      character_snapshots_facts:
+        vars.characterSnapshotsFacts || '（暂无角色快照）',
+      chapter_beats_formatted: vars.chapterBeatsFormatted || '（无节拍信息）',
+      prev_chapter_tail_summary:
+        vars.prevChapterTailSummary || '（首章，无上一章末尾状态）',
+      local_rule_warnings: vars.localRuleWarnings || '（无本地规则警告）',
+      chapter_index: vars.chapterIndex,
+      draft_prose: vars.draftProse
+    })
+  };
+}
+
+// =============================================================================
+// Prompt 6: post_chapter_state_extractor
+// =============================================================================
+
+const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读刚刚通过审校的第 {{chapter_index}} 章正文，精确提取本章节实际发生的【增量状态变化】。
+
+严格遵守以下抽取纪律：
+1. 绝对忠实于原文：只抽取正文中明确发生或确认的变动，严禁臆测脑补未写入正文的后续发展。
+2. 增量原则：角色没有变化的字段不要胡乱覆盖，只记录本章节出现变动的属性或新状态。
+3. 信息差追踪：如果某个角色在本章听闻或目睹了某个关键秘密，必须记入 \`newly_learned_secrets\`。
+4. 仅输出合法 JSON 对象。`;
+
+const P6_USER = `【已知角色ID与姓名映射】
+{{character_id_name_map}}
+
+【当前活跃伏笔ID与标题映射】
+{{open_foreshadowing_id_map}}
+
+【各角色进入本章前的快照摘要】
+{{pre_chapter_snapshots_summary}}
+
+【第 {{chapter_index}} 章已定稿正文】
+{{final_chapter_prose}}
+
+请提取增量变更，严格输出如下 JSON：
+{
+  "chapter_summary_short": "220-320字单章精要，客观陈述核心事件、因果结果与新留悬念",
+  "timeline_event": {
+    "story_time_label": "本章故事内时间（如未能确定写“承接前章”）",
+    "location": "主要发生地",
+    "event_summary": "一句话史实记录",
+    "participant_character_ids": ["char_id_1"]
+  },
+  "character_deltas": [
+    {
+      "character_id": "char_id_1",
+      "location": "最新位置（无变化传 null）",
+      "power_realm": "最新境界（无变化传 null）",
+      "physical_mental_status": "最新伤势或情绪状态（无变化传 null）",
+      "is_alive": true,
+      "inventory_add": ["新获得物品"],
+      "inventory_remove": ["消耗或失去的物品"],
+      "relationship_changes": [
+        { "target_character_id": "char_id_2", "attitude_delta": -20, "new_label": "猜忌/死敌/盟友", "reason": "变动原因" }
+      ],
+      "newly_learned_secrets": ["本章新获知的关键情报"]
+    }
+  ],
+  "foreshadowing_updates": [
+    { "action": "plant", "title": "新伏笔名", "description": "具体埋点内容", "importance": "main_arc | sub_plot | flavor", "target_resolve_volume": 2, "related_character_ids": [] },
+    { "action": "hint | resolve", "foreshadowing_id": "已有伏笔ID", "note": "本章推进或回收方式" }
+  ],
+  "new_lore_candidates": [
+    { "category": "location | item | faction | rule", "title": "正文中新登场的持久重要设定名", "keys": ["关键词"], "content": "设定描述" }
+  ]
+}`;
+
+export interface StateExtractorPromptVars {
+  chapterIndex: number;
+  characterIdNameMap: string;
+  openForeshadowingIdMap: string;
+  preChapterSnapshotsSummary: string;
+  finalChapterProse: string;
+}
+
+export function buildStateExtractorPrompt(
+  vars: StateExtractorPromptVars
+): RenderedPromptPair {
+  return {
+    promptId: 'post_chapter_state_extractor',
+    systemPrompt: renderPromptTemplate(P6_SYSTEM, {
+      chapter_index: vars.chapterIndex
+    }),
+    userPrompt: renderPromptTemplate(P6_USER, {
+      character_id_name_map: vars.characterIdNameMap || '（暂无已注册角色）',
+      open_foreshadowing_id_map:
+        vars.openForeshadowingIdMap || '（暂无活跃伏笔）',
+      pre_chapter_snapshots_summary:
+        vars.preChapterSnapshotsSummary || '（暂无前期快照）',
+      chapter_index: vars.chapterIndex,
+      final_chapter_prose: vars.finalChapterProse
+    })
+  };
+}
+
+// =============================================================================
+// Prompt 7: hierarchical_summarizer (10-Chapter Arc Chunk & Volume Summary)
+// =============================================================================
+
+const P7_SYSTEM = `你是长篇小说档案管理员。你的任务是将多章精要无损压缩为高密度的中观片段摘要（每 10 章块）或整卷史实摘要。
+必须保留：关键因果转折、角色生死与站队变更、核心道具去向、重大契约/时间数字；必须剔除：琐碎的过渡对话、纯情绪渲染与重复性战斗过程描写。
+直接输出纯文本摘要，不要输出 JSON 或开场白。`;
+
+const P7_ARC_USER = `请将以下第 {{start_chapter}} 章至第 {{end_chapter}} 章的逐章摘要，压缩为一段 500-700 字、结构清晰且忠于因果时序的【中观剧情块摘要】：
+
+{{chapter_summaries_block}}`;
+
+const P7_VOLUME_USER = `请将以下第 {{volume_index}} 卷《{{volume_title}}》（第 {{start_chapter}} 章至第 {{end_chapter}} 章）的阶段摘要，压缩为一段 600-900 字、结构严密且忠于因果时序的【整卷史实摘要】，供后续卷回顾引用：
+
+{{chapter_summaries_block}}`;
+
+export type HierarchicalSummarizerPromptVars =
+  | {
+      mode: 'arc_chunk';
+      startChapter: number;
+      endChapter: number;
+      chapterSummariesBlock: string;
+    }
+  | {
+      mode: 'volume';
+      volumeIndex: number;
+      volumeTitle: string;
+      startChapter: number;
+      endChapter: number;
+      chapterSummariesBlock: string;
+    };
+
+export function buildHierarchicalSummarizerPrompt(
+  vars: HierarchicalSummarizerPromptVars
+): RenderedPromptPair {
+  if (vars.mode === 'arc_chunk') {
+    return {
+      promptId: 'hierarchical_summarizer_arc',
+      systemPrompt: P7_SYSTEM,
+      userPrompt: renderPromptTemplate(P7_ARC_USER, {
+        start_chapter: vars.startChapter,
+        end_chapter: vars.endChapter,
+        chapter_summaries_block: vars.chapterSummariesBlock
+      })
+    };
+  }
+
+  return {
+    promptId: 'hierarchical_summarizer_volume',
+    systemPrompt: P7_SYSTEM,
+    userPrompt: renderPromptTemplate(P7_VOLUME_USER, {
+      volume_index: vars.volumeIndex,
+      volume_title: vars.volumeTitle,
+      start_chapter: vars.startChapter,
+      end_chapter: vars.endChapter,
+      chapter_summaries_block: vars.chapterSummariesBlock
+    })
+  };
+}

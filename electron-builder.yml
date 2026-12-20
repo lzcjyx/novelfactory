@@ -1,0 +1,53 @@
+appId: com.novelfactory.desktop
+productName: AI Novel Factory
+copyright: Copyright © 2026 AI Novel Factory
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - out/**
+  - '!out/e2e-artifacts/**'
+  - package.json
+  - '!tests/**'
+  - '!**/*.map'
+  - '!**/*.sqlite*'
+  - '!.env*'
+  - '!node_modules/better-sqlite3/src/**'
+  - '!node_modules/better-sqlite3/deps/**'
+  - '!node_modules/better-sqlite3/prebuilds/darwin-*'
+  - '!node_modules/better-sqlite3/prebuilds/linux*'
+  - '!node_modules/better-sqlite3/prebuilds/win32-arm64.node'
+
+asar: true
+asarUnpack:
+  - node_modules/better-sqlite3/**
+
+npmRebuild: false
+publish: null
+
+win:
+  icon: build/icon.ico
+  executableName: AI-Novel-Factory
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AI小说工厂
+  uninstallDisplayName: AI小说工厂 (AI Novel Factory)
+  artifactName: AI-Novel-Factory-${version}-${arch}-Setup.${ext}
+
+portable:
+  artifactName: AI-Novel-Factory-${version}-${arch}-Portable.${ext}

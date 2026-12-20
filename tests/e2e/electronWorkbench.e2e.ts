@@ -1,0 +1,877 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { deflateSync, inflateRawSync } from 'node:zlib';
+import { expect, test, _electron as electron } from '@playwright/test';
+
+const SCREENSHOT_DIR = resolve(process.cwd(), 'out/e2e-artifacts');
+
+// Minimal pure-TS PNG builder with tEXt('chara') chunk for real V2 PNG import testing
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  let crc = 0xffffffff;
+  for (const b of typeBuf) crc = CRC_TABLE[(crc ^ b) & 0xff]! ^ (crc >>> 8);
+  for (const b of data) crc = CRC_TABLE[(crc ^ b) & 0xff]! ^ (crc >>> 8);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+function buildTestV2Png(): Buffer {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(2, 0);
+  ihdr.writeUInt32BE(2, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const rawPixels = Buffer.alloc(2 * (1 + 2 * 3), 0x44);
+  const idat = deflateSync(rawPixels);
+
+  const cardPayload = {
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data: {
+      name: '沈烬',
+      description: '黑铁矿区的孤儿验秤人，右腕常年缠着灰布，行事冷峻克制。',
+      personality: '重承诺但极度多疑，绝不轻信任何宗门许诺。',
+      scenario: '灰烬纪元，矿坑夜火初起。',
+      first_mes: '“这杆秤量的是寿数，不是银子。”',
+      mes_example: '<START>\n{{user}}：你信他？\n{{char}}：秤盘没动之前，谁的话都不作数。',
+      character_book: {
+        name: '沈烬私有词条',
+        recursive_scanning: true,
+        entries: [
+          {
+            keys: ['青铜秤', '残秤'],
+            content: '青铜秤每一次称量因果都会折损持秤人三日阳寿。',
+            enabled: true,
+            insertion_order: 20,
+            selective: false
+          }
+        ]
+      },
+      extensions: {
+        novelFactory: {
+          aliases: ['烬哥', '验秤人'],
+          roleTier: 'protagonist'
+        }
+      }
+    }
+  };
+  const b64 = Buffer.from(JSON.stringify(cardPayload), 'utf8').toString('base64');
+  const textData = Buffer.concat([Buffer.from('chara\0', 'latin1'), Buffer.from(b64, 'ascii')]);
+
+  return Buffer.concat([
+    sig,
+    pngChunk('IHDR', ihdr),
+    pngChunk('tEXt', textData),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0))
+  ]);
+}
+
+function listZipEntriesWithData(zipBuf: Buffer): Array<{ name: string; data: Buffer }> {
+  const out: Array<{ name: string; data: Buffer }> = [];
+  let offset = 0;
+  while (offset + 4 <= zipBuf.length && zipBuf.readUInt32LE(offset) === 0x04034b50) {
+    const method = zipBuf.readUInt16LE(offset + 8);
+    const compSize = zipBuf.readUInt32LE(offset + 18);
+    const nameLen = zipBuf.readUInt16LE(offset + 26);
+    const extraLen = zipBuf.readUInt16LE(offset + 28);
+    const nameStart = offset + 30;
+    const name = zipBuf.subarray(nameStart, nameStart + nameLen).toString('utf8');
+    const dataStart = nameStart + nameLen + extraLen;
+    const raw = zipBuf.subarray(dataStart, dataStart + compSize);
+    const data = method === 0 ? Buffer.from(raw) : inflateRawSync(raw);
+    out.push({ name, data });
+    offset = dataStart + compSize;
+  }
+  return out;
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolveBody, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function extractCharId(promptText: string, name: string): string | null {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = promptText.match(new RegExp(`([^\\s:：,，;；"']+)[\\s:：=]+${escaped}`));
+  if (match && match[1] && !match[1].includes('【')) {
+    return match[1];
+  }
+  const reverse = promptText.match(new RegExp(`${escaped}[\\s:：=]+([a-zA-Z0-9_-]{6,})`));
+  return reverse ? reverse[1]! : null;
+}
+
+function pickStructuredJson(promptText: string): string {
+  if (promptText.includes('【任务模式】') && promptText.includes('【需要改写的选中原文】')) {
+    return '```markdown\n他右腕的旧疤如烙铁般滚烫，无形的账册正缓缓翻页。\n```';
+  }
+  if (promptText.includes('continuity_warning') && promptText.includes('forbidden_spoilers')) {
+    return JSON.stringify({
+      continuity_warning: null,
+      beats: [
+        {
+          beat_index: 1,
+          scene_location: '黑铁矿坑底 · 深夜',
+          pov_character: '沈烬',
+          characters_present: ['沈烬'],
+          goal_and_conflict: '沈烬在矿坑塌方缝隙中拾得青铜秤并察觉寿数异象。',
+          information_delta: '青铜秤能感应因果重量。',
+          forbidden_spoilers: ['宗门总舵真相'],
+          target_words: 400
+        }
+      ]
+    });
+  }
+  if (promptText.includes('dimension_scores') && promptText.includes('overall_repair_prompt')) {
+    return JSON.stringify({
+      total_score: 91,
+      passed: true,
+      dimension_scores: {
+        world_consistency: 28,
+        character_ooc_and_info_gap: 23,
+        pacing_and_transition: 22,
+        prose_style_and_pov: 18
+      },
+      issues: [
+        {
+          severity: 'minor',
+          category: 'ai_slop',
+          quote: '夜色像沉墨',
+          explanation: '比喻略熟，但整体节奏克制自然。',
+          fix_instruction: '后续章节可进一步以感官白描替代比喻。'
+        }
+      ],
+      overall_repair_prompt: null
+    });
+  }
+  if (promptText.includes('chapter_summary_short') && promptText.includes('character_deltas')) {
+    const isCh2 = promptText.includes('第 2 章');
+    const shenId = extractCharId(promptText, '沈烬');
+    const luId = extractCharId(promptText, '陆衡');
+    const deltas =
+      !isCh2 && shenId
+        ? [
+            {
+              character_id: shenId,
+              location: '黑铁矿坑底',
+              power_realm: '启秤境初期',
+              physical_mental_status: '右腕轻微灼伤',
+              is_alive: true,
+              inventory_add: ['青铜秤'],
+              inventory_remove: [],
+              relationship_changes: luId
+                ? [
+                    {
+                      target_character_id: luId,
+                      attitude_delta: -35,
+                      new_label: '猜忌',
+                      reason: '怀疑陆衡与执秤司暗通'
+                    }
+                  ]
+                : [],
+              newly_learned_secrets: ['青铜秤可称量因果']
+            }
+          ]
+        : [];
+    return JSON.stringify({
+      chapter_summary_short: isCh2
+        ? '沈烬持青铜秤离开黑铁矿区，遭遇执秤司外围暗探盘查，借矿雾脱身并发现旧令线索。'
+        : '沈烬在黑铁矿坑深处拾得残破青铜秤，初次触碰便觉右腕灼痛、寿数微微一晃，决心查清来历。',
+      timeline_event: {
+        story_time_label: isCh2 ? '第1年秋 凌晨' : '第1年秋 深夜',
+        location: isCh2 ? '黑铁矿区栈道' : '黑铁矿坑底',
+        event_summary: isCh2 ? '沈烬雾中甩开暗探，踏上出山之路。' : '沈烬拾获青铜秤，触发初鸣。',
+        participant_character_ids: shenId ? [shenId] : []
+      },
+      character_deltas: deltas,
+      foreshadowing_updates: isCh2
+        ? []
+        : [
+            {
+              action: 'plant',
+              title: '青铜秤背铭文',
+              description: '秤杆内侧刻着半枚模糊徽记，似与执秤司有关。',
+              importance: 'main_arc',
+              target_resolve_volume: 1,
+              related_character_ids: shenId ? [shenId] : []
+            }
+          ],
+      new_lore_candidates: []
+    });
+  }
+  return 'OK';
+}
+
+async function startMockOpenAiServer(): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    if (req.method !== 'POST' || !req.url?.includes('/chat/completions')) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
+    }
+
+    const raw = await readBody(req);
+    const body = JSON.parse(raw) as {
+      model?: string;
+      stream?: boolean;
+      messages?: Array<{ role: string; content: string }>;
+    };
+    const combinedPrompt = (body.messages ?? []).map((m) => m.content).join('\n');
+    const model = body.model ?? 'mock-deepseek';
+
+    if (body.stream) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive'
+      });
+
+      const isCh2 = combinedPrompt.includes('第 2 章');
+      const reasoning = isCh2
+        ? '检查与第一章衔接：沈烬仍带着右腕灼痛离开矿坑，需要自然过渡。'
+        : '确认视角锁定第三人称限制视角，避开禁词表，引入青铜秤触发私有世界书细节。';
+      const chunks = isCh2
+        ? [
+            '天色将明未明，栈道上的露水把铁链打得发凉。',
+            '\n\n沈烬把右腕布条又勒紧了一寸，指腹抵住怀里的青铜秤。',
+            '远处雾气里忽然传来两声低沉的梆响，那是执秤司外探的暗号。'
+          ]
+        : [
+            '矿灯油尽前最后一瞬，碎石缝里透出一线冷青的光。',
+            '\n\n沈烬拨开煤灰，摸到一截微凉的秤杆。青铜秤刚入手，秤盘便无风轻颤，',
+            '他右腕的旧疤骤然灼热，仿佛有什么无形的账目正在悄悄翻页。'
+          ];
+
+      const sendChunk = (payload: Record<string, unknown>) => {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      sendChunk({
+        id: 'chatcmpl-mock-1',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: reasoning }, finish_reason: null }]
+      });
+
+      for (const delta of chunks) {
+        sendChunk({
+          id: 'chatcmpl-mock-1',
+          object: 'chat.completion.chunk',
+          created: Math.floor(Date.now() / 1000),
+          model,
+          choices: [{ index: 0, delta: { content: delta }, finish_reason: null }]
+        });
+      }
+
+      sendChunk({
+        id: 'chatcmpl-mock-1',
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 180, completion_tokens: 120, total_tokens: 300 }
+      });
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
+    const content = pickStructuredJson(combinedPrompt);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-mock-json',
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 140, completion_tokens: 90, total_tokens: 230 }
+      })
+    );
+  });
+
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    close: () => new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+  };
+}
+
+test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup to export', async () => {
+  mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  const tempUserData = mkdtempSync(join(tmpdir(), 'nf-e2e-userdata-'));
+  const cardPngPath = join(tempUserData, 'shenjin-v2.png');
+  writeFileSync(cardPngPath, buildTestV2Png());
+
+  const mockServer = await startMockOpenAiServer();
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+
+  const app = await electron.launch({
+    args: [resolve(process.cwd(), 'out/main/index.js')],
+    env: {
+      ...process.env,
+      NOVEL_FACTORY_USER_DATA_DIR: tempUserData
+    }
+  });
+
+  try {
+    const window = await app.firstWindow();
+    window.on('pageerror', (err) => pageErrors.push(err.message));
+    window.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        consoleErrors.push(msg.text());
+      }
+    });
+
+    await window.waitForLoadState('domcontentloaded');
+
+    // Verify Electron security baseline & contextBridge injection
+    const securityCheck = await window.evaluate(() => {
+      const g = globalThis as unknown as {
+        novelFactory?: unknown;
+        require?: unknown;
+        process?: unknown;
+      };
+      return {
+        hasBridge: typeof g.novelFactory === 'object' && g.novelFactory !== null,
+        hasRequire: typeof g.require !== 'undefined',
+        hasProcess: typeof g.process !== 'undefined'
+      };
+    });
+    expect(securityCheck.hasBridge).toBe(true);
+    expect(securityCheck.hasRequire).toBe(false);
+    expect(securityCheck.hasProcess).toBe(false);
+
+    // Wait for IPC health ping and verify real package.json app version (not Electron runtime version)
+    await expect(window.getByTestId('bottom-status-capsule')).toContainText('已连接');
+    await expect(window.getByText('v0.1.0')).toBeVisible();
+
+    // 1. Create a new book via UI modal
+    await window.getByTestId('empty-create-book-btn').click();
+    await window.getByTestId('new-book-title').fill('烬火问天录');
+    await window.getByTestId('create-book-submit').click();
+    await expect(window.getByTestId('open-book-manager-btn')).toContainText('烬火问天录');
+
+    // 2. Configure Mock OpenAI-compatible provider & test embedding_binding Mode A/B toggle IPC
+    await window.getByTestId('nav-factory').click();
+    await window.getByTestId('provider-id-input').fill('mock-ds');
+    await window.getByTestId('provider-name-input').fill('Mock DeepSeek');
+    await window.getByTestId('provider-type-select').selectOption('openai_compatible');
+    await window.getByTestId('provider-baseurl-input').fill(mockServer.url);
+    await window.getByTestId('provider-apikey-input').fill('sk-mock-e2e-secret-123456');
+    await window.getByTestId('save-provider-btn').click();
+    await expect(window.getByTestId('provider-card-mock-ds')).toContainText('Mock DeepSeek');
+
+    // Verify Mode A -> disable provider (auto Mode B fallback!) -> re-enable -> clear Mode B
+    await window.getByTestId('embedding-provider-select').selectOption('mock-ds');
+    await window.getByTestId('embedding-model-input').fill('text-embedding-3-small');
+    await window.getByTestId('save-embedding-btn').click();
+    await expect(window.getByTestId('embedding-mode-badge')).toContainText('Mode A');
+
+    await window.getByTestId('edit-provider-mock-ds').click();
+    await window.getByTestId('provider-timeout-input').fill('45000');
+    await window.getByTestId('provider-enabled-checkbox').uncheck();
+    await window.getByTestId('save-provider-btn').click();
+    await expect(window.getByTestId('provider-card-mock-ds')).toContainText('已禁用');
+    await expect(window.getByTestId('provider-card-mock-ds')).toContainText('45s');
+    await expect(window.getByTestId('embedding-mode-badge')).toContainText('Mode B');
+
+    await window.getByTestId('edit-provider-mock-ds').click();
+    await window.getByTestId('provider-enabled-checkbox').check();
+    await window.getByTestId('save-provider-btn').click();
+    await expect(window.getByTestId('embedding-mode-badge')).toContainText('Mode A');
+
+    await window.getByTestId('clear-embedding-btn').click();
+    await expect(window.getByTestId('embedding-mode-badge')).toContainText('Mode B');
+
+    // Wire all 5 agent routes via real FactoryView UI buttons and test writer connectivity
+    for (const role of ['architect', 'planner', 'writer', 'critic', 'extractor'] as const) {
+      await window.getByTestId(`save-route-${role}`).click();
+    }
+    await window.getByTestId('test-route-writer').click();
+    await expect(window.getByTestId('test-route-result-writer')).toContainText('OK');
+
+    // 3. Import SillyTavern V2 PNG character card in Codex + add second character for relationship graph
+    await window.getByTestId('nav-codex').click();
+    await window.getByTestId('chara-card-file-input').setInputFiles(cardPngPath);
+    await expect(window.getByTestId('codex-char-沈烬')).toBeVisible();
+
+    await window.getByRole('button', { name: '新建空白角色卡' }).click();
+    await window.getByPlaceholder('例如：沈烬').fill('陆衡');
+    await window.getByRole('button', { name: '保存静态角色卡' }).click();
+    await expect(window.getByTestId('codex-char-陆衡')).toBeVisible();
+
+    // Test Lorebook 2-layer simulator box
+    await window.getByTestId('codex-tab-lore').click();
+    await window.getByTestId('lore-sim-input').fill('沈烬抬起青铜秤');
+    await window.getByTestId('lore-sim-btn').click();
+    await expect(window.getByTestId('lore-sim-result')).toContainText('沈烬');
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'codex-lore.png') });
+
+    // 4. Fill World Rules & Master Outline, create Volume 1 + 2 chapters, then approve both gates in Architect
+    await window.getByTestId('nav-architect').click();
+    await window.getByTestId('new-volume-title').fill('烬火初燃');
+    await window.getByTestId('new-volume-goal').fill('离开黑铁矿区');
+    await window.getByTestId('create-volume-btn').click();
+    await expect(window.getByRole('heading', { name: '第1卷《烬火初燃》' })).toBeVisible();
+
+    await window.getByRole('button', { name: '编辑原始 JSON' }).click();
+    await window.getByTestId('world-rules-json-input').fill(
+      JSON.stringify(
+        {
+          era_and_geography: '灰烬纪元，北境黑铁矿区与执秤司分舵并存。',
+          power_or_tech_system: [
+            {
+              tier_order: 1,
+              name: '启秤境',
+              capability_boundary: '可借青铜秤感知因果重量，每次折寿三日',
+              scarce_resource: '烬晶'
+            }
+          ],
+          factions: [
+            { name: '执秤司', alignment: '守序冷酷', core_interest: '掌控寿数契约', keys: ['执秤司'] }
+          ],
+          hard_taboos: ['不可无代价逆转生死']
+        },
+        null,
+        2
+      )
+    );
+    await window.getByTestId('master-outline-json-input').fill(
+      JSON.stringify(
+        {
+          logline: '黑铁矿区验秤少年沈烬以残破青铜秤交易因果，撕开执秤司千年骗局。',
+          central_conflict: '凡人寿数被宗门垄断与因果秤觉醒的反噬代价。',
+          volumes: [
+            {
+              volume_index: 1,
+              title: '烬火初燃',
+              estimated_chapters: 2,
+              arc_goal: '离开黑铁矿区',
+              protagonist_growth: '从求生矿奴到觉察因果规律',
+              key_foreshadowing_to_plant: ['青铜秤背铭文'],
+              transition_hook: '雾夜栈道现执秤司暗号'
+            }
+          ]
+        },
+        null,
+        2
+      )
+    );
+    await window.getByTestId('approve-master-outline-btn').click();
+    await expect(window.getByText('总纲已批准锁定').first()).toBeVisible();
+
+    await window.getByTestId('new-chapter-title').fill('残秤醒来');
+    await window.getByTestId('new-chapter-brief').fill('沈烬在矿坑深处拾得青铜秤并察觉异象。');
+    await window.getByTestId('create-chapter-btn').click();
+
+    await window.getByTestId('new-chapter-title').fill('雾中栈道');
+    await window.getByTestId('new-chapter-brief').fill('沈烬持青铜秤雾夜甩开执秤司外探。');
+    await window.getByTestId('create-chapter-btn').click();
+
+    // Regression check: creating a chapter must NOT clobber unsaved edits in raw JSON editor
+    const unsavedMarker = '{"unsaved_draft":true}';
+    await window.getByTestId('world-rules-json-input').fill(unsavedMarker);
+    await window.getByTestId('new-chapter-title').fill('临时占位');
+    await window.getByTestId('new-chapter-brief').fill('暂留过渡章细纲，用于验证未保存草稿不会丢失。');
+    await window.getByTestId('create-chapter-btn').click();
+    await expect(window.getByTestId('world-rules-json-input')).toHaveValue(unsavedMarker);
+    // Restore valid world rules JSON before approving
+    await window.getByTestId('world-rules-json-input').fill(
+      JSON.stringify(
+        {
+          era_and_geography: '灰烬纪元，北境黑铁矿区与执秤司分舵并存。',
+          power_or_tech_system: [
+            {
+              tier_order: 1,
+              name: '启秤境',
+              capability_boundary: '可借青铜秤感知因果重量，每次折寿三日',
+              scarce_resource: '烬晶'
+            }
+          ],
+          factions: [
+            { name: '执秤司', alignment: '守序冷酷', core_interest: '掌控寿数契约', keys: ['执秤司'] }
+          ],
+          hard_taboos: ['不可无代价逆转生死']
+        },
+        null,
+        2
+      )
+    );
+    await window.getByTestId('approve-master-outline-btn').click();
+    await expect(window.getByText('总纲已批准锁定').first()).toBeVisible();
+
+    await window.getByTestId('approve-volume-btn').click();
+    await expect(window.getByTestId('approve-volume-btn')).toContainText('已锁定批准');
+    await window.getByRole('button', { name: '切换可视化卡片' }).click();
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'architect.png') });
+
+    // 5. Run 2-chapter streaming batch pipeline (ch1-ch2) in Factory
+    await window.getByTestId('nav-factory').click();
+    await window.locator('label:has-text("结束章") + input').fill('2');
+    await window.getByTestId('start-batch-pipeline-btn').click();
+    await expect(window.getByTestId('bottom-status-capsule')).toContainText('本轮批跑完成', {
+      timeout: 30_000
+    });
+    await expect(window.getByText('可折叠思考链日志')).toBeVisible();
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'factory.png') });
+
+    // 6. Inspect generated prose + Context X-Ray manifest + Critic report in Studio
+    await window.getByTestId('nav-studio').click();
+    await window.getByTestId('studio-chapter-item-1').click();
+    await expect(window.getByTestId('studio-prose-textarea')).toHaveValue(/青铜秤刚入手/);
+
+    await expect(window.getByTestId('context-manifest-panel')).toContainText('Mode B FTS5 降级');
+    await expect(window.getByTestId('context-manifest-panel')).toContainText('沈烬');
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'studio-dark.png') });
+
+    // Exercise partialRewrite popover (with code-fence stripping!) & Context X-Ray preservation
+    await window.getByTestId('studio-prose-textarea').evaluate((el) => {
+      const textarea = el as HTMLTextAreaElement;
+      const needle = '他右腕的旧疤骤然灼热，仿佛有什么无形的账目正在悄悄翻页。';
+      const idx = textarea.value.indexOf(needle);
+      if (idx < 0) throw new Error('Expected prose snippet not found');
+      textarea.focus();
+      textarea.setSelectionRange(idx, idx + needle.length);
+      textarea.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    await expect(window.getByTestId('partial-rewrite-popover')).toBeVisible();
+    await window.getByTestId('partial-rewrite-generate-btn').click();
+    await expect(window.getByTestId('partial-rewrite-popover')).toContainText('烙铁般滚烫');
+    await expect(window.getByTestId('partial-rewrite-popover')).not.toContainText('```');
+    await window.getByTestId('partial-rewrite-apply-btn').click();
+    await expect(window.getByTestId('studio-prose-textarea')).toHaveValue(/烙铁般滚烫/);
+    await expect(window.getByTestId('context-manifest-panel')).toContainText('Mode B FTS5 降级');
+
+    // Exercise DiffViewer between v1 and v2
+    await window.getByTestId('toggle-diff-btn').click();
+    await expect(window.getByText('+1')).toBeVisible();
+    await window.getByTestId('toggle-diff-btn').click();
+
+    // Toggle light theme (宣纸护眼) and wait for CSS transitions to settle before screenshot
+    await window.getByTestId('theme-toggle-btn').click();
+    await expect(window.locator('html')).toHaveAttribute('data-theme', 'light');
+    await window.waitForTimeout(300);
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'studio-light.png') });
+
+    // Switch back to v1 to verify critic report panel & version switcher
+    const v1Value = await window
+      .getByTestId('version-switcher-select')
+      .locator('option')
+      .evaluateAll((opts) => {
+        const match = (opts as HTMLOptionElement[]).find((o) => o.text.startsWith('v1 ·'));
+        return match?.value ?? '';
+      });
+    expect(v1Value).not.toBe('');
+    await window.getByTestId('version-switcher-select').selectOption(v1Value);
+    await window.getByTestId('inspector-tab-critic').click();
+    await expect(window.getByTestId('critic-report-panel')).toContainText('91');
+
+    // 7. Codex interactive sub-panels: Character Timeline Slider, Export PNG at slider=0 & slider=1, Ledger & Relationship Graph
+    const downloadDir = join(tempUserData, 'downloads');
+    mkdirSync(downloadDir, { recursive: true });
+    await app.evaluate(
+      ({ session }, args: { targetDir: string; separator: string }) => {
+        const saved: string[] = [];
+        (globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads = saved;
+        session.defaultSession.on('will-download', (_event, item) => {
+          const dest = `${args.targetDir}${args.separator}${item.getFilename()}`;
+          item.setSavePath(dest);
+          item.once('done', (_e, state) => {
+            if (state === 'completed') {
+              saved.push(dest);
+            }
+          });
+        });
+      },
+      { targetDir: downloadDir, separator: sep }
+    );
+
+    await window.getByTestId('nav-codex').click();
+    await window.getByTestId('codex-tab-cards').click();
+    await window.getByTestId('codex-char-沈烬').click();
+    await window.getByTestId('char-timeline-tab').click();
+    await expect(window.getByTestId('char-snapshot-slider')).toBeVisible();
+    await window.getByTestId('char-snapshot-slider').fill('1');
+    await expect(window.getByText('启秤境初期')).toBeVisible();
+    await expect(window.getByText('猜忌')).toBeVisible();
+
+    // Verify exporting PNG at slider=0 does NOT fail Zod validation, and slider=1 includes chapter 1 snapshot
+    await window.getByTestId('char-snapshot-slider').fill('0');
+    await window.getByTestId('export-char-png-btn').click();
+    await expect
+      .poll(
+        () =>
+          app.evaluate(() =>
+            ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter(
+              (f) => f.endsWith('.png')
+            )
+          ),
+        { timeout: 10_000 }
+      )
+      .toHaveLength(1);
+    await window.getByTestId('char-snapshot-slider').fill('1');
+    await window.getByTestId('export-char-json-btn').click();
+    await expect
+      .poll(
+        () =>
+          app.evaluate(() =>
+            ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter(
+              (f) => f.endsWith('.json')
+            )
+          ),
+        { timeout: 10_000 }
+      )
+      .toHaveLength(1);
+    const jsonFiles = await app.evaluate(() =>
+      ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter((f) =>
+        f.endsWith('.json')
+      )
+    );
+    const exportedCardText = readFileSync(jsonFiles[0]!, 'utf8');
+    expect(exportedCardText).toContain('启秤境初期');
+
+    // Foreshadowing ledger status toggle + overdue board check
+    await window.getByTestId('codex-tab-ledger').click();
+    await expect(window.getByText('青铜秤背铭文')).toBeVisible();
+
+    // Relationship graph SVG check
+    await window.getByTestId('codex-tab-graph').click();
+    await expect(window.getByTestId('relationship-graph-svg')).toBeVisible();
+    await expect(window.getByTestId('relationship-graph-svg')).toContainText('猜忌');
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'codex-graph.png') });
+
+    // 8. Export Markdown, TXT, EPUB 3 (cover + volume-nested TOC), and Split-Volume EPUB ZIP
+    await window.getByTestId('sidebar-export-btn').click();
+    await window.getByTestId('export-author-input').fill('墨炉作者');
+    await window.getByTestId('export-format-md').click();
+    await window.getByTestId('confirm-export-btn').click();
+    await expect(window.getByTestId('export-result-summary')).toContainText('2 章');
+
+    await expect
+      .poll(
+        () =>
+          app.evaluate(() =>
+            ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter(
+              (f) => f.endsWith('.md')
+            )
+          ),
+        { timeout: 10_000 }
+      )
+      .toHaveLength(1);
+    const mdFiles = await app.evaluate(() =>
+      ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter((f) =>
+        f.endsWith('.md')
+      )
+    );
+    const mdContent = readFileSync(mdFiles[0]!, 'utf8');
+    expect(mdContent).toContain('# 烬火问天录');
+    expect(mdContent).toContain('- 作者：墨炉作者');
+    expect(mdContent).toContain('青铜秤刚入手');
+    expect(mdContent).toContain('执秤司外探');
+
+    // TXT export
+    await window.getByTestId('export-format-txt').click();
+    await window.getByTestId('confirm-export-btn').click();
+    await expect(window.getByTestId('export-result-summary')).toContainText('.txt');
+    await expect
+      .poll(
+        () =>
+          app.evaluate(() =>
+            ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter(
+              (f) => f.endsWith('.txt')
+            )
+          ),
+        { timeout: 10_000 }
+      )
+      .toHaveLength(1);
+    const txtFiles = await app.evaluate(() =>
+      ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter((f) =>
+        f.endsWith('.txt')
+      )
+    );
+    expect(readFileSync(txtFiles[0]!, 'utf8')).toContain('《烬火问天录》');
+
+    // EPUB 3 export (verify cover.png + toc.ncx + nested nav.xhtml + custom author)
+    await window.getByTestId('export-format-epub').click();
+    await window.getByTestId('confirm-export-btn').click();
+    await expect(window.getByTestId('export-result-summary')).toContainText('.epub');
+
+    await expect
+      .poll(
+        () =>
+          app.evaluate(() =>
+            ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter(
+              (f) => f.endsWith('.epub')
+            )
+          ),
+        { timeout: 10_000 }
+      )
+      .toHaveLength(1);
+    const epubFiles = await app.evaluate(() =>
+      ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter((f) =>
+        f.endsWith('.epub')
+      )
+    );
+    const epubBytes = readFileSync(epubFiles[0]!);
+    expect(epubBytes.readUInt32LE(0)).toBe(0x04034b50);
+    const epubEntries = listZipEntriesWithData(epubBytes);
+    expect(epubEntries[0]?.name).toBe('mimetype');
+    expect(epubEntries.some((e) => e.name === 'OEBPS/cover.png')).toBe(true);
+    expect(epubEntries.some((e) => e.name === 'OEBPS/toc.ncx')).toBe(true);
+    const epubOpf = epubEntries.find((e) => e.name === 'OEBPS/content.opf')!.data.toString('utf8');
+    expect(epubOpf).toContain('<dc:creator>墨炉作者</dc:creator>');
+    const epubNav = epubEntries.find((e) => e.name === 'OEBPS/nav.xhtml')!.data.toString('utf8');
+    expect(epubNav).toContain('vol_0001.xhtml');
+    expect(epubNav).toContain('第1卷 烬火初燃');
+
+    // Split-volume ZIP export
+    await window.getByTestId('export-split-volume-checkbox').check();
+    await window.getByTestId('confirm-export-btn').click();
+    await expect(window.getByTestId('export-result-summary')).toContainText('.zip');
+    await expect
+      .poll(
+        () =>
+          app.evaluate(() =>
+            ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter(
+              (f) => f.endsWith('.zip')
+            )
+          ),
+        { timeout: 10_000 }
+      )
+      .toHaveLength(1);
+    const zipFiles = await app.evaluate(() =>
+      ((globalThis as unknown as { __nfDownloads?: string[] }).__nfDownloads ?? []).filter((f) =>
+        f.endsWith('.zip')
+      )
+    );
+    const splitEntries = listZipEntriesWithData(readFileSync(zipFiles[0]!));
+    expect(splitEntries.some((e) => e.name === '00-导出清单.txt')).toBe(true);
+    expect(splitEntries.some((e) => e.name.endsWith('.epub'))).toBe(true);
+
+    // Close export modal before rollback & secondary UI checks
+    await window.getByLabel('关闭导出弹窗').click();
+
+    // 8b. Secondary UI interactions: Architect settings save + chapter inline edit, Codex Lore create/filter + Ledger add/toggle + Graph click, Factory pricing save + temp provider delete, Book switching isolation
+    await window.getByTestId('nav-architect').click();
+    await window.getByPlaceholder(/冷峻克制、白描见骨/).fill('冷峻白描，拒绝口号');
+    await window.getByTestId('save-book-settings-btn').click();
+    await expect(window.getByText('书籍基础配置与文风守卫已保存')).toBeVisible();
+
+    await window.getByRole('button', { name: '编辑', exact: true }).first().click();
+    await window.getByRole('button', { name: '保存细纲', exact: true }).click();
+    await expect(window.getByText('单章细纲已更新')).toBeVisible();
+
+    await window.getByTestId('nav-codex').click();
+    await window.getByTestId('codex-tab-lore').click();
+    await window.getByRole('button', { name: '新建世界书词条', exact: true }).click();
+    await window.locator('label:has-text("标题") + input').fill('黑铁矿洞');
+    await window.locator('label:has-text("分类") + select').selectOption('location');
+    await window.getByPlaceholder('青铜秤, 执秤司').fill('黑铁矿洞, 矿坑');
+    await window.locator('label:has-text("设定内容") + textarea').fill('北境深处的废弃矿脉，常年积雾。');
+    await window.getByRole('button', { name: '保存词条', exact: true }).click();
+    await expect(window.getByText('已保存世界书词条「黑铁矿洞」')).toBeVisible();
+    await window.getByRole('button', { name: '地点', exact: true }).click();
+    await expect(window.getByRole('button', { name: /黑铁矿洞/ })).toBeVisible();
+
+    await window.getByTestId('codex-tab-ledger').click();
+    await window.getByPlaceholder('伏笔标题').fill('寒铁钥匙');
+    await window.getByPlaceholder('具体埋点说明...').fill('矿坑石壁缝隙中的锈迹钥匙。');
+    await window.getByRole('button', { name: '登记伏笔' }).click();
+    await expect(window.getByText('寒铁钥匙')).toBeVisible();
+    const keySelect = window.locator('div.rounded-lg.border', { hasText: '寒铁钥匙' }).locator('select').first();
+    await keySelect.selectOption('hinted');
+    await expect(window.getByText(/状态已更新为 hinted/)).toBeVisible();
+
+    await window.getByTestId('codex-tab-graph').click();
+    await window.getByTestId('relationship-graph-svg').locator('g', { hasText: '沈烬' }).first().click();
+
+    await window.getByTestId('nav-factory').click();
+    await window.getByPlaceholder('模型匹配名（如 my-model*）').fill('my-custom*');
+    await window.getByRole('button', { name: '保存 / 覆盖单价' }).click();
+    await expect(window.getByRole('cell', { name: 'my-custom*' })).toBeVisible();
+
+    await window.getByTestId('provider-id-input').fill('temp-del');
+    await window.getByTestId('provider-name-input').fill('Temp Delete');
+    await window.getByTestId('provider-baseurl-input').fill('http://127.0.0.1:9999/v1');
+    await window.getByTestId('save-provider-btn').click();
+    await expect(window.getByTestId('provider-card-temp-del')).toBeVisible();
+    await window.getByRole('button', { name: '删除供应商 Temp Delete' }).click();
+    await expect(window.getByTestId('provider-card-temp-del')).toHaveCount(0);
+
+    // Book isolation check: create second book & switch back
+    await window.getByTestId('open-book-manager-btn').click();
+    await window.getByTestId('new-book-title').fill('孤舟记');
+    await window.getByTestId('create-book-submit').click();
+    await expect(window.getByTestId('open-book-manager-btn')).toContainText('孤舟记');
+    await expect(window.getByText('共 0 卷 · 0 章')).toBeVisible();
+    await window.getByTestId('open-book-manager-btn').click();
+    await window.getByRole('button', { name: /烬火问天录/ }).click();
+    await expect(window.getByTestId('open-book-manager-btn')).toContainText('烬火问天录');
+
+    // 8c. Manual prose save & beat expansion toggle in Studio
+    await window.getByTestId('nav-studio').click();
+    await window.getByTestId('studio-chapter-item-1').click();
+    await window.getByTestId('studio-chapter-item-1').getByRole('button', { name: '1拍' }).click();
+    await expect(window.getByText('拍1 · 黑铁矿坑底')).toBeVisible();
+    const curVal = await window.getByTestId('studio-prose-textarea').inputValue();
+    await window.getByTestId('studio-prose-textarea').fill(`${curVal}\n\n（人工补充句）`);
+    await window.getByTestId('save-chapter-btn').click();
+    await expect(window.getByText('正文已保存为人工修订版本')).toBeVisible();
+
+    // 9. Right-click rollback confirmation dialog on Chapter 2
+    await window.getByTestId('nav-studio').click();
+    await window.getByTestId('studio-chapter-item-2').click({ button: 'right' });
+    await window.getByTestId('context-menu-rollback-btn').click();
+    await window.getByTestId('confirm-rollback-btn').click();
+    await expect(window.getByTestId('studio-chapter-item-2')).toContainText('细纲');
+
+    // 10. Minimum viewport (1080 x 700) overflow verification across all 4 views
+    await window.setViewportSize({ width: 1080, height: 700 });
+    for (const viewId of ['architect', 'studio', 'codex', 'factory'] as const) {
+      await window.getByTestId(`nav-${viewId}`).click();
+      await window.waitForTimeout(150);
+      const overflow = await window.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: globalThis.innerWidth
+      }));
+      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
+      if (viewId === 'studio' || viewId === 'factory') {
+        await window.screenshot({ path: join(SCREENSHOT_DIR, `${viewId}-1080x700.png`) });
+      }
+    }
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  } finally {
+    await app.close();
+    await mockServer.close();
+    rmSync(tempUserData, { recursive: true, force: true });
+  }
+});

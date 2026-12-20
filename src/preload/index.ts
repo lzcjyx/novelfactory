@@ -1,0 +1,114 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import { IPC_CHANNELS } from '@shared/contracts/channels';
+import type { NovelFactoryApi } from '@shared/types/domain';
+
+const api: NovelFactoryApi = {
+  // Diagnostics
+  healthPing: (payload) => ipcRenderer.invoke(IPC_CHANNELS.HEALTH_PING, payload),
+  getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.APP_INFO),
+
+  // Book workspace
+  listBooks: () => ipcRenderer.invoke(IPC_CHANNELS.BOOK_LIST),
+  createBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_CREATE, input),
+  openBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_OPEN, input),
+  getBookState: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_GET_STATE, input),
+  updateBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_UPDATE, input),
+  exportManuscript: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_EXPORT_MANUSCRIPT, input),
+
+  // Architect & approval gates
+  generateBlueprint: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_GENERATE_BLUEPRINT, input),
+  updateMasterOutline: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_UPDATE_MASTER_OUTLINE, input),
+  approveMasterOutline: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_APPROVE_MASTER_OUTLINE, input),
+  createVolume: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_CREATE_VOLUME, input),
+  generateVolumeChapters: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_GENERATE_VOLUME_CHAPTERS, input),
+  updateVolume: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_UPDATE_VOLUME, input),
+  approveVolume: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_APPROVE_VOLUME, input),
+  createChapter: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_CREATE_CHAPTER, input),
+  updateChapterOutline: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_UPDATE_CHAPTER_OUTLINE, input),
+
+  // Studio & chapter operations
+  listChaptersByVolume: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_LIST_BY_VOLUME, input),
+  getChapterDetail: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_GET_DETAIL, input),
+  listChapterVersions: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_LIST_VERSIONS, input),
+  saveHumanEdit: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_SAVE_HUMAN_EDIT, input),
+  partialRewrite: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_PARTIAL_REWRITE, input),
+  switchChapterVersion: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_SWITCH_VERSION, input),
+  rollbackToChapter: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_ROLLBACK_TO, input),
+  forceApproveChapter: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_FORCE_APPROVE, input),
+  runSingleChapter: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_RUN_SINGLE, input),
+
+  // Codex, dual-layer character cards & ledgers
+  listCharacters: (input) => ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_LIST, input),
+  upsertCharacter: (input) => ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_UPSERT, input),
+  getCharacterSnapshots: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_GET_SNAPSHOTS, input),
+  importCharacterV2Json: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_IMPORT_V2_JSON, input),
+  importCharacterV2Png: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_IMPORT_V2_PNG, input),
+  exportCharacterV2Json: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_EXPORT_V2_JSON, input),
+  exportCharacterV2Png: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_EXPORT_V2_PNG, input),
+  listLoreEntries: (input) => ipcRenderer.invoke(IPC_CHANNELS.LORE_LIST, input),
+  upsertLoreEntry: (input) => ipcRenderer.invoke(IPC_CHANNELS.LORE_UPSERT, input),
+  testLoreMatch: (input) => ipcRenderer.invoke(IPC_CHANNELS.LORE_TEST_MATCH, input),
+  listForeshadowing: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FORESHADOWING_LIST, input),
+  upsertForeshadowing: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FORESHADOWING_UPSERT, input),
+  listTimelineEvents: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TIMELINE_LIST, input),
+
+  // Batch pipeline runner
+  startPipeline: (input) => ipcRenderer.invoke(IPC_CHANNELS.PIPELINE_START, input),
+  pausePipeline: (input) => ipcRenderer.invoke(IPC_CHANNELS.PIPELINE_PAUSE, input),
+  resumePipeline: (input) => ipcRenderer.invoke(IPC_CHANNELS.PIPELINE_RESUME, input),
+  getPipelineRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.PIPELINE_GET_RUN, input),
+  listPipelineRuns: (input) => ipcRenderer.invoke(IPC_CHANNELS.PIPELINE_LIST_RUNS, input),
+  onPipelineEvent: (listener) => {
+    const wrapped = (_event: IpcRendererEvent, data: Record<string, unknown>) => {
+      listener(data);
+    };
+    ipcRenderer.on(IPC_CHANNELS.PIPELINE_EVENT, wrapped);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.PIPELINE_EVENT, wrapped);
+    };
+  },
+
+  // AI providers, routes, pricing & usage
+  listProviders: () => ipcRenderer.invoke(IPC_CHANNELS.AI_LIST_PROVIDERS),
+  saveProvider: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_PROVIDER, input),
+  deleteProvider: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_DELETE_PROVIDER, input),
+  listRoutes: () => ipcRenderer.invoke(IPC_CHANNELS.AI_LIST_ROUTES),
+  saveRoute: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_ROUTE, input),
+  getEmbeddingBinding: () => ipcRenderer.invoke(IPC_CHANNELS.AI_GET_EMBEDDING_BINDING),
+  saveEmbeddingBinding: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_EMBEDDING_BINDING, input),
+  testConnection: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_TEST_CONNECTION, input),
+  listPricing: () => ipcRenderer.invoke(IPC_CHANNELS.AI_LIST_PRICING),
+  savePricing: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_PRICING, input),
+  getUsageSummary: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_GET_USAGE_SUMMARY, input),
+  listUsageLogs: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_LIST_USAGE_LOGS, input)
+};
+
+contextBridge.exposeInMainWorld('novelFactory', api);

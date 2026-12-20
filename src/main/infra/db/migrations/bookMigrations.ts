@@ -1,0 +1,214 @@
+import type { SqliteMigration } from '../migrationRunner';
+
+/**
+ * Single-book database (`novel.sqlite`) schema matching SPEC 4.1.
+ * Includes all core domain tables plus the FTS5 virtual table for memory_chunks.
+ */
+export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
+  {
+    version: 1,
+    name: '001_init_book_schema',
+    up(db) {
+      db.exec(`
+        -- 1. Books metadata & global story settings
+        CREATE TABLE books (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          genre_preset TEXT NOT NULL,
+          pov_mode TEXT NOT NULL,
+          target_total_words INTEGER NOT NULL,
+          target_chapter_words INTEGER NOT NULL DEFAULT 3000,
+          world_rules_json TEXT NOT NULL,
+          master_outline_json TEXT NOT NULL,
+          master_outline_status TEXT NOT NULL,
+          style_profile_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        -- 2. Volumes / Arcs (Level 2)
+        CREATE TABLE volumes (
+          id TEXT PRIMARY KEY,
+          book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+          volume_index INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          arc_goal TEXT NOT NULL,
+          outline_json TEXT NOT NULL,
+          outline_status TEXT NOT NULL,
+          summary_text TEXT NOT NULL DEFAULT '',
+          budget_limit_usd REAL,
+          UNIQUE(book_id, volume_index)
+        );
+
+        -- 3. Chapters (Level 3)
+        CREATE TABLE chapters (
+          id TEXT PRIMARY KEY,
+          volume_id TEXT NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+          chapter_index INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          outline_brief TEXT NOT NULL,
+          beats_json TEXT NOT NULL DEFAULT '[]',
+          active_version_id TEXT,
+          status TEXT NOT NULL,
+          summary_short TEXT NOT NULL DEFAULT '',
+          word_count INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(chapter_index)
+        );
+
+        -- 4. Chapter version history
+        CREATE TABLE chapter_versions (
+          id TEXT PRIMARY KEY,
+          chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+          version_no INTEGER NOT NULL,
+          source TEXT NOT NULL,
+          content_md TEXT NOT NULL,
+          context_manifest_json TEXT NOT NULL,
+          critic_report_json TEXT,
+          model_used TEXT NOT NULL,
+          token_usage_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          UNIQUE(chapter_id, version_no)
+        );
+
+        -- 5. Dual-layer character cards: static core (V2 compatible)
+        CREATE TABLE characters (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          aliases_json TEXT NOT NULL DEFAULT '[]',
+          role_tier TEXT NOT NULL,
+          core_card_v2_json TEXT NOT NULL,
+          avatar_png BLOB,
+          arc_plan_json TEXT NOT NULL,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        -- 6. Dual-layer character cards: chapter-versioned dynamic snapshots
+        CREATE TABLE character_snapshots (
+          id TEXT PRIMARY KEY,
+          character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+          effective_chapter_index INTEGER NOT NULL,
+          location TEXT NOT NULL DEFAULT '',
+          power_realm TEXT NOT NULL DEFAULT '',
+          physical_mental_status TEXT NOT NULL DEFAULT '',
+          inventory_json TEXT NOT NULL DEFAULT '[]',
+          relationships_json TEXT NOT NULL DEFAULT '[]',
+          known_secrets_json TEXT NOT NULL DEFAULT '[]',
+          is_alive INTEGER NOT NULL DEFAULT 1,
+          source_chapter_id TEXT REFERENCES chapters(id) ON DELETE SET NULL,
+          created_at INTEGER NOT NULL,
+          UNIQUE(character_id, effective_chapter_index)
+        );
+
+        -- 7. Lorebook / Codex entries
+        CREATE TABLE lore_entries (
+          id TEXT PRIMARY KEY,
+          category TEXT NOT NULL,
+          title TEXT NOT NULL,
+          keys_json TEXT NOT NULL,
+          secondary_keys_json TEXT NOT NULL DEFAULT '[]',
+          content TEXT NOT NULL,
+          constant INTEGER NOT NULL DEFAULT 0,
+          selective INTEGER NOT NULL DEFAULT 1,
+          insertion_order INTEGER NOT NULL DEFAULT 100,
+          token_estimate INTEGER NOT NULL DEFAULT 0,
+          unlocked_chapter_index INTEGER NOT NULL DEFAULT 0,
+          enabled INTEGER NOT NULL DEFAULT 1
+        );
+
+        -- 8. Foreshadowing & Timeline ledgers
+        CREATE TABLE foreshadowing_ledger (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL,
+          importance TEXT NOT NULL,
+          planted_chapter_index INTEGER NOT NULL,
+          target_resolve_volume INTEGER,
+          resolved_chapter_index INTEGER,
+          status TEXT NOT NULL,
+          related_character_ids_json TEXT NOT NULL DEFAULT '[]',
+          last_referenced_chapter INTEGER NOT NULL
+        );
+
+        CREATE TABLE timeline_events (
+          id TEXT PRIMARY KEY,
+          chapter_index INTEGER NOT NULL,
+          story_time_label TEXT NOT NULL,
+          location TEXT NOT NULL,
+          event_summary TEXT NOT NULL,
+          participants_json TEXT NOT NULL DEFAULT '[]'
+        );
+
+        -- 9. Hierarchical 10-chapter rolling arc summaries
+        CREATE TABLE arc_chunk_summaries (
+          id TEXT PRIMARY KEY,
+          volume_id TEXT NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+          start_chapter INTEGER NOT NULL,
+          end_chapter INTEGER NOT NULL,
+          summary_text TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+
+        -- 10. Hybrid retrieval chunks & FTS5 virtual table
+        CREATE TABLE memory_chunks (
+          id TEXT PRIMARY KEY,
+          source_type TEXT NOT NULL,
+          source_id TEXT NOT NULL,
+          chapter_index INTEGER NOT NULL DEFAULT 0,
+          chunk_text TEXT NOT NULL,
+          segmented_tokens TEXT NOT NULL,
+          embedding_model TEXT,
+          embedding_dim INTEGER,
+          embedding_blob BLOB
+        );
+
+        CREATE VIRTUAL TABLE memory_chunks_fts USING fts5(
+          chunk_id UNINDEXED,
+          segmented_tokens,
+          tokenize='unicode61'
+        );
+
+        -- 11. Batch pipeline execution & stage checkpoint table
+        CREATE TABLE pipeline_runs (
+          id TEXT PRIMARY KEY,
+          volume_id TEXT NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+          start_chapter_index INTEGER NOT NULL,
+          end_chapter_index INTEGER NOT NULL,
+          current_chapter_index INTEGER NOT NULL,
+          current_stage TEXT NOT NULL,
+          status TEXT NOT NULL,
+          pause_reason TEXT,
+          retry_count INTEGER NOT NULL DEFAULT 0,
+          spent_usd REAL NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_chapters_volume_order ON chapters(volume_id, chapter_index);
+        CREATE INDEX idx_chapter_versions_chapter ON chapter_versions(chapter_id, version_no DESC);
+        CREATE INDEX idx_snapshots_lookup ON character_snapshots(character_id, effective_chapter_index DESC);
+        CREATE INDEX idx_lore_enabled_order ON lore_entries(enabled, insertion_order ASC);
+        CREATE INDEX idx_foreshadowing_status ON foreshadowing_ledger(status, planted_chapter_index);
+        CREATE INDEX idx_timeline_chapter ON timeline_events(chapter_index);
+        CREATE INDEX idx_arc_chunks_volume ON arc_chunk_summaries(volume_id, start_chapter);
+        CREATE INDEX idx_memory_chunks_chapter ON memory_chunks(chapter_index);
+        CREATE INDEX idx_memory_chunks_source ON memory_chunks(source_type, source_id);
+        CREATE INDEX idx_pipeline_runs_volume_status ON pipeline_runs(volume_id, status);
+      `);
+    }
+  },
+  {
+    version: 2,
+    name: '002_add_lore_character_ownership',
+    up(db) {
+      db.exec(`
+        ALTER TABLE lore_entries ADD COLUMN owner_character_id TEXT REFERENCES characters(id) ON DELETE CASCADE;
+        ALTER TABLE lore_entries ADD COLUMN v2_meta_json TEXT NOT NULL DEFAULT '{}';
+        CREATE INDEX idx_lore_owner_character ON lore_entries(owner_character_id);
+      `);
+    }
+  }
+];

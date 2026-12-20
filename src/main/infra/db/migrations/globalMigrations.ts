@@ -1,0 +1,126 @@
+import { DEFAULT_MODEL_PRICING } from '@shared/contracts/ai';
+import { DEFAULT_BANNED_AI_PHRASES } from '@shared/presets/genres';
+import type { SqliteMigration } from '../migrationRunner';
+
+export const GLOBAL_MIGRATIONS: readonly SqliteMigration[] = [
+  {
+    version: 1,
+    name: '001_init_global_schema',
+    up(db) {
+      db.exec(`
+        CREATE TABLE app_settings (
+          key TEXT PRIMARY KEY,
+          value_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE ai_providers (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          provider_type TEXT NOT NULL,
+          base_url TEXT,
+          encrypted_api_key TEXT,
+          api_key_masked TEXT,
+          timeout_ms INTEGER NOT NULL DEFAULT 60000,
+          extra_headers_json TEXT NOT NULL DEFAULT '{}',
+          is_enabled INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE model_routing_presets (
+          role TEXT PRIMARY KEY,
+          primary_provider_id TEXT NOT NULL REFERENCES ai_providers(id) ON DELETE RESTRICT,
+          primary_model TEXT NOT NULL,
+          primary_temperature REAL,
+          primary_max_output_tokens INTEGER,
+          primary_thinking_json TEXT NOT NULL DEFAULT '{}',
+          fallback_provider_id TEXT REFERENCES ai_providers(id) ON DELETE SET NULL,
+          fallback_model TEXT,
+          fallback_temperature REAL,
+          fallback_max_output_tokens INTEGER,
+          fallback_thinking_json TEXT NOT NULL DEFAULT '{}',
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE model_pricing (
+          provider_type TEXT NOT NULL,
+          model_pattern TEXT NOT NULL,
+          input_per_million_usd REAL NOT NULL,
+          output_per_million_usd REAL NOT NULL,
+          cached_input_per_million_usd REAL NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (provider_type, model_pattern)
+        );
+
+        CREATE TABLE books_index (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          db_path TEXT NOT NULL,
+          genre_preset TEXT NOT NULL,
+          target_total_words INTEGER NOT NULL,
+          word_count INTEGER NOT NULL DEFAULT 0,
+          last_opened_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE usage_logs (
+          id TEXT PRIMARY KEY,
+          book_id TEXT,
+          chapter_id TEXT,
+          pipeline_run_id TEXT,
+          agent_role TEXT NOT NULL,
+          provider_id TEXT NOT NULL,
+          model TEXT NOT NULL,
+          prompt_tokens INTEGER NOT NULL,
+          completion_tokens INTEGER NOT NULL,
+          reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+          cached_tokens INTEGER NOT NULL DEFAULT 0,
+          total_tokens INTEGER NOT NULL,
+          cost_usd REAL NOT NULL,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          success INTEGER NOT NULL DEFAULT 1,
+          error_code TEXT,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_usage_logs_created_at ON usage_logs(created_at DESC);
+        CREATE INDEX idx_usage_logs_book_id ON usage_logs(book_id, created_at DESC);
+        CREATE INDEX idx_books_index_last_opened ON books_index(last_opened_at DESC, updated_at DESC);
+      `);
+
+      const now = Date.now();
+      const insertPricing = db.prepare<
+        [string, string, number, number, number, number]
+      >(
+        `INSERT INTO model_pricing (
+          provider_type, model_pattern, input_per_million_usd, output_per_million_usd,
+          cached_input_per_million_usd, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)`
+      );
+
+      for (const entry of DEFAULT_MODEL_PRICING) {
+        insertPricing.run(
+          entry.providerType,
+          entry.modelPattern,
+          entry.pricing.inputPerMillionUsd,
+          entry.pricing.outputPerMillionUsd,
+          entry.pricing.cachedInputPerMillionUsd ?? 0,
+          now
+        );
+      }
+
+      const insertSetting = db.prepare<[string, string, number]>(
+        'INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)'
+      );
+      insertSetting.run(
+        'global_banned_ai_phrases',
+        JSON.stringify(DEFAULT_BANNED_AI_PHRASES),
+        now
+      );
+      insertSetting.run('ui_theme', JSON.stringify('dark'), now);
+    }
+  }
+];

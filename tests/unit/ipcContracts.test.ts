@@ -1,0 +1,421 @@
+import { describe, expect, it, vi } from 'vitest';
+import { IPC_CHANNELS } from '@shared/contracts/channels';
+import {
+  CreateBookInputSchema,
+  CreateChapterInputSchema,
+  CreateVolumeInputSchema,
+  ExportManuscriptInputSchema,
+  PartialRewriteInputSchema,
+  PipelineStreamEventSchema,
+  ResumePipelineInputSchema,
+  SaveEmbeddingBindingInputSchema,
+  StartPipelineInputSchema,
+  UpsertLoreInputSchema
+} from '@shared/contracts/pipeline';
+
+const registeredHandlers = new Map<string, (...args: unknown[]) => unknown>();
+
+vi.mock('electron', () => ({
+  ipcMain: {
+    removeHandler: (channel: string) => {
+      registeredHandlers.delete(channel);
+    },
+    handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
+      registeredHandlers.set(channel, handler);
+    }
+  }
+}));
+
+import { registerIpcHandlers } from '@main/ipc/registerHandlers';
+import { HealthService } from '@main/app/healthService';
+
+describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
+  it('defines unique non-empty IPC channel names', () => {
+    const values = Object.values(IPC_CHANNELS);
+    expect(values.length).toBeGreaterThan(30);
+    expect(new Set(values).size).toBe(values.length);
+    for (const ch of values) {
+      expect(ch).toMatch(/^[a-z]+:[a-zA-Z0-9]+$/);
+    }
+  });
+
+  it('validates boundary constraints on key IPC schemas', () => {
+    expect(() => CreateBookInputSchema.parse({ title: '   ' })).toThrow();
+    expect(() =>
+      CreateBookInputSchema.parse({ title: '好书', targetChapterWords: 50 })
+    ).toThrow();
+    expect(CreateBookInputSchema.parse({ title: '好书' }).genrePreset).toBe(
+      'cn_xuanhuan'
+    );
+
+    expect(() =>
+      StartPipelineInputSchema.parse({
+        bookId: 'b1',
+        volumeId: 'v1',
+        startChapterIndex: 0,
+        endChapterIndex: 5
+      })
+    ).toThrow();
+
+    expect(
+      ResumePipelineInputSchema.parse({
+        bookId: 'b1',
+        runId: 'r1',
+        action: 'force_approve',
+        newBudgetLimitUsd: 2.5
+      }).action
+    ).toBe('force_approve');
+
+    expect(() =>
+      UpsertLoreInputSchema.parse({
+        bookId: 'b1',
+        category: 'faction',
+        title: '宗门',
+        content: '说明',
+        unlockedChapterIndex: -1
+      })
+    ).toThrow();
+
+    const parsedEvt = PipelineStreamEventSchema.parse({
+      type: 'writer_text',
+      runId: 'r1',
+      bookId: 'b1',
+      chapterId: 'c1',
+      chapterIndex: 1,
+      delta: '风起云涌。',
+      timestamp: Date.now()
+    });
+    expect(parsedEvt.type).toBe('writer_text');
+
+    expect(SaveEmbeddingBindingInputSchema.parse({ binding: null }).binding).toBeNull();
+    expect(
+      SaveEmbeddingBindingInputSchema.parse({
+        binding: { providerId: 'gem', model: 'gemini-embedding-001' }
+      }).binding?.model
+    ).toBe('gemini-embedding-001');
+    expect(() =>
+      ExportManuscriptInputSchema.parse({ bookId: 'b1', format: 'pdf' })
+    ).toThrow();
+    expect(
+      ExportManuscriptInputSchema.parse({ bookId: 'b1', format: 'epub' }).format
+    ).toBe('epub');
+    expect(() =>
+      PartialRewriteInputSchema.parse({
+        bookId: 'b1',
+        chapterId: 'c1',
+        fullContentMd: '正文',
+        selectedText: '',
+        selectionStart: 0,
+        selectionEnd: 1
+      })
+    ).toThrow();
+    expect(
+      CreateVolumeInputSchema.parse({ bookId: 'b1', title: '第一卷' }).title
+    ).toBe('第一卷');
+    expect(
+      CreateChapterInputSchema.parse({ bookId: 'b1', volumeId: 'v1', title: '第一章' }).title
+    ).toBe('第一章');
+  });
+
+  it('supports ai:getEmbeddingBinding and ai:saveEmbeddingBinding fallback path cleanly', async () => {
+    registeredHandlers.clear();
+    const settings = new Map<string, unknown>();
+    const fakeGlobalRepo = {
+      listProviders: () => [{ id: 'p1', name: 'OpenAI', isEnabled: true }],
+      getProviderMeta: (id: string) =>
+        id === 'p1' ? { id: 'p1', name: 'OpenAI', isEnabled: true } : null,
+      getDecryptedProvider: () => ({ apiKey: 'sk-dummy-123456' }),
+      getSetting: (k: string) => settings.get(k) ?? null,
+      setSetting: (k: string, v: unknown) => {
+        settings.set(k, v);
+      }
+    };
+
+    registerIpcHandlers({
+      healthService: new HealthService({
+        clock: { nowMs: () => 123 },
+        runtime: {
+          getVersions: () => ({
+            electronVersion: '45.0.0',
+            nodeVersion: '24.0.0',
+            platform: 'win32'
+          }),
+          getAppMeta: () => ({
+            name: 'AI Novel Factory',
+            version: '0.1.0',
+            isPackaged: false
+          })
+        }
+      }),
+      globalRepo: fakeGlobalRepo as never
+    });
+
+    const getEmb = registeredHandlers.get(IPC_CHANNELS.AI_GET_EMBEDDING_BINDING)!;
+    const saveEmb = registeredHandlers.get(IPC_CHANNELS.AI_SAVE_EMBEDDING_BINDING)!;
+
+    expect((await getEmb({}, undefined)) as { effectiveMode: string }).toMatchObject({
+      effectiveMode: 'fts_fallback'
+    });
+    expect(
+      (await saveEmb({}, { binding: { providerId: 'p1', model: 'text-embedding-3-small' } })) as {
+        effectiveMode: string;
+      }
+    ).toMatchObject({ effectiveMode: 'hybrid' });
+    await expect(
+      saveEmb({}, { binding: { providerId: 'unknown', model: 'x' } })
+    ).rejects.toThrow(/does not exist/i);
+    expect((await saveEmb({}, { binding: null })) as { effectiveMode: string }).toMatchObject({
+      effectiveMode: 'fts_fallback'
+    });
+
+    // Disabled provider in fallback path must still report fts_fallback
+    const fakeGlobalRepoDisabled = {
+      ...fakeGlobalRepo,
+      getProviderMeta: (id: string) =>
+        id === 'p-off' ? { id: 'p-off', name: 'Disabled', isEnabled: false } : null
+    };
+    registerIpcHandlers({
+      healthService: new HealthService({
+        clock: { nowMs: () => 123 },
+        runtime: {
+          getVersions: () => ({
+            electronVersion: '45.0.0',
+            nodeVersion: '24.0.0',
+            platform: 'win32'
+          }),
+          getAppMeta: () => ({
+            name: 'AI Novel Factory',
+            version: '0.1.0',
+            isPackaged: false
+          })
+        }
+      }),
+      globalRepo: fakeGlobalRepoDisabled as never
+    });
+    const saveEmbDisabled = registeredHandlers.get(IPC_CHANNELS.AI_SAVE_EMBEDDING_BINDING)!;
+    expect(
+      (await saveEmbDisabled({}, { binding: { providerId: 'p-off', model: 'm1' } })) as {
+        effectiveMode: string;
+      }
+    ).toMatchObject({ effectiveMode: 'fts_fallback' });
+  });
+
+  it('hardens partialRewrite, saveHumanEdit manifest preservation, book locks, and embedding refresh', async () => {
+    registeredHandlers.clear();
+    const leakedKey = 'sk-partialRewriteSecret987654321';
+    const refreshSpy = vi.fn();
+    let isLocked = false;
+    let storedVersions: Array<{
+      id: string;
+      chapterId: string;
+      contextManifestJson: string;
+      source: string;
+    }> = [
+      {
+        id: 'v1',
+        chapterId: 'c1',
+        contextManifestJson: '{"chapterIndex":1,"totalBudgetTokens":16000}',
+        source: 'ai_initial'
+      }
+    ];
+    let llmReply = '```markdown\n润色后的新句子。\n```';
+    let llmError: Error | null = null;
+
+    const fakeCtx = {
+      repo: {
+        getBook: () => ({
+          id: 'b1',
+          povMode: 'third_limited',
+          styleProfileJson: JSON.stringify({ bannedPhrases: ['仿佛'] })
+        }),
+        getChapter: (id: string) =>
+          id === 'c1' ? { id: 'c1', chapterIndex: 1, title: '起风', activeVersionId: storedVersions[storedVersions.length - 1]!.id } : null,
+        getChapterVersion: (vid: string) => storedVersions.find((v) => v.id === vid) ?? null,
+        transaction: <T>(fn: () => T): T => fn(),
+        createChapterVersion: (v: { id: string; chapterId: string; contextManifestJson: string; source: string }) => {
+          storedVersions.push(v);
+          return v;
+        },
+        setActiveChapterVersion: vi.fn()
+      },
+      pipelineRunner: {
+        isBookLocked: () => isLocked
+      }
+    };
+    const fakeWm = {
+      ensureOpened: () => fakeCtx,
+      syncBookIndex: vi.fn(),
+      refreshAllEmbeddingClients: refreshSpy
+    };
+    const fakeGlobalRepo = {
+      listProviders: () => [{ id: 'p1' }],
+      getDecryptedProvider: () => ({ apiKey: leakedKey }),
+      saveProvider: vi.fn((p: unknown) => p),
+      deleteProvider: vi.fn()
+    };
+    const fakeModelRouter = {
+      generateTextForRole: vi.fn(async () => {
+        if (llmError) throw llmError;
+        return {
+          text: llmReply,
+          providerId: 'p1',
+          model: 'writer-m',
+          usage: {
+            promptTokens: 10,
+            completionTokens: 5,
+            reasoningTokens: 0,
+            cachedTokens: 0,
+            totalTokens: 15
+          },
+          costUsd: 0.001
+        };
+      })
+    };
+
+    registerIpcHandlers({
+      healthService: new HealthService({
+        clock: { nowMs: () => 123 },
+        runtime: {
+          getVersions: () => ({ electronVersion: '45.0.0', nodeVersion: '24.0.0', platform: 'win32' }),
+          getAppMeta: () => ({ name: 'AI Novel Factory', version: '0.1.0', isPackaged: false })
+        }
+      }),
+      workspaceManager: fakeWm as never,
+      globalRepo: fakeGlobalRepo as never,
+      modelRouter: fakeModelRouter as never
+    });
+
+    const partialRewrite = registeredHandlers.get(IPC_CHANNELS.CHAPTER_PARTIAL_REWRITE)!;
+    const saveEdit = registeredHandlers.get(IPC_CHANNELS.CHAPTER_SAVE_HUMAN_EDIT)!;
+    const switchVer = registeredHandlers.get(IPC_CHANNELS.CHAPTER_SWITCH_VERSION)!;
+    const saveProv = registeredHandlers.get(IPC_CHANNELS.AI_SAVE_PROVIDER)!;
+    const delProv = registeredHandlers.get(IPC_CHANNELS.AI_DELETE_PROVIDER)!;
+
+    // 1. Offset mismatch rejected
+    await expect(
+      partialRewrite({}, {
+        bookId: 'b1',
+        chapterId: 'c1',
+        fullContentMd: '前文，旧句子，后文。',
+        selectedText: '错误的片段',
+        selectionStart: 3,
+        selectionEnd: 6
+      })
+    ).rejects.toThrow(/do not match/i);
+
+    // 2. Whitespace-only selection rejected
+    await expect(
+      partialRewrite({}, {
+        bookId: 'b1',
+        chapterId: 'c1',
+        fullContentMd: '前文   后文',
+        selectedText: '   ',
+        selectionStart: 2,
+        selectionEnd: 5
+      })
+    ).rejects.toThrow(/empty or whitespace/i);
+
+    // 3. Outer markdown code fence stripped cleanly
+    const rewritten = (await partialRewrite({}, {
+      bookId: 'b1',
+      chapterId: 'c1',
+      fullContentMd: '前文，旧句子，后文。',
+      selectedText: '旧句子',
+      selectionStart: 3,
+      selectionEnd: 6,
+      mode: 'polish'
+    })) as { rewrittenText: string };
+    expect(rewritten.rewrittenText).toBe('润色后的新句子。');
+
+    // 4. Secret redacted if writer throws
+    llmError = new Error(`Upstream boom with ${leakedKey}`);
+    await expect(
+      partialRewrite({}, {
+        bookId: 'b1',
+        chapterId: 'c1',
+        fullContentMd: '前文，旧句子，后文。',
+        selectedText: '旧句子',
+        selectionStart: 3,
+        selectionEnd: 6
+      })
+    ).rejects.toSatisfy((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return !msg.includes(leakedKey) && msg.includes('REDACTED');
+    });
+    llmError = null;
+
+    // 5. partial_regen preserves active version's contextManifestJson
+    const savedPartial = (await saveEdit({}, {
+      bookId: 'b1',
+      chapterId: 'c1',
+      contentMd: '前文，润色后的新句子。，后文。',
+      source: 'partial_regen'
+    })) as { version: { contextManifestJson: string } };
+    expect(savedPartial.version.contextManifestJson).toContain('"totalBudgetTokens":16000');
+
+    // 6. Active pipeline lock blocks saveHumanEdit and switchChapterVersion
+    isLocked = true;
+    await expect(
+      saveEdit({}, { bookId: 'b1', chapterId: 'c1', contentMd: '冲突写入' })
+    ).rejects.toThrow(/运行中/);
+    await expect(
+      switchVer({}, { bookId: 'b1', chapterId: 'c1', versionId: 'v1' })
+    ).rejects.toThrow(/运行中/);
+    isLocked = false;
+
+    // 7. saveProvider and deleteProvider refresh open embedding clients
+    await saveProv({}, { id: 'p1', name: 'OpenAI', providerType: 'openai', isEnabled: false });
+    await delProv({}, { providerId: 'p1' });
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('registers all request channels and redacts API keys on thrown IPC errors', async () => {
+    registeredHandlers.clear();
+    const leakedKey = 'sk-testSuperSecretKey987654321';
+    const fakeGlobalRepo = {
+      listProviders: () => [{ id: 'p1' }],
+      getDecryptedProvider: () => ({ apiKey: leakedKey }),
+      saveProvider: () => {
+        throw new Error(`Provider failed with key ${leakedKey} and AIzaSyDummyTestKey123456`);
+      }
+    };
+
+    registerIpcHandlers({
+      healthService: new HealthService({
+        clock: { nowMs: () => 123 },
+        runtime: {
+          getVersions: () => ({
+            electronVersion: '45.0.0',
+            nodeVersion: '24.0.0',
+            platform: 'win32'
+          }),
+          getAppMeta: () => ({
+            name: 'AI Novel Factory',
+            version: '0.1.0',
+            isPackaged: false
+          })
+        }
+      }),
+      globalRepo: fakeGlobalRepo as never
+    });
+
+    for (const ch of Object.values(IPC_CHANNELS)) {
+      if (ch === IPC_CHANNELS.PIPELINE_EVENT) {
+        continue;
+      }
+      expect(registeredHandlers.has(ch)).toBe(true);
+    }
+
+    const saveHandler = registeredHandlers.get(IPC_CHANNELS.AI_SAVE_PROVIDER)!;
+    await expect(
+      saveHandler({}, { id: 'p1', name: 'DeepSeek', providerType: 'deepseek' })
+    ).rejects.toSatisfy((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return !msg.includes(leakedKey) && !msg.includes('AIzaSyDummyTestKey123456') && msg.includes('REDACTED');
+    });
+
+    // Zod validation rejects malformed IPC input before invoking business service
+    const pingHandler = registeredHandlers.get(IPC_CHANNELS.HEALTH_PING)!;
+    await expect(pingHandler({}, { clientTime: -5 })).rejects.toThrow();
+  });
+});
