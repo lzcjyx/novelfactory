@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type {
   AiProviderAdapterPort,
   ProviderRuntimeConfig,
@@ -378,5 +379,243 @@ describe('ModelRouter', () => {
     expect(testRes.ok).toBe(false);
     expect(capturedTestMaxTokens).toBeGreaterThanOrEqual(64);
     expect(usageLogs.some((u) => u.agentRole === 'connection_test' && !u.success)).toBe(true);
+  });
+
+  it('rejects empty or truncated responses in testConnection while accounting billed usage and scaling maxOutputTokens for high reasoning', async () => {
+    const usageLogs: UsageRecordInput[] = [];
+    let mode: 'empty' | 'length' | 'throw_usage' = 'empty';
+    const capturedMaxTokens: number[] = [];
+
+    const mockAdapter: AiProviderAdapterPort = {
+      supports: () => true,
+      async generateText(provider, binding, request) {
+        if (request.maxOutputTokens !== undefined) {
+          capturedMaxTokens.push(request.maxOutputTokens);
+        }
+        if (mode === 'throw_usage') {
+          throw new AiGatewayError('Provider failed after billing', {
+            code: 'INVALID_JSON',
+            retryable: false,
+            providerId: provider.id,
+            model: binding.model,
+            costUsd: 0.0005,
+            usage: {
+              promptTokens: 30,
+              completionTokens: 10,
+              reasoningTokens: 5,
+              cachedTokens: 0,
+              totalTokens: 40
+            }
+          });
+        }
+        return {
+          text: mode === 'empty' ? '   ' : 'partial',
+          model: binding.model,
+          providerId: provider.id,
+          finishReason: mode === 'length' ? 'length' : 'stop',
+          usage: {
+            promptTokens: 20,
+            completionTokens: 256,
+            reasoningTokens: 256,
+            cachedTokens: 0,
+            totalTokens: 276
+          },
+          costUsd: 0.0003
+        };
+      },
+      async *generateStream() {
+        throw new Error('unused');
+      },
+      async generateStructuredJson() {
+        throw new Error('unused');
+      },
+      async embedContent() {
+        throw new Error('unused');
+      }
+    };
+
+    const router = new ModelRouter({
+      providers: [PRIMARY_PROVIDER],
+      adapters: [mockAdapter],
+      usageRecorder: { recordUsage: (u) => usageLogs.push(u) }
+    });
+
+    const emptyRes = await router.testConnection({
+      providerId: 'deepseek',
+      model: 'deepseek-flash'
+    });
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.errorCode).toBe('EMPTY_RESPONSE');
+
+    mode = 'length';
+    const truncRes = await router.testConnection({
+      providerId: 'deepseek',
+      model: 'deepseek-flash',
+      thinking: { enabled: true, level: 'high' }
+    });
+    expect(truncRes.ok).toBe(false);
+    expect(truncRes.errorCode).toBe('TRUNCATED_RESPONSE');
+    expect(capturedMaxTokens[1]).toBeGreaterThanOrEqual(4096);
+
+    mode = 'throw_usage';
+    const errRes = await router.testConnection({
+      providerId: 'deepseek',
+      model: 'deepseek-flash'
+    });
+    expect(errRes.ok).toBe(false);
+    expect(errRes.errorCode).toBe('INVALID_JSON');
+
+    expect(usageLogs).toHaveLength(3);
+    expect(usageLogs[0]?.usage.totalTokens).toBe(276);
+    expect(usageLogs[0]?.costUsd).toBe(0.0003);
+    expect(usageLogs[1]?.usage.totalTokens).toBe(276);
+    expect(usageLogs[1]?.costUsd).toBe(0.0003);
+    expect(usageLogs[2]?.usage.totalTokens).toBe(40);
+    expect(usageLogs[2]?.usage.reasoningTokens).toBe(5);
+    expect(usageLogs[2]?.costUsd).toBe(0.0005);
+  });
+
+  it('accounts billed tokens on INVALID_JSON, sums failed retry cost onto returned costUsd without double-counting usageLogs, and avoids duplicate preview in repair prompt', async () => {
+    const usageLogs: UsageRecordInput[] = [];
+    let calls = 0;
+
+    const mockAdapter: AiProviderAdapterPort = {
+      supports: () => true,
+      async generateText() {
+        throw new Error('unused');
+      },
+      async *generateStream() {
+        throw new Error('unused');
+      },
+      async generateStructuredJson(provider, binding, request) {
+        calls += 1;
+        if (calls === 1) {
+          throw new AiGatewayError(
+            'Bad enum (finish_reason=stop, preview="{"value":"bad"}")',
+            {
+              code: 'INVALID_JSON',
+              retryable: false,
+              providerId: provider.id,
+              model: binding.model,
+              finishReason: 'stop',
+              rawPreview: '{"value":"bad"}',
+              costUsd: 0.001,
+              usage: {
+                promptTokens: 200,
+                completionTokens: 40,
+                reasoningTokens: 0,
+                cachedTokens: 0,
+                totalTokens: 240
+              }
+            }
+          );
+        }
+        expect(request.userPrompt).toContain('JSON 修复重试');
+        const previewOccurrences =
+          request.userPrompt?.split('{"value":"bad"}').length ?? 0;
+        expect(previewOccurrences - 1).toBe(1);
+        return {
+          data: { value: 42 } as never,
+          rawText: '{"value":42}',
+          repaired: false,
+          model: binding.model,
+          providerId: provider.id,
+          costUsd: 0.0012,
+          usage: {
+            promptTokens: 260,
+            completionTokens: 20,
+            reasoningTokens: 0,
+            cachedTokens: 0,
+            totalTokens: 280
+          }
+        };
+      },
+      async embedContent() {
+        throw new Error('unused');
+      }
+    };
+
+    const router = new ModelRouter({
+      providers: [PRIMARY_PROVIDER],
+      routes: [
+        {
+          role: 'critic',
+          primary: { providerId: 'deepseek', model: 'deepseek-flash' }
+        }
+      ],
+      adapters: [mockAdapter],
+      usageRecorder: { recordUsage: (u) => usageLogs.push(u) }
+    });
+
+    const out = await router.generateStructuredJsonForRole('critic', {
+      userPrompt: 'audit',
+      schema: z.object({ value: z.number() })
+    });
+    expect(calls).toBe(2);
+    expect(out.repaired).toBe(true);
+    expect(out.data.value).toBe(42);
+    expect(out.costUsd).toBeCloseTo(0.0022, 8);
+    expect(usageLogs).toHaveLength(2);
+    expect(usageLogs[0]?.success).toBe(false);
+    expect(usageLogs[0]?.usage.totalTokens).toBe(240);
+    expect(usageLogs[0]?.costUsd).toBe(0.001);
+    expect(usageLogs[1]?.success).toBe(true);
+    expect(usageLogs[1]?.costUsd).toBe(0.0012);
+
+    // Truncated INVALID_JSON (finishReason === 'length') must NOT trigger repair retry
+    let truncCalls = 0;
+    const truncLogs: UsageRecordInput[] = [];
+    const truncRouter = new ModelRouter({
+      providers: [PRIMARY_PROVIDER],
+      routes: [
+        {
+          role: 'critic',
+          primary: { providerId: 'deepseek', model: 'deepseek-flash' }
+        }
+      ],
+      adapters: [
+        {
+          supports: () => true,
+          async generateText() {
+            throw new Error('unused');
+          },
+          async *generateStream() {
+            throw new Error('unused');
+          },
+          async generateStructuredJson(provider, binding) {
+            truncCalls += 1;
+            throw new AiGatewayError('Truncated', {
+              code: 'INVALID_JSON',
+              retryable: false,
+              providerId: provider.id,
+              model: binding.model,
+              finishReason: 'length',
+              rawPreview: '{"partial":',
+              costUsd: 0.002,
+              usage: {
+                promptTokens: 500,
+                completionTokens: 500,
+                reasoningTokens: 0,
+                cachedTokens: 0,
+                totalTokens: 1000
+              }
+            });
+          },
+          async embedContent() {
+            throw new Error('unused');
+          }
+        }
+      ],
+      usageRecorder: { recordUsage: (u) => truncLogs.push(u) }
+    });
+    await expect(
+      truncRouter.generateStructuredJsonForRole('critic', {
+        userPrompt: 'audit',
+        schema: z.object({ value: z.number() })
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_JSON', finishReason: 'length' });
+    expect(truncCalls).toBe(1);
+    expect(truncLogs).toHaveLength(1);
+    expect(truncLogs[0]?.usage.totalTokens).toBe(1000);
   });
 });

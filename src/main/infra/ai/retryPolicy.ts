@@ -2,6 +2,7 @@ import { AiGatewayError, classifyAiError } from './errors';
 
 export interface RetryPolicyConfig {
   maxRetries: number;
+  maxTimeoutRetries: number;
   baseDelayMs: number;
   maxDelayMs: number;
   jitterRatio: number;
@@ -21,6 +22,7 @@ export interface RetryDependencies {
 
 export const DEFAULT_RETRY_POLICY_CONFIG: RetryPolicyConfig = {
   maxRetries: 3,
+  maxTimeoutRetries: 0,
   baseDelayMs: 600,
   maxDelayMs: 15_000,
   jitterRatio: 0.25
@@ -99,6 +101,8 @@ export class RetryPolicy {
     } = {}
   ): Promise<T> {
     const totalAttempts = Math.max(1, this.config.maxRetries + 1);
+    const maxTimeoutRetries = Math.max(0, this.config.maxTimeoutRetries);
+    let timeoutRetriesUsed = 0;
 
     for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
       if (options.abortSignal?.aborted) {
@@ -123,6 +127,12 @@ export class RetryPolicy {
         const hasRemainingRetries = attempt < totalAttempts;
         if (!classified.retryable || !hasRemainingRetries) {
           throw classified;
+        }
+        if (classified.code === 'TIMEOUT') {
+          if (timeoutRetriesUsed >= maxTimeoutRetries) {
+            throw classified;
+          }
+          timeoutRetriesUsed += 1;
         }
 
         const delayMs = this.computeBackoffDelayMs(

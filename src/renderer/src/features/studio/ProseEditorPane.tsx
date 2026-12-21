@@ -7,7 +7,7 @@ import {
   Sparkles,
   X
 } from 'lucide-react';
-import type { ChapterVersionSource } from '@shared/types/domain';
+import type { ChapterVersionSource, TokenUsage } from '@shared/types/domain';
 import { Badge, ChapterStatusBadge } from '@renderer/components/Badge';
 import { DiffViewer } from '@renderer/components/DiffViewer';
 import { useAppStore } from '@renderer/stores/useAppStore';
@@ -53,6 +53,10 @@ export function ProseEditorPane() {
   const [rewriteMode, setRewriteMode] = useState<'polish' | 'expand' | 'rewrite'>('polish');
   const [rewriteInstruction, setRewriteInstruction] = useState('');
   const [rewriteResult, setRewriteResult] = useState<string | null>(null);
+  const [rewriteMeta, setRewriteMeta] = useState<{
+    modelUsed: string;
+    usage: TokenUsage;
+  } | null>(null);
   const [isRewriting, setIsRewriting] = useState(false);
 
   const activeChapter = chapterDetail?.chapter ?? null;
@@ -74,6 +78,7 @@ export function ProseEditorPane() {
     setIsDirty(false);
     setSelection(null);
     setRewriteResult(null);
+    setRewriteMeta(null);
     setDiffMode(false);
     if (versions.length >= 2 && activeVersion) {
       const other =
@@ -119,7 +124,8 @@ export function ProseEditorPane() {
 
   const handleSave = async (
     nextText = draft,
-    source: 'human_edit' | 'partial_regen' = 'human_edit'
+    source: 'human_edit' | 'partial_regen' = 'human_edit',
+    provenance?: { modelUsed: string; usage: TokenUsage } | null
   ): Promise<boolean> => {
     setIsSaving(true);
     try {
@@ -127,7 +133,10 @@ export function ProseEditorPane() {
         bookId: bookState.book.id,
         chapterId: activeChapter.id,
         contentMd: nextText,
-        source
+        source,
+        ...(source === 'partial_regen' && provenance
+          ? { modelUsed: provenance.modelUsed, tokenUsage: provenance.usage }
+          : {})
       });
       await Promise.all([refreshChapterDetail(activeChapter.id), refreshActiveBook()]);
       setIsDirty(false);
@@ -197,11 +206,13 @@ export function ProseEditorPane() {
     if (draft.slice(selection.start, selection.end) !== selection.text) {
       setSelection(null);
       setRewriteResult(null);
+      setRewriteMeta(null);
       pushToast('warn', '正文已变化，请重新选中需要改写的片段');
       return;
     }
     setIsRewriting(true);
     setRewriteResult(null);
+    setRewriteMeta(null);
     try {
       const res = await getApi().partialRewrite({
         bookId: bookState.book.id,
@@ -214,6 +225,7 @@ export function ProseEditorPane() {
         instruction: rewriteInstruction
       });
       setRewriteResult(res.rewrittenText);
+      setRewriteMeta({ modelUsed: res.modelUsed, usage: res.usage });
       pushToast('info', `已生成局部${rewriteMode === 'polish' ? '润色' : rewriteMode === 'expand' ? '扩写' : '重写'}建议（$${res.costUsd.toFixed(4)}）`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
@@ -227,16 +239,18 @@ export function ProseEditorPane() {
     if (draft.slice(selection.start, selection.end) !== selection.text) {
       setSelection(null);
       setRewriteResult(null);
+      setRewriteMeta(null);
       pushToast('warn', '正文已变化，请重新选中需要改写的片段');
       return;
     }
     const updated =
       draft.slice(0, selection.start) + rewriteResult + draft.slice(selection.end);
-    const saved = await handleSave(updated, 'partial_regen');
+    const saved = await handleSave(updated, 'partial_regen', rewriteMeta);
     if (saved) {
       setDraft(updated);
       setSelection(null);
       setRewriteResult(null);
+      setRewriteMeta(null);
       setRewriteInstruction('');
     }
   };
@@ -390,6 +404,7 @@ export function ProseEditorPane() {
                 if (selection) {
                   setSelection(null);
                   setRewriteResult(null);
+                  setRewriteMeta(null);
                 }
               }}
               placeholder={
@@ -423,6 +438,7 @@ export function ProseEditorPane() {
                 onClick={() => {
                   setSelection(null);
                   setRewriteResult(null);
+                  setRewriteMeta(null);
                 }}
                 aria-label="关闭局部重写浮窗"
               >

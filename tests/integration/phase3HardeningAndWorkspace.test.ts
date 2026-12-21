@@ -940,8 +940,8 @@ describe('Phase 3 Hardening, Workspace Lifecycle & Real ModelRouter Integration'
     });
     expect(JSON.parse(exportedJson.jsonText).spec).toBe('chara_card_v2');
 
-    // Lore trigger simulation
-    wm.upsertLoreEntry({
+    // Lore trigger simulation & manual lore indexing into memory_chunks
+    const savedLore = await wm.upsertLoreEntry({
       bookId,
       category: 'location',
       title: '玄剑峰',
@@ -961,6 +961,43 @@ describe('Phase 3 Hardening, Workspace Lifecycle & Real ModelRouter Integration'
     });
     expect(loreMatch.dynamicEntries.some((e) => e.title === '玄剑峰')).toBe(true);
     expect(loreMatch.matchedCharacters.some((c) => c.name === '苏岚')).toBe(true);
+
+    // Manually added lore entry must be indexed into memory_chunks; disabling removes its chunks
+    const loreChunksBefore = wm
+      .ensureOpened(bookId)
+      .repo.listMemoryChunks({ sourceTypes: ['lore'] })
+      .filter((c) => c.sourceId === savedLore.id);
+    expect(loreChunksBefore.length).toBeGreaterThanOrEqual(1);
+    await wm.upsertLoreEntry({
+      bookId,
+      id: savedLore.id,
+      category: 'location',
+      title: '玄剑峰',
+      keysJson: JSON.stringify(['玄剑峰']),
+      secondaryKeysJson: '[]',
+      content: '苏岚居所，山顶藏有霜华剑。',
+      constant: false,
+      selective: false,
+      insertionOrder: 10,
+      unlockedChapterIndex: 0,
+      enabled: false
+    });
+    const loreChunksAfter = wm
+      .ensureOpened(bookId)
+      .repo.listMemoryChunks({ sourceTypes: ['lore'] })
+      .filter((c) => c.sourceId === savedLore.id);
+    expect(loreChunksAfter).toHaveLength(0);
+
+    // DeepSeek provider must be rejected by saveEmbeddingBinding and legacy setting degrades to fts_fallback
+    expect(() =>
+      wm.saveEmbeddingBinding({ providerId: 'prov-good', model: 'deepseek-flash' })
+    ).toThrow(/不支持 Embedding/i);
+    globalRepo.setSetting('embedding_binding', {
+      providerId: 'prov-good',
+      model: 'deepseek-flash'
+    });
+    expect(wm.getEmbeddingBindingStatus().effectiveMode).toBe('fts_fallback');
+    globalRepo.setSetting('embedding_binding', null);
 
     // IPC BOOK_UPDATE merges partial styleProfile instead of wiping existing fields
     registeredHandlers.clear();

@@ -17,7 +17,8 @@ import type {
   AgentRole,
   AgentRouteConfig,
   ModelBinding,
-  ProviderType
+  ProviderType,
+  TokenUsage
 } from '@shared/types/domain';
 import { AiGatewayError, classifyAiError } from './errors';
 import { GeminiAdapter } from './geminiAdapter';
@@ -146,6 +147,38 @@ export class ModelRouter {
         adapter.generateStructuredJson(provider, binding, request),
       (result, durationMs) => {
         this.recordSuccess(role, result.providerId, result.model, result.usage, result.costUsd, durationMs, request);
+      },
+      async (adapter, provider, binding, error) => {
+        const finishUpper = error.finishReason?.toUpperCase();
+        if (
+          error.code !== 'INVALID_JSON' ||
+          finishUpper === 'LENGTH' ||
+          finishUpper === 'MAX_TOKENS' ||
+          !error.rawPreview?.trim()
+        ) {
+          return null;
+        }
+        const cleanErrorMessage = error.message.replace(
+          /\s*\((?=[^)]*(?:finish_reason=|preview="))[^)]*\)\s*$/,
+          ''
+        );
+        const repairNotice = [
+          '【JSON 修复重试】你上一次的输出未通过严格 JSON / Schema 校验，请只输出修复后的合法 JSON 对象（不要 Markdown 围栏、不要解释）。',
+          `校验错误：${cleanErrorMessage}`,
+          `上次输出片段：${error.rawPreview}`
+        ].join('\n');
+        const repairRequest: LlmStructuredJsonRequest<T> = {
+          ...request,
+          userPrompt: request.userPrompt
+            ? `${request.userPrompt}\n\n${repairNotice}`
+            : repairNotice
+        };
+        const repaired = await adapter.generateStructuredJson(
+          provider,
+          binding,
+          repairRequest
+        );
+        return { ...repaired, repaired: true };
       }
     );
   }
@@ -318,8 +351,8 @@ export class ModelRouter {
         agentRole: 'embedding',
         providerId: provider.id,
         model: binding.model,
-        usage: ZERO_TOKEN_USAGE,
-        costUsd: 0,
+        usage: classified.usage ?? ZERO_TOKEN_USAGE,
+        costUsd: classified.costUsd ?? 0,
         durationMs,
         success: false,
         errorCode: classified.code
@@ -336,13 +369,67 @@ export class ModelRouter {
     try {
       const provider = this.resolveEnabledProvider(binding.providerId);
       const adapter = this.resolveAdapter(provider.providerType, binding.model);
+      const thinkingEnabled = binding.thinking?.enabled === true;
+      const highEffortThinking =
+        thinkingEnabled &&
+        (binding.thinking?.level === 'high' ||
+          binding.thinking?.level === 'xhigh');
       const result = await adapter.generateText(provider, binding, {
         userPrompt: 'Reply with OK.',
-        maxOutputTokens: 256,
+        maxOutputTokens: highEffortThinking
+          ? 4096
+          : thinkingEnabled
+            ? 2048
+            : 512,
         temperature: 0,
+        thinking: binding.thinking ?? { enabled: false },
         abortSignal
       });
       const latencyMs = Math.max(0, this.clock.nowMs() - startedAt);
+      const finishUpper = result.finishReason?.toUpperCase();
+
+      if (finishUpper === 'LENGTH' || finishUpper === 'MAX_TOKENS') {
+        this.usageRecorder?.recordUsage({
+          agentRole: 'connection_test',
+          providerId: result.providerId,
+          model: result.model,
+          usage: result.usage,
+          costUsd: result.costUsd,
+          durationMs: latencyMs,
+          success: false,
+          errorCode: 'TRUNCATED_RESPONSE'
+        });
+        return {
+          ok: false,
+          providerId: provider.id,
+          model: result.model,
+          latencyMs,
+          errorCode: 'TRUNCATED_RESPONSE',
+          errorMessage: `模型输出被截断（finish_reason=${result.finishReason}），可能因思考耗尽 token 或 maxOutputTokens 过小。`
+        };
+      }
+
+      const trimmedText = result.text.trim();
+      if (!trimmedText) {
+        this.usageRecorder?.recordUsage({
+          agentRole: 'connection_test',
+          providerId: result.providerId,
+          model: result.model,
+          usage: result.usage,
+          costUsd: result.costUsd,
+          durationMs: latencyMs,
+          success: false,
+          errorCode: 'EMPTY_RESPONSE'
+        });
+        return {
+          ok: false,
+          providerId: provider.id,
+          model: result.model,
+          latencyMs,
+          errorCode: 'EMPTY_RESPONSE',
+          errorMessage: '模型返回了空内容，未收到有效响应文本。'
+        };
+      }
 
       this.usageRecorder?.recordUsage({
         agentRole: 'connection_test',
@@ -359,7 +446,7 @@ export class ModelRouter {
         providerId: provider.id,
         model: result.model,
         latencyMs,
-        replyPreview: result.text.trim().slice(0, 80)
+        replyPreview: trimmedText.slice(0, 80)
       };
     } catch (err) {
       const provider = this.lookupProviderRaw(binding.providerId);
@@ -374,8 +461,8 @@ export class ModelRouter {
         agentRole: 'connection_test',
         providerId: binding.providerId,
         model: binding.model,
-        usage: ZERO_TOKEN_USAGE,
-        costUsd: 0,
+        usage: classified.usage ?? ZERO_TOKEN_USAGE,
+        costUsd: classified.costUsd ?? 0,
         durationMs: latencyMs,
         success: false,
         errorCode: classified.code
@@ -391,7 +478,7 @@ export class ModelRouter {
     }
   }
 
-  private async executeWithFallback<TResult>(
+  private async executeWithFallback<TResult extends { costUsd: number }>(
     role: AgentRole,
     bindings: ModelBinding[],
     request: LlmBaseRequest,
@@ -400,15 +487,22 @@ export class ModelRouter {
       provider: ProviderRuntimeConfig,
       binding: ModelBinding
     ) => Promise<TResult>,
-    onSuccess: (result: TResult, durationMs: number) => void
+    onSuccess: (result: TResult, durationMs: number) => void,
+    repairOnce?: (
+      adapter: AiProviderAdapterPort,
+      provider: ProviderRuntimeConfig,
+      binding: ModelBinding,
+      error: AiGatewayError
+    ) => Promise<TResult | null>
   ): Promise<TResult> {
     let primaryError: AiGatewayError | undefined;
+    let accumulatedFailedCostUsd = 0;
 
     for (let i = 0; i < bindings.length; i += 1) {
       const binding = bindings[i]!;
       const provider = this.resolveEnabledProvider(binding.providerId);
       const adapter = this.resolveAdapter(provider.providerType, binding.model);
-      const startedAt = this.clock.nowMs();
+      let attemptStartedAt = this.clock.nowMs();
 
       try {
         const result = await this.retryPolicy.execute(
@@ -422,30 +516,92 @@ export class ModelRouter {
           }
         );
 
-        const durationMs = Math.max(0, this.clock.nowMs() - startedAt);
+        const durationMs = Math.max(0, this.clock.nowMs() - attemptStartedAt);
         onSuccess(result, durationMs);
-        return result;
+        return accumulatedFailedCostUsd > 0
+          ? {
+              ...result,
+              costUsd: Number((result.costUsd + accumulatedFailedCostUsd).toFixed(10))
+            }
+          : result;
       } catch (err) {
-        const classified = classifyAiError(err, {
+        let classified = classifyAiError(err, {
           providerId: provider.id,
           model: binding.model,
           abortSignal: request.abortSignal,
           secretsToRedact: [provider.apiKey]
         });
 
-        const durationMs = Math.max(0, this.clock.nowMs() - startedAt);
+        const firstDurationMs = Math.max(0, this.clock.nowMs() - attemptStartedAt);
+        if (classified.costUsd && classified.costUsd > 0) {
+          accumulatedFailedCostUsd += classified.costUsd;
+        }
         this.recordFailure(
           role,
           provider.id,
           binding.model,
-          durationMs,
+          firstDurationMs,
           classified.code,
-          request
+          request,
+          classified.usage,
+          classified.costUsd
         );
 
         if (classified.code === 'ABORTED') {
           throw classified;
         }
+
+        if (repairOnce && classified.code === 'INVALID_JSON') {
+          const repairStartedAt = this.clock.nowMs();
+          attemptStartedAt = repairStartedAt;
+          try {
+            const repaired = await this.retryPolicy.execute(
+              () => repairOnce(adapter, provider, binding, classified),
+              {
+                abortSignal: request.abortSignal,
+                providerId: provider.id,
+                model: binding.model,
+                secretsToRedact: [provider.apiKey],
+                onRetry: (info) => this.onRetry?.({ ...info, role })
+              }
+            );
+            if (repaired !== null) {
+              const repairDurationMs = Math.max(0, this.clock.nowMs() - repairStartedAt);
+              onSuccess(repaired, repairDurationMs);
+              return accumulatedFailedCostUsd > 0
+                ? {
+                    ...repaired,
+                    costUsd: Number((repaired.costUsd + accumulatedFailedCostUsd).toFixed(10))
+                  }
+                : repaired;
+            }
+          } catch (repairErr) {
+            classified = classifyAiError(repairErr, {
+              providerId: provider.id,
+              model: binding.model,
+              abortSignal: request.abortSignal,
+              secretsToRedact: [provider.apiKey]
+            });
+            const repairDurationMs = Math.max(0, this.clock.nowMs() - repairStartedAt);
+            if (classified.costUsd && classified.costUsd > 0) {
+              accumulatedFailedCostUsd += classified.costUsd;
+            }
+            this.recordFailure(
+              role,
+              provider.id,
+              binding.model,
+              repairDurationMs,
+              classified.code,
+              request,
+              classified.usage,
+              classified.costUsd
+            );
+            if (classified.code === 'ABORTED') {
+              throw classified;
+            }
+          }
+        }
+
         if (i === 0) {
           primaryError = classified;
         }
@@ -463,6 +619,13 @@ export class ModelRouter {
               providerId: provider.id,
               model: binding.model,
               cause: classified,
+              usage: classified.usage,
+              costUsd:
+                accumulatedFailedCostUsd > 0
+                  ? Number(accumulatedFailedCostUsd.toFixed(10))
+                  : classified.costUsd,
+              finishReason: classified.finishReason,
+              rawPreview: classified.rawPreview,
               secretsToRedact: [provider.apiKey]
             }
           );
@@ -591,7 +754,9 @@ export class ModelRouter {
     model: string,
     durationMs: number,
     errorCode: string,
-    request: LlmBaseRequest
+    request: LlmBaseRequest,
+    usage: TokenUsage = ZERO_TOKEN_USAGE,
+    costUsd = 0
   ): void {
     this.usageRecorder?.recordUsage({
       bookId: request.metadata?.bookId ?? null,
@@ -600,8 +765,8 @@ export class ModelRouter {
       agentRole: request.metadata?.agentRole ?? role,
       providerId,
       model,
-      usage: ZERO_TOKEN_USAGE,
-      costUsd: 0,
+      usage,
+      costUsd,
       durationMs,
       success: false,
       errorCode

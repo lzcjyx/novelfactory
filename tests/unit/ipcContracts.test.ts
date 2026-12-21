@@ -198,6 +198,40 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
         effectiveMode: string;
       }
     ).toMatchObject({ effectiveMode: 'fts_fallback' });
+
+    // DeepSeek provider must be rejected for embedding binding and legacy DeepSeek binding degrades to fts_fallback
+    const fakeGlobalRepoDeepSeek = {
+      ...fakeGlobalRepo,
+      getSetting: () => ({ providerId: 'p-ds', model: 'text-embedding-3-small' }),
+      getProviderMeta: (id: string) =>
+        id === 'p-ds' ? { id: 'p-ds', name: 'DeepSeek', providerType: 'deepseek', isEnabled: true } : null
+    };
+    registerIpcHandlers({
+      healthService: new HealthService({
+        clock: { nowMs: () => 123 },
+        runtime: {
+          getVersions: () => ({
+            electronVersion: '45.0.0',
+            nodeVersion: '24.0.0',
+            platform: 'win32'
+          }),
+          getAppMeta: () => ({
+            name: 'AI Novel Factory',
+            version: '0.1.0',
+            isPackaged: false
+          })
+        }
+      }),
+      globalRepo: fakeGlobalRepoDeepSeek as never
+    });
+    const getEmbDs = registeredHandlers.get(IPC_CHANNELS.AI_GET_EMBEDDING_BINDING)!;
+    const saveEmbDs = registeredHandlers.get(IPC_CHANNELS.AI_SAVE_EMBEDDING_BINDING)!;
+    expect((await getEmbDs({}, undefined)) as { effectiveMode: string }).toMatchObject({
+      effectiveMode: 'fts_fallback'
+    });
+    await expect(
+      saveEmbDs({}, { binding: { providerId: 'p-ds', model: 'deepseek-flash' } })
+    ).rejects.toThrow(/DeepSeek|不支持 Embedding/i);
   });
 
   it('hardens partialRewrite, saveHumanEdit manifest preservation, book locks, and embedding refresh', async () => {
@@ -344,14 +378,42 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
     });
     llmError = null;
 
-    // 5. partial_regen preserves active version's contextManifestJson
+    // 5. partial_regen preserves active version's contextManifestJson and persists modelUsed + tokenUsage
     const savedPartial = (await saveEdit({}, {
       bookId: 'b1',
       chapterId: 'c1',
       contentMd: '前文，润色后的新句子。，后文。',
-      source: 'partial_regen'
-    })) as { version: { contextManifestJson: string } };
+      source: 'partial_regen',
+      modelUsed: 'p1/writer-m',
+      tokenUsage: {
+        promptTokens: 10,
+        completionTokens: 5,
+        reasoningTokens: 2,
+        cachedTokens: 0,
+        totalTokens: 15
+      }
+    })) as { version: { contextManifestJson: string; modelUsed: string; tokenUsageJson: string } };
     expect(savedPartial.version.contextManifestJson).toContain('"totalBudgetTokens":16000');
+    expect(savedPartial.version.modelUsed).toBe('p1/writer-m');
+    expect(JSON.parse(savedPartial.version.tokenUsageJson).totalTokens).toBe(15);
+
+    // Human edits ignore modelUsed/tokenUsage spoofing
+    const savedHuman = (await saveEdit({}, {
+      bookId: 'b1',
+      chapterId: 'c1',
+      contentMd: '人工改写正文',
+      source: 'human_edit',
+      modelUsed: 'spoofed-model',
+      tokenUsage: {
+        promptTokens: 99,
+        completionTokens: 1,
+        reasoningTokens: 0,
+        cachedTokens: 0,
+        totalTokens: 100
+      }
+    })) as { version: { modelUsed: string; tokenUsageJson: string } };
+    expect(savedHuman.version.modelUsed).toBe('human');
+    expect(JSON.parse(savedHuman.version.tokenUsageJson).totalTokens).toBe(0);
 
     // 6. Active pipeline lock blocks saveHumanEdit and switchChapterVersion
     isLocked = true;

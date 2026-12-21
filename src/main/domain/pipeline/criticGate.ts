@@ -6,6 +6,7 @@ import {
 import { analyzeStyle } from '@main/domain/style/styleGuard';
 import {
   CriticReportSchema,
+  normalizeCriticReportPayload,
   type CriticReport,
   type SceneBeat
 } from '@shared/contracts/pipeline';
@@ -90,6 +91,7 @@ export class CriticGate {
       schemaName: 'chapter_critic_report',
       schemaDescription:
         'Audit report scoring consistency, OOC, pacing, and prose quality with actionable issues.',
+      normalize: normalizeCriticReportPayload,
       abortSignal: input.abortSignal,
       metadata: {
         bookId: input.book.id,

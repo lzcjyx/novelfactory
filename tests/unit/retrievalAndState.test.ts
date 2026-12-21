@@ -355,4 +355,83 @@ describe('Retrieval Primitives, Character State Deltas & Edge Cases', () => {
     }
     expect(buildFtsOrQuery(['AND', '---', '林渊', 'OR'])).toBe('林渊');
   });
+
+  it('chunks long lore and chapter_summary safely, batches embeddings at <=32, and rejects mismatched embeddingModel even with identical dims', async () => {
+    const repo = createRepo();
+    const batchSizes: number[] = [];
+    const retriever = new HybridRetriever(repo, {
+      embeddingClient: {
+        model: 'BAAI/bge-m3',
+        async embed(texts) {
+          batchSizes.push(texts.length);
+          return texts.map(() => new Float32Array([1, 0, 0, 0]));
+        }
+      }
+    });
+
+    const hugeLore = `${'玄霄宗北境古阵记录，禁止无代价逆转生死。'.repeat(12)}\n`.repeat(45);
+    const loreChunks = await retriever.indexTextChunks({
+      sourceType: 'lore',
+      sourceId: 'lore-long',
+      chapterIndex: 0,
+      text: hugeLore,
+      maxChunkChars: 300,
+      overlapChars: 40
+    });
+    expect(loreChunks.length).toBeGreaterThan(32);
+    expect(loreChunks.every((c) => c.embeddingBlob !== null && c.embeddingModel === 'BAAI/bge-m3')).toBe(true);
+    expect(batchSizes.every((size) => size <= 32)).toBe(true);
+
+    const summaryChunks = await retriever.indexTextChunks({
+      sourceType: 'chapter_summary',
+      sourceId: 'ch-1',
+      chapterIndex: 1,
+      text: '主角在北境矿洞发现残剑。'.repeat(100),
+      maxChunkChars: 300,
+      overlapChars: 40
+    });
+    expect(summaryChunks.length).toBeGreaterThan(2);
+    expect(summaryChunks.every((c) => c.embeddingBlob !== null)).toBe(true);
+
+    // Inject a same-dim (4d) chunk from a DIFFERENT embedding model; Mode A must NOT score it via vector cosine
+    repo.upsertMemoryChunk({
+      id: 'lore:foreign:0',
+      sourceType: 'lore',
+      sourceId: 'lore-foreign',
+      chapterIndex: 1,
+      chunkText: '无关外国模型条目',
+      segmentedTokens: '无关 外国 模型',
+      embeddingModel: 'other-provider-4d',
+      embeddingDim: 4,
+      embeddingBlob: float32ArrayToBytes(new Float32Array([1, 0, 0, 0]))
+    });
+
+    const res = await retriever.retrieve({
+      queryText: '玄霄宗古阵',
+      currentChapterIndex: 5,
+      topK: 10
+    });
+    expect(res.mode).toBe('hybrid');
+    expect(res.hits.some((h) => h.chunk.id === 'lore:foreign:0')).toBe(false);
+    expect(res.hits.some((h) => h.chunk.sourceId === 'lore-long')).toBe(true);
+
+    // When ALL embedded chunks come from a different model (same dim), degrade to Mode B with a re-index notice
+    const switchedRetriever = new HybridRetriever(repo, {
+      embeddingClient: {
+        model: 'brand-new-model-4d',
+        async embed(texts) {
+          return texts.map(() => new Float32Array([1, 0, 0, 0]));
+        }
+      }
+    });
+    const switchedRes = await switchedRetriever.retrieve({
+      queryText: '玄霄宗古阵',
+      currentChapterIndex: 5,
+      topK: 5
+    });
+    expect(switchedRes.mode).toBe('fts_fallback');
+    expect(switchedRes.notice).toContain('brand-new-model-4d');
+    expect(switchedRes.hits.some((h) => h.chunk.id === 'lore:foreign:0')).toBe(false);
+    expect(switchedRes.hits.some((h) => h.chunk.sourceId === 'lore-long')).toBe(true);
+  });
 });

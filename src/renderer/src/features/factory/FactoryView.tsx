@@ -13,13 +13,16 @@ import {
   Trash2,
   Wifi
 } from 'lucide-react';
-import { DEFAULT_PROVIDER_ENDPOINTS } from '@shared/contracts/ai';
+import { DEFAULT_PROVIDER_ENDPOINTS, supportsEmbeddings } from '@shared/contracts/ai';
+import type { ResumePipelineAction } from '@shared/contracts/pipeline';
 import type {
   AgentRole,
   AgentRouteConfig,
   ModelBinding,
   PipelineStage,
-  ProviderType
+  ProviderType,
+  ThinkingLevelOption,
+  ThinkingOptions
 } from '@shared/types/domain';
 import {
   ApprovalBadge,
@@ -45,6 +48,55 @@ const AGENT_ROLES: ReadonlyArray<{ role: AgentRole; label: string; hint: string 
   { role: 'critic', label: 'Critic 审计官', hint: '逻辑/OOC/文风质检' },
   { role: 'extractor', label: 'Extractor 档案员', hint: '增量状态与摘要' }
 ];
+
+type ThinkingModeValue = '' | 'off' | 'on' | ThinkingLevelOption;
+
+interface RouteDraftEntry {
+  primaryProviderId: string;
+  primaryModel: string;
+  primaryThinkingMode: ThinkingModeValue;
+  primaryTemperature?: number;
+  primaryMaxOutputTokens?: number;
+  primaryThinking?: ThinkingOptions;
+  fallbackProviderId: string;
+  fallbackModel: string;
+  fallbackTemperature?: number;
+  fallbackMaxOutputTokens?: number;
+  fallbackThinking?: ThinkingOptions;
+}
+
+function thinkingToMode(thinking?: ThinkingOptions): ThinkingModeValue {
+  if (!thinking) return '';
+  if (thinking.enabled === false) return 'off';
+  if (thinking.level) return thinking.level;
+  if (thinking.enabled === true || thinking.budgetTokens !== undefined) return 'on';
+  return '';
+}
+
+function modeToThinking(
+  mode: ThinkingModeValue,
+  existing?: ThinkingOptions
+): ThinkingOptions | undefined {
+  if (mode === '') return undefined;
+  if (mode === 'off') return { enabled: false };
+  if (mode === 'on') {
+    return {
+      enabled: true,
+      ...(existing?.budgetTokens !== undefined ? { budgetTokens: existing.budgetTokens } : {})
+    };
+  }
+  return {
+    enabled: true,
+    level: mode,
+    ...(existing?.budgetTokens !== undefined ? { budgetTokens: existing.budgetTokens } : {})
+  };
+}
+
+function formatDurationCompact(durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs < 0) return '-';
+  if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  return `${(durationMs / 1000).toFixed(1)}s`;
+}
 
 export function FactoryView() {
   const { pushToast, setShowExportModal } = useAppStore();
@@ -75,7 +127,9 @@ export function FactoryView() {
   const [maxRetries, setMaxRetries] = useState(1);
   const [inputBudgetTokens, setInputBudgetTokens] = useState(16000);
   const [newBudgetLimit, setNewBudgetLimit] = useState('');
+  const [criticFeedback, setCriticFeedback] = useState('');
   const [isStarting, setIsStarting] = useState(false);
+  const [isResuming, setIsResuming] = useState(false);
 
   // Provider form
   const [provId, setProvId] = useState('');
@@ -83,30 +137,29 @@ export function FactoryView() {
   const [provType, setProvType] = useState<ProviderType>('deepseek');
   const [provBaseUrl, setProvBaseUrl] = useState<string>('https://api.deepseek.com');
   const [provApiKey, setProvApiKey] = useState('');
-  const [provTimeoutMs, setProvTimeoutMs] = useState(60000);
+  const [provTimeoutMs, setProvTimeoutMs] = useState(180000);
   const [provEnabled, setProvEnabled] = useState(true);
 
   // Route draft map
-  const [routeDrafts, setRouteDrafts] = useState<
-    Record<AgentRole, { primaryProviderId: string; primaryModel: string; fallbackProviderId: string; fallbackModel: string }>
-  >({
-    architect: { primaryProviderId: '', primaryModel: 'deepseek-reasoner', fallbackProviderId: '', fallbackModel: '' },
-    planner: { primaryProviderId: '', primaryModel: 'deepseek-chat', fallbackProviderId: '', fallbackModel: '' },
-    writer: { primaryProviderId: '', primaryModel: 'deepseek-chat', fallbackProviderId: '', fallbackModel: '' },
-    critic: { primaryProviderId: '', primaryModel: 'deepseek-reasoner', fallbackProviderId: '', fallbackModel: '' },
-    extractor: { primaryProviderId: '', primaryModel: 'deepseek-chat', fallbackProviderId: '', fallbackModel: '' }
+  const [routeDrafts, setRouteDrafts] = useState<Record<AgentRole, RouteDraftEntry>>({
+    architect: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: '', fallbackProviderId: '', fallbackModel: '' },
+    planner: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'off', fallbackProviderId: '', fallbackModel: '' },
+    writer: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: '', fallbackProviderId: '', fallbackModel: '' },
+    critic: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'low', fallbackProviderId: '', fallbackModel: '' },
+    extractor: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'off', fallbackProviderId: '', fallbackModel: '' }
   });
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
 
   // Embedding binding draft
   const [embProviderId, setEmbProviderId] = useState('');
-  const [embModel, setEmbModel] = useState('text-embedding-3-small');
+  const [embModel, setEmbModel] = useState('BAAI/bge-m3');
 
   // Pricing draft
   const [priceProvType, setPriceProvType] = useState<ProviderType>('deepseek');
   const [pricePattern, setPricePattern] = useState('');
-  const [priceIn, setPriceIn] = useState(0.27);
-  const [priceOut, setPriceOut] = useState(1.1);
+  const [priceIn, setPriceIn] = useState(0.3);
+  const [priceCachedIn, setPriceCachedIn] = useState(0.006);
+  const [priceOut, setPriceOut] = useState(1.2);
 
   useEffect(() => {
     if (!bookState || bookState.volumes.length === 0) {
@@ -126,6 +179,11 @@ export function FactoryView() {
     }
   }, [bookState, selectedVolId]);
 
+  const embeddingProviders = useMemo(
+    () => providers.filter((p) => supportsEmbeddings(p.providerType)),
+    [providers]
+  );
+
   useEffect(() => {
     const providerIdSet = new Set(providers.map((p) => p.id));
     setRouteDrafts((prev) => {
@@ -134,9 +192,16 @@ export function FactoryView() {
         next[r.role] = {
           primaryProviderId: providerIdSet.has(r.primary.providerId) ? r.primary.providerId : '',
           primaryModel: r.primary.model,
+          primaryThinkingMode: thinkingToMode(r.primary.thinking),
+          primaryTemperature: r.primary.temperature,
+          primaryMaxOutputTokens: r.primary.maxOutputTokens,
+          primaryThinking: r.primary.thinking,
           fallbackProviderId:
             r.fallback && providerIdSet.has(r.fallback.providerId) ? r.fallback.providerId : '',
-          fallbackModel: r.fallback?.model ?? ''
+          fallbackModel: r.fallback?.model ?? '',
+          fallbackTemperature: r.fallback?.temperature,
+          fallbackMaxOutputTokens: r.fallback?.maxOutputTokens,
+          fallbackThinking: r.fallback?.thinking
         };
       }
       const defaultPid = providers[0]?.id ?? '';
@@ -155,16 +220,19 @@ export function FactoryView() {
   }, [routes, providers]);
 
   useEffect(() => {
-    if (embeddingStatus?.binding && providers.some((p) => p.id === embeddingStatus.binding?.providerId)) {
+    if (
+      embeddingStatus?.binding &&
+      embeddingProviders.some((p) => p.id === embeddingStatus.binding?.providerId)
+    ) {
       setEmbProviderId(embeddingStatus.binding.providerId);
       setEmbModel(embeddingStatus.binding.model);
-    } else if (embProviderId && !providers.some((p) => p.id === embProviderId)) {
-      setEmbProviderId(providers[0]?.id ?? '');
-    } else if (!embProviderId && providers.length > 0 && embeddingStatus?.binding === null) {
-      setEmbProviderId(providers[0]!.id);
+    } else if (embProviderId && !embeddingProviders.some((p) => p.id === embProviderId)) {
+      setEmbProviderId(embeddingProviders[0]?.id ?? '');
+    } else if (!embProviderId && embeddingProviders.length > 0 && embeddingStatus?.binding === null) {
+      setEmbProviderId(embeddingProviders[0]!.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [embeddingStatus, providers]);
+  }, [embeddingStatus, embeddingProviders]);
 
   const activeVolume = useMemo(
     () => bookState?.volumes.find((v) => v.id === selectedVolId) ?? null,
@@ -185,7 +253,7 @@ export function FactoryView() {
         providerType: provType,
         baseUrl: provBaseUrl.trim() || null,
         apiKey: provApiKey.trim() ? provApiKey.trim() : undefined,
-        timeoutMs: Math.max(1000, Math.min(600_000, Math.trunc(provTimeoutMs) || 60000)),
+        timeoutMs: Math.max(1000, Math.min(600_000, Math.trunc(provTimeoutMs) || 180000)),
         isEnabled: provEnabled
       });
       await refreshAiConfig();
@@ -193,7 +261,7 @@ export function FactoryView() {
       setProvId('');
       setProvName('');
       setProvApiKey('');
-      setProvTimeoutMs(60000);
+      setProvTimeoutMs(180000);
       setProvEnabled(true);
       pushToast('ok', `已加密保存供应商「${savedName}」（Windows DPAPI safeStorage）`);
     } catch (error) {
@@ -217,17 +285,30 @@ export function FactoryView() {
       pushToast('warn', `请为 ${role} 选择主供应商和模型名称`);
       return;
     }
+    const primaryThinking = modeToThinking(draft.primaryThinkingMode, draft.primaryThinking);
     const route: AgentRouteConfig = {
       role,
       primary: {
         providerId: draft.primaryProviderId,
-        model: draft.primaryModel.trim()
+        model: draft.primaryModel.trim(),
+        ...(draft.primaryTemperature !== undefined ? { temperature: draft.primaryTemperature } : {}),
+        ...(draft.primaryMaxOutputTokens !== undefined
+          ? { maxOutputTokens: draft.primaryMaxOutputTokens }
+          : {}),
+        ...(primaryThinking ? { thinking: primaryThinking } : {})
       },
       ...(draft.fallbackProviderId && draft.fallbackModel.trim()
         ? {
             fallback: {
               providerId: draft.fallbackProviderId,
-              model: draft.fallbackModel.trim()
+              model: draft.fallbackModel.trim(),
+              ...(draft.fallbackTemperature !== undefined
+                ? { temperature: draft.fallbackTemperature }
+                : {}),
+              ...(draft.fallbackMaxOutputTokens !== undefined
+                ? { maxOutputTokens: draft.fallbackMaxOutputTokens }
+                : {}),
+              ...(draft.fallbackThinking ? { thinking: draft.fallbackThinking } : {})
             }
           }
         : {})
@@ -247,11 +328,13 @@ export function FactoryView() {
       pushToast('warn', '请先填写主供应商和模型名称');
       return;
     }
+    const primaryThinking = modeToThinking(draft.primaryThinkingMode, draft.primaryThinking);
     try {
       const res = await getApi().testConnection({
         binding: {
           providerId: draft.primaryProviderId,
-          model: draft.primaryModel.trim()
+          model: draft.primaryModel.trim(),
+          ...(primaryThinking ? { thinking: primaryThinking } : {})
         }
       });
       setTestResults((prev) => ({
@@ -292,8 +375,9 @@ export function FactoryView() {
         providerType: priceProvType,
         modelPattern: pricePattern.trim(),
         pricing: {
-          inputPerMillionUsd: priceIn,
-          outputPerMillionUsd: priceOut
+          inputPerMillionUsd: Math.max(0, priceIn),
+          cachedInputPerMillionUsd: Math.max(0, priceCachedIn),
+          outputPerMillionUsd: Math.max(0, priceOut)
         }
       });
       await refreshAiConfig();
@@ -350,10 +434,10 @@ export function FactoryView() {
     }
   };
 
-  const handleResumeBatch = async (action: 'continue' | 'force_approve' | 'retry_critic') => {
+  const handleResumeBatch = async (action: ResumePipelineAction) => {
     if (!bookState || !liveRun) return;
     let parsedBudget: number | undefined;
-    if (newBudgetLimit.trim() !== '') {
+    if (action === 'continue' && newBudgetLimit.trim() !== '') {
       const val = Number(newBudgetLimit);
       if (!Number.isFinite(val) || val < 0) {
         pushToast('warn', '新预算上限必须为大于或等于 0 的数字');
@@ -361,14 +445,21 @@ export function FactoryView() {
       }
       parsedBudget = val;
     }
+    setIsResuming(true);
     try {
       const run = await getApi().resumePipeline({
         bookId: bookState.book.id,
         runId: liveRun.id,
         action,
+        ...(action === 'retry_write' && criticFeedback.trim()
+          ? { humanFeedback: criticFeedback.trim() }
+          : {}),
         ...(parsedBudget !== undefined ? { newBudgetLimitUsd: parsedBudget } : {})
       });
       await refreshActiveBook();
+      if (action === 'retry_write') {
+        setCriticFeedback('');
+      }
       if (run.status === 'completed') {
         pushToast('ok', `已按 [${action}] 恢复并完成流水线运行`);
       } else if (run.status === 'failed') {
@@ -378,6 +469,8 @@ export function FactoryView() {
       }
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsResuming(false);
     }
   };
 
@@ -559,7 +652,7 @@ export function FactoryView() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={isStarting || liveRun?.status === 'running'}
+                disabled={isStarting || isResuming || liveRun?.status === 'running'}
                 onClick={() => void handleStartBatch()}
                 data-testid="start-batch-pipeline-btn"
                 className="nf-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs"
@@ -576,29 +669,62 @@ export function FactoryView() {
                 <Pause size={13} />
                 暂停
               </button>
+              {liveRun && liveRun.status === 'paused_critic' && (
+                <>
+                  <input
+                    type="text"
+                    placeholder="重写修改意见（可选）"
+                    value={criticFeedback}
+                    onChange={(e) => setCriticFeedback(e.target.value)}
+                    data-testid="critic-resume-feedback-input"
+                    className="nf-input w-48 px-2.5 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={isResuming}
+                    onClick={() => void handleResumeBatch('retry_critic')}
+                    data-testid="resume-retry-critic-btn"
+                    className="nf-btn-secondary inline-flex items-center gap-1 px-3 py-2 text-xs"
+                  >
+                    <RotateCw size={13} />
+                    重新质检
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isResuming}
+                    onClick={() => void handleResumeBatch('retry_write')}
+                    data-testid="resume-retry-write-btn"
+                    className="nf-btn-primary inline-flex items-center gap-1 px-3 py-2 text-xs"
+                  >
+                    <Sparkles size={13} />
+                    带意见重写
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isResuming}
+                    onClick={() => void handleResumeBatch('force_approve')}
+                    data-testid="resume-force-approve-btn"
+                    className="nf-btn-ok px-3 py-2 text-xs"
+                  >
+                    强行放行本段
+                  </button>
+                </>
+              )}
               {liveRun &&
-                (liveRun.status === 'paused_critic' ||
-                  liveRun.status === 'paused_budget' ||
+                (liveRun.status === 'paused_budget' ||
                   liveRun.status === 'paused_user' ||
                   liveRun.status === 'failed') && (
                   <>
                     <button
                       type="button"
+                      disabled={isResuming}
                       onClick={() => void handleResumeBatch('continue')}
+                      data-testid="resume-continue-btn"
                       className="nf-btn-ok inline-flex items-center gap-1 px-3 py-2 text-xs"
                     >
                       <RotateCw size={13} />
                       断点续跑
                     </button>
-                    {liveRun.status === 'paused_critic' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleResumeBatch('force_approve')}
-                        className="nf-btn-secondary px-3 py-2 text-xs"
-                      >
-                        强行放行本段
-                      </button>
-                    )}
                     {liveRun.status === 'paused_budget' && (
                       <input
                         type="number"
@@ -657,7 +783,7 @@ export function FactoryView() {
                 <div className="max-h-44 space-y-1.5 overflow-y-auto">
                   {reasoningLogs.length === 0 ? (
                     <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      暂无推理思考流（使用 deepseek-reasoner 或开启思考模式的 Gemini 时自动捕获）。
+                      暂无推理思考流（使用 deepseek-flash 开启思考、deepseek-reasoner 或开启思考模式的 Gemini 时自动捕获）。
                     </p>
                   ) : (
                     reasoningLogs.map((log) => (
@@ -848,7 +974,7 @@ export function FactoryView() {
                 启用该供应商
               </label>
               <span style={{ color: 'var(--text-muted)' }}>
-                密钥经 safeStorage 加密存盘，日志自动脱敏。
+                建议：深度思考/审计模型设 120000–240000ms，关闭思考可设 60000ms；密钥经 safeStorage 加密存盘。
               </span>
             </div>
             <button
@@ -893,13 +1019,13 @@ export function FactoryView() {
             data-testid="embedding-provider-select"
           >
             <option value="">-- 选择 Embedding 供应商 --</option>
-            {providers.map((p) => (
+            {embeddingProviders.map((p) => (
               <option key={p.id} value={p.id}>{p.name} ({p.providerType})</option>
             ))}
           </select>
           <input
             className="nf-input font-mono-data w-64 px-3 py-1.5 text-xs"
-            placeholder="例如：gemini-embedding-001 / text-embedding-3-small"
+            placeholder="例如：BAAI/bge-m3 / gemini-embedding-001 / text-embedding-3-small"
             value={embModel}
             onChange={(e) => setEmbModel(e.target.value)}
             data-testid="embedding-model-input"
@@ -927,6 +1053,11 @@ export function FactoryView() {
             清除并降级 Mode B
           </button>
         </div>
+        {embeddingProviders.length === 0 && (
+          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            当前暂无支持 Embedding 的供应商（DeepSeek 不提供 Embedding 接口）；请先添加 SiliconFlow / OpenAI / Gemini / Ollama，或保持 Mode B。
+          </p>
+        )}
       </section>
 
       {/* 5-Role Routing */}
@@ -945,7 +1076,7 @@ export function FactoryView() {
             return (
               <div
                 key={role}
-                className="grid items-center gap-2 rounded-lg border p-3 xl:grid-cols-[12rem_1fr_1fr_auto]"
+                className="grid items-center gap-2 rounded-lg border p-3 xl:grid-cols-[11rem_1.2fr_1fr_6.5rem_auto]"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
               >
                 <div>
@@ -954,7 +1085,7 @@ export function FactoryView() {
                 </div>
                 <div className="flex gap-1.5">
                   <select
-                    className="nf-input w-32 px-2 py-1 text-xs"
+                    className="nf-input w-28 px-2 py-1 text-xs"
                     value={draft.primaryProviderId}
                     onChange={(e) =>
                       setRouteDrafts((p) => ({
@@ -970,7 +1101,7 @@ export function FactoryView() {
                   </select>
                   <input
                     className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
-                    placeholder="主模型名"
+                    placeholder="如 deepseek-flash / deepseek-v4-pro"
                     value={draft.primaryModel}
                     onChange={(e) =>
                       setRouteDrafts((p) => ({
@@ -982,7 +1113,7 @@ export function FactoryView() {
                 </div>
                 <div className="flex gap-1.5">
                   <select
-                    className="nf-input w-32 px-2 py-1 text-xs"
+                    className="nf-input w-28 px-2 py-1 text-xs"
                     value={draft.fallbackProviderId}
                     onChange={(e) =>
                       setRouteDrafts((p) => ({
@@ -1008,6 +1139,30 @@ export function FactoryView() {
                     }
                   />
                 </div>
+                <select
+                  aria-label={`${role} 思考强度`}
+                  data-testid={`route-thinking-${role}`}
+                  className="nf-input px-2 py-1 text-xs"
+                  value={draft.primaryThinkingMode}
+                  onChange={(e) =>
+                    setRouteDrafts((p) => ({
+                      ...p,
+                      [role]: {
+                        ...p[role],
+                        primaryThinkingMode: e.target.value as ThinkingModeValue
+                      }
+                    }))
+                  }
+                >
+                  <option value="">思考: 默认</option>
+                  <option value="off">思考: 关闭</option>
+                  <option value="on">思考: 开启</option>
+                  <option value="minimal">minimal</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                </select>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -1031,7 +1186,7 @@ export function FactoryView() {
                 {testRes && (
                   <div
                     data-testid={`test-route-result-${role}`}
-                    className="font-mono-data text-[11px] xl:col-span-4"
+                    className="font-mono-data text-[11px] xl:col-span-5"
                     style={{ color: testRes.ok ? 'var(--status-ok)' : 'var(--status-danger)' }}
                   >
                     {testRes.text}
@@ -1044,7 +1199,7 @@ export function FactoryView() {
       </section>
 
       {/* Budget & Usage Statistics + Custom Pricing */}
-      <section className="grid gap-5 lg:grid-cols-2">
+      <section className="grid grid-cols-1 gap-5 xl:grid-cols-[1.35fr_1fr]">
         <div className="nf-panel space-y-4 p-5">
           <h2 className="font-serif-prose text-base font-semibold">费用统计与调用日志</h2>
           <div className="grid grid-cols-2 gap-3">
@@ -1068,30 +1223,44 @@ export function FactoryView() {
             </div>
           </div>
 
-          <div className="max-h-52 overflow-y-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
-            <table className="w-full text-left text-[11px]">
+          <div className="max-h-56 overflow-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
+            <table className="w-full text-left text-[11px]" data-testid="usage-logs-table">
               <thead style={{ background: 'var(--bg-rail)', color: 'var(--text-muted)' }}>
                 <tr>
-                  <th className="px-2.5 py-1.5">角色</th>
-                  <th className="px-2.5 py-1.5">模型</th>
-                  <th className="px-2.5 py-1.5 text-right">Tokens</th>
-                  <th className="px-2.5 py-1.5 text-right">USD</th>
+                  <th className="px-2 py-1.5">角色</th>
+                  <th className="px-2 py-1.5">模型</th>
+                  <th className="px-2 py-1.5">状态</th>
+                  <th className="px-2 py-1.5 text-right">耗时</th>
+                  <th className="px-2 py-1.5 text-right">Tokens</th>
+                  <th className="px-2 py-1.5 text-right">思考</th>
+                  <th className="px-2 py-1.5 text-right">USD</th>
                 </tr>
               </thead>
               <tbody className="font-mono-data">
                 {usageLogs.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="p-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                    <td colSpan={7} className="p-4 text-center" style={{ color: 'var(--text-muted)' }}>
                       暂无调用记录
                     </td>
                   </tr>
                 ) : (
                   usageLogs.map((log) => (
                     <tr key={log.id} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                      <td className="px-2.5 py-1.5">{log.agentRole}</td>
-                      <td className="max-w-[10rem] truncate px-2.5 py-1.5">{log.model}</td>
-                      <td className="px-2.5 py-1.5 text-right">{log.totalTokens}</td>
-                      <td className="px-2.5 py-1.5 text-right">${log.costUsd.toFixed(5)}</td>
+                      <td className="px-2 py-1.5">{log.agentRole}</td>
+                      <td className="max-w-[9rem] truncate px-2 py-1.5" title={log.model}>{log.model}</td>
+                      <td
+                        className="whitespace-nowrap px-2 py-1.5"
+                        style={{ color: log.success ? 'var(--status-ok)' : 'var(--status-danger)' }}
+                        title={log.errorCode ?? 'OK'}
+                      >
+                        {log.success ? 'OK' : log.errorCode || 'ERR'}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-1.5 text-right">{formatDurationCompact(log.durationMs)}</td>
+                      <td className="px-2 py-1.5 text-right">{log.totalTokens}</td>
+                      <td className="px-2 py-1.5 text-right" style={{ color: log.reasoningTokens > 0 ? 'var(--accent-text)' : 'var(--text-muted)' }}>
+                        {log.reasoningTokens}
+                      </td>
+                      <td className="px-2 py-1.5 text-right">${log.costUsd.toFixed(5)}</td>
                     </tr>
                   ))
                 )}
@@ -1111,7 +1280,9 @@ export function FactoryView() {
               <option value="deepseek">deepseek</option>
               <option value="gemini">gemini</option>
               <option value="openai">openai</option>
+              <option value="openrouter">openrouter</option>
               <option value="siliconflow">siliconflow</option>
+              <option value="ollama">ollama</option>
               <option value="openai_compatible">openai_compatible</option>
             </select>
             <input
@@ -1122,17 +1293,31 @@ export function FactoryView() {
             />
             <input
               type="number"
-              step="0.01"
+              step="0.001"
+              min={0}
               className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
-              placeholder="输入价"
+              placeholder="输入价 ($/M)"
+              title="输入价（未命中缓存）USD / 1M Tokens"
               value={priceIn}
               onChange={(e) => setPriceIn(Number(e.target.value) || 0)}
             />
             <input
               type="number"
-              step="0.01"
+              step="0.001"
+              min={0}
               className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
-              placeholder="输出价"
+              placeholder="缓存输入价 ($/M)"
+              title="缓存命中输入价 USD / 1M Tokens"
+              value={priceCachedIn}
+              onChange={(e) => setPriceCachedIn(Number(e.target.value) || 0)}
+            />
+            <input
+              type="number"
+              step="0.001"
+              min={0}
+              className="nf-input font-mono-data col-span-2 px-2.5 py-1.5 text-xs"
+              placeholder="输出价 ($/M)"
+              title="输出价 USD / 1M Tokens"
               value={priceOut}
               onChange={(e) => setPriceOut(Number(e.target.value) || 0)}
             />
@@ -1151,7 +1336,7 @@ export function FactoryView() {
                 <tr>
                   <th className="px-2.5 py-1.5">供应商</th>
                   <th className="px-2.5 py-1.5">模式</th>
-                  <th className="px-2.5 py-1.5 text-right">入/出 ($)</th>
+                  <th className="px-2.5 py-1.5 text-right">入 / 缓 / 出 ($)</th>
                 </tr>
               </thead>
               <tbody className="font-mono-data">
@@ -1160,7 +1345,7 @@ export function FactoryView() {
                     <td className="px-2.5 py-1">{p.providerType}</td>
                     <td className="px-2.5 py-1">{p.modelPattern}</td>
                     <td className="px-2.5 py-1 text-right">
-                      {p.pricing.inputPerMillionUsd} / {p.pricing.outputPerMillionUsd}
+                      {p.pricing.inputPerMillionUsd} / {p.pricing.cachedInputPerMillionUsd ?? 0} / {p.pricing.outputPerMillionUsd}
                     </td>
                   </tr>
                 ))}

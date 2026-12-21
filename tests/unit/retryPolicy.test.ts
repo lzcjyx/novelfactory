@@ -145,4 +145,48 @@ describe('RetryPolicy', () => {
     expect(asCallerAbort.code).toBe('ABORTED');
     expect(asCallerAbort.retryable).toBe(false);
   });
+
+  it('prevents 4x blind retry storm on TIMEOUT by default while honoring explicit maxTimeoutRetries', async () => {
+    const sleepCalls: number[] = [];
+    const defaultPolicy = new RetryPolicy(
+      { maxRetries: 3, baseDelayMs: 100, jitterRatio: 0 },
+      {
+        sleep: async (ms) => {
+          sleepCalls.push(ms);
+        }
+      }
+    );
+
+    let defaultAttempts = 0;
+    await expect(
+      defaultPolicy.execute(async () => {
+        defaultAttempts += 1;
+        throw Object.assign(new Error('Request timed out'), {
+          name: 'APIConnectionTimeoutError'
+        });
+      })
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(defaultAttempts).toBe(1);
+    expect(sleepCalls).toEqual([]);
+
+    const cappedPolicy = new RetryPolicy(
+      { maxRetries: 3, maxTimeoutRetries: 1, baseDelayMs: 50, jitterRatio: 0 },
+      {
+        sleep: async (ms) => {
+          sleepCalls.push(ms);
+        }
+      }
+    );
+    let cappedAttempts = 0;
+    await expect(
+      cappedPolicy.execute(async () => {
+        cappedAttempts += 1;
+        throw Object.assign(new Error('Request timed out'), {
+          name: 'TimeoutError'
+        });
+      })
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(cappedAttempts).toBe(2);
+    expect(sleepCalls).toEqual([50]);
+  });
 });

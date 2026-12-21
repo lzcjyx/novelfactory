@@ -1,4 +1,5 @@
 import { redactErrorInfo, redactSecrets } from '@main/infra/security/logRedactor';
+import type { TokenUsage } from '@shared/types/domain';
 
 export type AiErrorCode =
   | 'AUTH_ERROR'
@@ -21,6 +22,10 @@ export interface AiGatewayErrorOptions {
   providerId?: string;
   model?: string;
   cause?: unknown;
+  usage?: TokenUsage;
+  costUsd?: number;
+  finishReason?: string;
+  rawPreview?: string;
   secretsToRedact?: readonly (string | null | undefined)[];
 }
 
@@ -53,6 +58,10 @@ export class AiGatewayError extends Error {
   readonly retryAfterMs?: number;
   readonly providerId?: string;
   readonly model?: string;
+  readonly usage?: TokenUsage;
+  readonly costUsd?: number;
+  readonly finishReason?: string;
+  readonly rawPreview?: string;
 
   constructor(message: string, options: AiGatewayErrorOptions) {
     const sanitizedCause = sanitizeCause(options.cause, options.secretsToRedact);
@@ -67,6 +76,13 @@ export class AiGatewayError extends Error {
     this.retryAfterMs = options.retryAfterMs;
     this.providerId = options.providerId;
     this.model = options.model;
+    this.usage = options.usage;
+    this.costUsd = options.costUsd;
+    this.finishReason = options.finishReason;
+    this.rawPreview =
+      options.rawPreview !== undefined
+        ? redactSecrets(options.rawPreview, options.secretsToRedact).slice(0, 400)
+        : undefined;
   }
 }
 

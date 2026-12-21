@@ -26,7 +26,12 @@ import type {
   ProviderRuntimeConfig
 } from '@main/domain/ports';
 import { DEFAULT_PROVIDER_ENDPOINTS } from '@shared/contracts/ai';
-import type { ModelBinding, ProviderType, TokenUsage } from '@shared/types/domain';
+import type {
+  ModelBinding,
+  ProviderType,
+  ThinkingOptions,
+  TokenUsage
+} from '@shared/types/domain';
 import { AiGatewayError, classifyAiError } from './errors';
 import { parseAndValidateStructuredJson } from './jsonRepair';
 import { calculateUsageCostUsd } from './pricing';
@@ -126,6 +131,36 @@ function isDeepSeekReasoner(
     provider.providerType === 'deepseek' &&
     model.toLowerCase().includes('reasoner')
   );
+}
+
+/**
+ * Maps provider-agnostic ThinkingOptions onto DeepSeek's OpenAI-compatible request fields:
+ * - `enabled: false` -> `thinking: { type: 'disabled' }`
+ * - `level` -> `reasoning_effort` (minimal/low/medium/high/xhigh)
+ * Legacy `deepseek-reasoner` always runs thinking mode and ignores `thinking: disabled`.
+ */
+function buildDeepSeekThinkingParams(
+  provider: ProviderRuntimeConfig,
+  model: string,
+  options?: ThinkingOptions
+): Record<string, unknown> {
+  if (provider.providerType !== 'deepseek' || !options) {
+    return {};
+  }
+  if (isDeepSeekReasoner(provider, model)) {
+    return {};
+  }
+  if (options.enabled === false) {
+    return { thinking: { type: 'disabled' } };
+  }
+  const params: Record<string, unknown> = {};
+  if (options.enabled === true) {
+    params.thinking = { type: 'enabled' };
+  }
+  if (options.level) {
+    params.reasoning_effort = options.level;
+  }
+  return params;
 }
 
 function buildMessages(
@@ -228,14 +263,20 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
+    const thinkingParams = buildDeepSeekThinkingParams(
+      provider,
+      binding.model,
+      request.thinking ?? binding.thinking
+    );
 
-    const body: ChatCompletionCreateParamsNonStreaming = {
+    const body = {
       model: binding.model,
       messages,
-      stream: false,
+      stream: false as const,
       ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
-      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {})
-    };
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...thinkingParams
+    } as ChatCompletionCreateParamsNonStreaming;
 
     try {
       const client = this.clientFactory(provider);
@@ -289,15 +330,21 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
+    const thinkingParams = buildDeepSeekThinkingParams(
+      provider,
+      binding.model,
+      request.thinking ?? binding.thinking
+    );
 
-    const body: ChatCompletionCreateParamsStreaming = {
+    const body = {
       model: binding.model,
       messages,
-      stream: true,
+      stream: true as const,
       stream_options: { include_usage: true },
       ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
-      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {})
-    };
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...thinkingParams
+    } as ChatCompletionCreateParamsStreaming;
 
     try {
       const client = this.clientFactory(provider);
@@ -403,15 +450,21 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
+    const thinkingParams = buildDeepSeekThinkingParams(
+      provider,
+      binding.model,
+      request.thinking ?? binding.thinking
+    );
 
-    const body: ChatCompletionCreateParamsNonStreaming = {
+    const body = {
       model: binding.model,
       messages,
-      stream: false,
-      response_format: { type: 'json_object' },
+      stream: false as const,
+      response_format: { type: 'json_object' as const },
       ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
-      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {})
-    };
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...thinkingParams
+    } as ChatCompletionCreateParamsNonStreaming;
 
     try {
       const client = this.clientFactory(provider);
@@ -438,7 +491,12 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
 
       const validated = parseAndValidateStructuredJson(rawText, request.schema, {
         providerId: provider.id,
-        model: binding.model
+        model: binding.model,
+        finishReason: choice?.finish_reason ?? undefined,
+        usage,
+        costUsd,
+        secretsToRedact: [provider.apiKey],
+        normalize: request.normalize
       });
 
       return {
@@ -449,7 +507,8 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
         model: response.model || binding.model,
         providerId: provider.id,
         usage,
-        costUsd
+        costUsd,
+        ...(choice?.finish_reason ? { finishReason: choice.finish_reason } : {})
       };
     } catch (err) {
       throw classifyAiError(err, {

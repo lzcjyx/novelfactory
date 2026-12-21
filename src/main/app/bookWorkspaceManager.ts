@@ -33,6 +33,7 @@ import type {
   ManuscriptExportResult,
   ModelBinding
 } from '@shared/types/domain';
+import { supportsEmbeddings } from '@shared/contracts/ai';
 import type {
   CreateBookInput,
   PipelineStreamEvent,
@@ -308,9 +309,9 @@ export class BookWorkspaceManager {
     return { pngBase64: Buffer.from(exported.pngBytes).toString('base64') };
   }
 
-  upsertLoreEntry(input: UpsertLoreInput) {
+  async upsertLoreEntry(input: UpsertLoreInput) {
     const ctx = this.ensureOpened(input.bookId);
-    return ctx.repo.upsertLoreEntry({
+    const saved = ctx.repo.upsertLoreEntry({
       id: input.id ?? randomUUID(),
       category: input.category,
       title: input.title,
@@ -326,6 +327,37 @@ export class BookWorkspaceManager {
       ownerCharacterId: input.ownerCharacterId ?? null,
       v2MetaJson: input.v2MetaJson ?? '{}'
     });
+
+    if (!saved.enabled) {
+      ctx.repo.deleteMemoryChunksBySource('lore', saved.id);
+      return saved;
+    }
+
+    const parseKeysSafe = (raw: string): string[] => {
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === 'string')
+          : [];
+      } catch {
+        return [];
+      }
+    };
+    const extraTerms = [
+      saved.title,
+      ...parseKeysSafe(saved.keysJson),
+      ...parseKeysSafe(saved.secondaryKeysJson)
+    ];
+
+    await ctx.retriever.indexTextChunks({
+      sourceType: 'lore',
+      sourceId: saved.id,
+      chapterIndex: saved.unlockedChapterIndex,
+      text: `${saved.title}\n${saved.content}`,
+      extraTerms,
+      bestEffortEmbedding: true
+    });
+    return saved;
   }
 
   testLoreMatch(input: {
@@ -506,6 +538,13 @@ export class BookWorkspaceManager {
         notice: `绑定的供应商 "${provider.name}" 已禁用，已自动降级为 Mode B（FTS5 检索）。`
       };
     }
+    if (!supportsEmbeddings(provider.providerType)) {
+      return {
+        binding,
+        effectiveMode: 'fts_fallback',
+        notice: `供应商 "${provider.name}"（${provider.providerType}）不支持 Embedding 接口，已自动降级为 Mode B（FTS5 检索）。`
+      };
+    }
     return {
       binding,
       effectiveMode: 'hybrid',
@@ -519,6 +558,11 @@ export class BookWorkspaceManager {
       if (!provider) {
         throw new PipelineStateError(
           `Embedding provider "${binding.providerId}" does not exist.`
+        );
+      }
+      if (!supportsEmbeddings(provider.providerType)) {
+        throw new PipelineStateError(
+          `供应商 "${provider.name}"（${provider.providerType}）不支持 Embedding 接口，请选择 SiliconFlow / OpenAI / Gemini / Ollama 或其他兼容供应商，或清除绑定以使用 Mode B。`
         );
       }
     }
@@ -603,7 +647,7 @@ export class BookWorkspaceManager {
       const provider = this.deps.globalRepo.getProviderMeta(
         embeddingBinding.providerId
       );
-      if (provider?.isEnabled) {
+      if (provider?.isEnabled && supportsEmbeddings(provider.providerType)) {
         retriever.setEmbeddingClient(
           createModelRouterEmbeddingClient(this.deps.modelRouter, embeddingBinding)
         );

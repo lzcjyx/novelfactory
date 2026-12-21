@@ -123,6 +123,10 @@ export interface LlmStructuredJsonRequest<T> extends LlmBaseRequest {
   geminiSchema?: unknown;
   schemaName?: string;
   schemaDescription?: string;
+  /**
+   * Optional narrow normalizer invoked only when initial strict Zod validation fails.
+   */
+  normalize?: (parsed: unknown) => unknown;
 }
 
 export interface LlmStructuredJsonResponse<T> {
@@ -134,6 +138,7 @@ export interface LlmStructuredJsonResponse<T> {
   providerId: string;
   usage: TokenUsage;
   costUsd: number;
+  finishReason?: string;
 }
 
 export interface LlmEmbedRequest {

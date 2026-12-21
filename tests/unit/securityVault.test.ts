@@ -51,9 +51,26 @@ describe('logRedactor & ElectronSecretVault', () => {
 
   it('masks API key previews safely for short and standard keys', () => {
     expect(maskApiKeyPreview('sk-1234567890abcd')).toBe('sk-***abcd');
+    expect(maskApiKeyPreview('pk-1234567890wxyz')).toBe('pk-***wxyz');
     expect(maskApiKeyPreview('AIzaSyTestKey7890')).toBe('AIza***7890');
     expect(maskApiKeyPreview('short')).toBe('****');
     expect(maskApiKeyPreview('   ')).toBe('');
+  });
+
+  it('redacts SiliconFlow pk- keys even without extraSecrets', () => {
+    const fakeSf = 'pk-siliconflowFakeKey9876543210';
+    const clean = redactSecrets(`Embedding error with token ${fakeSf}`);
+    expect(clean).not.toContain(fakeSf);
+    expect(clean).toContain('pk-***REDACTED***');
+
+    const err = new AiGatewayError(`Bad response for ${fakeSf}`, {
+      code: 'INVALID_JSON',
+      retryable: false,
+      rawPreview: `{"debug":"${fakeSf}"}`
+    });
+    expect(err.message).not.toContain(fakeSf);
+    expect(err.rawPreview).not.toContain(fakeSf);
+    expect(err.rawPreview).toContain('pk-***REDACTED***');
   });
 
   it('sanitizes errors and circular objects without leaking secrets', () => {

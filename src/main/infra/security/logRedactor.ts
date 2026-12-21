@@ -25,6 +25,11 @@ const SECRET_PATTERNS: readonly { pattern: RegExp; replacement: string }[] = [
   {
     pattern: /\bsk-[A-Za-z0-9_-]{8,}\b/g,
     replacement: `sk-${REDACTED_TOKEN}`
+  },
+  // SiliconFlow pk- keys
+  {
+    pattern: /\bpk-[A-Za-z0-9_-]{8,}\b/g,
+    replacement: `pk-${REDACTED_TOKEN}`
   }
 ];
 
@@ -72,11 +77,12 @@ export function maskApiKeyPreview(apiKey: string): string {
   if (trimmed.length <= 10) {
     return '****';
   }
-  const prefixLen = trimmed.startsWith('sk-')
-    ? 3
-    : trimmed.startsWith('AIza')
-      ? 4
-      : 2;
+  const prefixLen =
+    trimmed.startsWith('sk-') || trimmed.startsWith('pk-')
+      ? 3
+      : trimmed.startsWith('AIza')
+        ? 4
+        : 2;
   const suffix = trimmed.slice(-4);
   return `${trimmed.slice(0, prefixLen)}***${suffix}`;
 }

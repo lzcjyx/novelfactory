@@ -644,9 +644,15 @@ export class GeminiAdapter implements AiProviderAdapterPort {
       );
       const costUsd = calculateUsageCostUsd(usage, pricing);
 
+      const finishReason = response.candidates?.[0]?.finishReason;
       const validated = parseAndValidateStructuredJson(text, request.schema, {
         providerId: provider.id,
-        model: binding.model
+        model: binding.model,
+        finishReason: finishReason ?? undefined,
+        usage,
+        costUsd,
+        secretsToRedact: [provider.apiKey],
+        normalize: request.normalize
       });
 
       return {
@@ -657,7 +663,8 @@ export class GeminiAdapter implements AiProviderAdapterPort {
         model: binding.model,
         providerId: provider.id,
         usage,
-        costUsd
+        costUsd,
+        ...(finishReason ? { finishReason } : {})
       };
     } catch (err) {
       throw classifyAiError(err, {

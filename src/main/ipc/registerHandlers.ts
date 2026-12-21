@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ipcMain, type WebContents } from 'electron';
+import { supportsEmbeddings } from '@shared/contracts/ai';
 import { IPC_CHANNELS } from '@shared/contracts/channels';
 import {
   AgentRouteConfigSchema,
@@ -333,14 +334,21 @@ export function registerIpcHandlers(services: IpcServices): void {
         contentMd: input.contentMd,
         contextManifestJson: priorActiveVersion?.contextManifestJson ?? '{}',
         criticReportJson: null,
-        modelUsed: 'human',
-        tokenUsageJson: JSON.stringify({
-          promptTokens: 0,
-          completionTokens: 0,
-          reasoningTokens: 0,
-          cachedTokens: 0,
-          totalTokens: 0
-        })
+        modelUsed:
+          input.source === 'partial_regen' && input.modelUsed
+            ? input.modelUsed
+            : 'human',
+        tokenUsageJson: JSON.stringify(
+          input.source === 'partial_regen' && input.tokenUsage
+            ? input.tokenUsage
+            : {
+                promptTokens: 0,
+                completionTokens: 0,
+                reasoningTokens: 0,
+                cachedTokens: 0,
+                totalTokens: 0
+              }
+        )
       });
       ctx.repo.setActiveChapterVersion(input.chapterId, version.id);
       const chapter = ctx.repo.getChapter(input.chapterId);
@@ -622,6 +630,13 @@ export function registerIpcHandlers(services: IpcServices): void {
         notice: 'Embedding 供应商不可用或已禁用，已降级为 Mode B（FTS5）。'
       };
     }
+    if (provider.providerType && !supportsEmbeddings(provider.providerType)) {
+      return {
+        binding,
+        effectiveMode: 'fts_fallback' as const,
+        notice: `供应商 "${provider.name}"（${provider.providerType}）不支持 Embedding 接口，已降级为 Mode B（FTS5）。`
+      };
+    }
     return {
       binding,
       effectiveMode: 'hybrid' as const,
@@ -639,6 +654,11 @@ export function registerIpcHandlers(services: IpcServices): void {
       const provider = repo.getProviderMeta(input.binding.providerId);
       if (!provider) {
         throw new Error(`Embedding provider "${input.binding.providerId}" does not exist.`);
+      }
+      if (provider.providerType && !supportsEmbeddings(provider.providerType)) {
+        throw new Error(
+          `供应商 "${provider.name}"（${provider.providerType}）不支持 Embedding 接口，请选择 SiliconFlow / OpenAI / Gemini / Ollama 或其他兼容供应商，或清除绑定以使用 Mode B。`
+        );
       }
       if (provider.isEnabled) {
         enabledProviderName = provider.name;

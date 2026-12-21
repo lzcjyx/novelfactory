@@ -96,6 +96,7 @@ app.whenReady().then(() => {
 
   const secretVault = new ElectronSecretVault();
   const globalRepo = new GlobalRepository(globalDb, secretVault, clock);
+  globalRepo.ensureDefaultPricingSeeded();
   const modelRouter = ModelRouter.fromGlobalRepository(globalRepo, { clock });
 
   const broadcastPipelineEvent = createPipelineBroadcaster(() =>

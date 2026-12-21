@@ -446,4 +446,33 @@ describe('Phase 1 SQLite & AI Gateway Integration', () => {
     expect(repo.getChapter('ch-1')).toBeNull();
     expect(repo.getChapterVersion('ver-1')).toBeNull();
   });
+
+  it('seeds missing default pricing rows without overwriting user-edited prices', () => {
+    const dir = makeTempDir();
+    const db = openSqliteDatabase(join(dir, 'global.sqlite'));
+    openDbs.push(db);
+    runSqliteMigrations(db, GLOBAL_MIGRATIONS);
+
+    const vault = new ElectronSecretVault(createTestSafeStorage());
+    const globalRepo = new GlobalRepository(db, vault);
+
+    // Simulate an older DB missing deepseek-flash and BAAI/bge-m3, with custom deepseek-v4-pro rate
+    db.prepare(
+      "DELETE FROM model_pricing WHERE (provider_type = 'deepseek' AND model_pattern = 'deepseek-flash') OR (provider_type = 'siliconflow' AND model_pattern = 'BAAI/bge-m3')"
+    ).run();
+    globalRepo.upsertPricing('deepseek', 'deepseek-v4-pro', {
+      inputPerMillionUsd: 9.99,
+      outputPerMillionUsd: 19.99,
+      cachedInputPerMillionUsd: 1.11
+    });
+
+    const inserted = globalRepo.ensureDefaultPricingSeeded();
+    expect(inserted).toBe(2);
+    expect(globalRepo.getPricing('deepseek', 'deepseek-flash').inputPerMillionUsd).toBe(0.3);
+    expect(globalRepo.getPricing('siliconflow', 'BAAI/bge-m3').inputPerMillionUsd).toBe(0);
+    // User-edited rate must NOT be overwritten
+    expect(globalRepo.getPricing('deepseek', 'deepseek-v4-pro').inputPerMillionUsd).toBe(9.99);
+    // Idempotent second run
+    expect(globalRepo.ensureDefaultPricingSeeded()).toBe(0);
+  });
 });

@@ -49,6 +49,9 @@ export function createModelRouterEmbeddingClient(
 
 export type IndexMemoryInput = MemoryChunkPrepareInput;
 
+const MAX_EMBEDDING_BATCH_SIZE = 32;
+const MAX_EMBEDDING_QUERY_CHARS = 4_000;
+
 export class HybridRetriever implements MemoryRetrieverPort, MemoryChunkBuilderPort {
   private embeddingClient: EmbeddingClientPort | null;
 
@@ -64,13 +67,10 @@ export class HybridRetriever implements MemoryRetrieverPort, MemoryChunkBuilderP
   }
 
   async prepareTextChunks(input: MemoryChunkPrepareInput): Promise<MemoryChunkRecord[]> {
-    const pieces =
-      input.sourceType === 'chapter_prose'
-        ? chunkTextForMemory(input.text, {
-            maxChunkChars: input.maxChunkChars,
-            overlapChars: input.overlapChars
-          })
-        : [input.text.trim()].filter(Boolean);
+    const pieces = chunkTextForMemory(input.text, {
+      maxChunkChars: input.maxChunkChars,
+      overlapChars: input.overlapChars
+    });
 
     if (pieces.length === 0) {
       return [];
@@ -79,13 +79,27 @@ export class HybridRetriever implements MemoryRetrieverPort, MemoryChunkBuilderP
     let vectors: Float32Array[] | null = null;
     if (this.embeddingClient) {
       try {
-        const embedded = await this.embeddingClient.embed(
-          pieces,
-          'RETRIEVAL_DOCUMENT',
-          input.abortSignal
-        );
-        if (embedded.length === pieces.length) {
-          vectors = embedded;
+        const collected: Float32Array[] = [];
+        for (let offset = 0; offset < pieces.length; offset += MAX_EMBEDDING_BATCH_SIZE) {
+          if (input.abortSignal?.aborted) {
+            const abortErr = new Error('Embedding batch aborted.');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          const batch = pieces.slice(offset, offset + MAX_EMBEDDING_BATCH_SIZE);
+          const embedded = await this.embeddingClient.embed(
+            batch,
+            'RETRIEVAL_DOCUMENT',
+            input.abortSignal
+          );
+          if (embedded.length !== batch.length) {
+            collected.length = 0;
+            break;
+          }
+          collected.push(...embedded);
+        }
+        if (collected.length === pieces.length) {
+          vectors = collected;
         }
       } catch (err) {
         if (isAbortError(err, input.abortSignal)) {
@@ -184,8 +198,17 @@ export class HybridRetriever implements MemoryRetrieverPort, MemoryChunkBuilderP
 
     if (this.embeddingClient && query.queryText.trim()) {
       try {
+        let queryForEmbedding = query.queryText;
+        if (queryForEmbedding.length > MAX_EMBEDDING_QUERY_CHARS) {
+          let cut = MAX_EMBEDDING_QUERY_CHARS;
+          const prev = queryForEmbedding.charCodeAt(cut - 1);
+          if (prev >= 0xd800 && prev <= 0xdbff) {
+            cut -= 1;
+          }
+          queryForEmbedding = queryForEmbedding.slice(0, cut);
+        }
         const vectors = await this.embeddingClient.embed(
-          [query.queryText],
+          [queryForEmbedding],
           'RETRIEVAL_QUERY',
           query.abortSignal
         );
@@ -196,6 +219,7 @@ export class HybridRetriever implements MemoryRetrieverPort, MemoryChunkBuilderP
             eligibleMap,
             filteredFtsHits,
             queryVector,
+            queryModel: this.embeddingClient.model,
             entityTerms,
             foreshadowingHints: query.foreshadowingHints ?? [],
             topK
@@ -224,24 +248,48 @@ export class HybridRetriever implements MemoryRetrieverPort, MemoryChunkBuilderP
     eligibleMap: Map<string, MemoryChunkRecord>;
     filteredFtsHits: Array<{ chunkId: string; rank: number }>;
     queryVector: Float32Array;
+    queryModel: string;
     entityTerms: string[];
     foreshadowingHints: NonNullable<MemoryRetrievalQuery['foreshadowingHints']>;
     topK: number;
   }): MemoryRetrievalResult {
     const vectorScored: Array<{ chunkId: string; similarity: number }> = [];
+    const normalizedQueryModel = params.queryModel.trim();
+    let embeddedChunkCount = 0;
+    let compatibleChunkCount = 0;
 
     for (const chunk of params.eligibleChunks) {
       if (!chunk.embeddingBlob || !chunk.embeddingDim) {
         continue;
       }
+      embeddedChunkCount += 1;
+      if ((chunk.embeddingModel ?? '').trim() !== normalizedQueryModel) {
+        continue;
+      }
       if (chunk.embeddingDim !== params.queryVector.length) {
         continue;
       }
+      compatibleChunkCount += 1;
       const chunkVector = bytesToFloat32Array(chunk.embeddingBlob);
       const similarity = cosineSimilarity(params.queryVector, chunkVector);
       if (similarity > 0) {
         vectorScored.push({ chunkId: chunk.id, similarity });
       }
+    }
+
+    if (embeddedChunkCount > 0 && compatibleChunkCount === 0) {
+      const fallback = this.runModeBFallback({
+        eligibleChunks: params.eligibleChunks,
+        eligibleMap: params.eligibleMap,
+        filteredFtsHits: params.filteredFtsHits,
+        entityTerms: params.entityTerms,
+        foreshadowingHints: params.foreshadowingHints,
+        topK: params.topK
+      });
+      return {
+        ...fallback,
+        notice: `检测到历史记忆向量与当前 Embedding 模型 "${normalizedQueryModel}" 不匹配，本次已安全降级为 Mode B（FTS5 检索），请重建向量索引以恢复混合向量检索。`
+      };
     }
 
     vectorScored.sort((a, b) => b.similarity - a.similarity);

@@ -53,7 +53,7 @@ export const ProviderConfigInputSchema = z.object({
   providerType: ProviderTypeSchema,
   baseUrl: z.string().url().nullable().optional(),
   apiKey: z.string().nullable().optional(),
-  timeoutMs: z.number().int().min(1000).max(600_000).default(60_000),
+  timeoutMs: z.number().int().min(1000).max(600_000).default(180_000),
   extraHeaders: z.record(z.string(), z.string()).default({}),
   isEnabled: z.boolean().default(true)
 });
@@ -82,6 +82,12 @@ export const DEFAULT_PROVIDER_ENDPOINTS: Record<ProviderType, string | null> = {
   openai_compatible: null
 };
 
+const NON_EMBEDDING_PROVIDERS: ReadonlySet<ProviderType> = new Set(['deepseek']);
+
+export function supportsEmbeddings(providerType: ProviderType): boolean {
+  return !NON_EMBEDDING_PROVIDERS.has(providerType);
+}
+
 export interface DefaultPricingEntry {
   providerType: ProviderType;
   modelPattern: string;
@@ -90,8 +96,28 @@ export interface DefaultPricingEntry {
 
 /**
  * Reference USD pricing per 1M tokens. Users can override any entry in global.sqlite.
+ * DeepSeek V4.1/V4 models use official Peak rates (Off-Peak is 50% lower).
+ * SiliconFlow standard `BAAI/bge-m3` is Free ($0/M); `Pro/BAAI/bge-m3` is ~¥0.07/M (~$0.01/M).
  */
 export const DEFAULT_MODEL_PRICING: readonly DefaultPricingEntry[] = [
+  {
+    providerType: 'deepseek',
+    modelPattern: 'deepseek-flash',
+    pricing: {
+      inputPerMillionUsd: 0.3,
+      outputPerMillionUsd: 1.2,
+      cachedInputPerMillionUsd: 0.006
+    }
+  },
+  {
+    providerType: 'deepseek',
+    modelPattern: 'deepseek-v4-pro',
+    pricing: {
+      inputPerMillionUsd: 1.32,
+      outputPerMillionUsd: 3.96,
+      cachedInputPerMillionUsd: 0.044
+    }
+  },
   {
     providerType: 'deepseek',
     modelPattern: 'deepseek-chat',
@@ -108,6 +134,15 @@ export const DEFAULT_MODEL_PRICING: readonly DefaultPricingEntry[] = [
       inputPerMillionUsd: 0.55,
       outputPerMillionUsd: 2.19,
       cachedInputPerMillionUsd: 0.14
+    }
+  },
+  {
+    providerType: 'siliconflow',
+    modelPattern: 'BAAI/bge-m3',
+    pricing: {
+      inputPerMillionUsd: 0,
+      outputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0
     }
   },
   {

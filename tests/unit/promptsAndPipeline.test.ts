@@ -231,6 +231,7 @@ describe('Phase 3 Prompt Suite, Pipeline Stages & BookGateService', () => {
       draftProse: '草稿'
     });
     expect(p5.systemPrompt).toContain('< 78 分');
+    expect(p5.userPrompt).toContain('严禁把 `dimension_scores` 的键名');
 
     const p6 = buildStateExtractorPrompt({
       chapterIndex: 2,
@@ -240,6 +241,7 @@ describe('Phase 3 Prompt Suite, Pipeline Stages & BookGateService', () => {
       finalChapterProse: '正文'
     });
     expect(p6.systemPrompt).toContain('第 2 章正文');
+    expect(p6.userPrompt).toContain('location | item | faction | rule | magic_tech | history');
 
     const p7Arc = buildHierarchicalSummarizerPrompt({
       mode: 'arc_chunk',

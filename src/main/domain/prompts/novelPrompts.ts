@@ -511,7 +511,18 @@ const P5_USER = `【参考事实基准】
     }
   ],
   "overall_repair_prompt": "如果需要返修，给写手的汇总返修指导；若已通过则填 null"
-}`;
+}
+
+【字段枚举硬性约束（严禁混淆）】
+- \`issues[].category\` 只能从以下 7 个枚举值中选择其一：
+  - \`lore_conflict\`：世界观、规则、时间线、道具或历史设定冲突
+  - \`ooc\`：角色性格、动机或对白声线崩塌
+  - \`info_leak\`：信息差穿帮、角色提前获知或说出其不知晓的秘密
+  - \`power_creep\`：境界、战力或能力上限越界
+  - \`transition_jump\`：与上一章或节拍之间衔接跳跃、场景硬切
+  - \`pov_drift\`：叙事视角越界或人称飘移
+  - \`ai_slop\`：AI 套话、大纲腔、总结陈词或廉价重复修饰
+- 严禁把 \`dimension_scores\` 的键名（\`world_consistency\`、\`character_ooc_and_info_gap\`、\`pacing_and_transition\`、\`prose_style_and_pov\`）填入 \`issues[].category\`！`;
 
 export interface CriticPromptVars {
   passThreshold: number;
@@ -599,7 +610,7 @@ const P6_USER = `【已知角色ID与姓名映射】
     { "action": "hint | resolve", "foreshadowing_id": "已有伏笔ID", "note": "本章推进或回收方式" }
   ],
   "new_lore_candidates": [
-    { "category": "location | item | faction | rule", "title": "正文中新登场的持久重要设定名", "keys": ["关键词"], "content": "设定描述" }
+    { "category": "location | item | faction | rule | magic_tech | history", "title": "正文中新登场的持久重要设定名", "keys": ["关键词"], "content": "设定描述" }
   ]
 }`;
 

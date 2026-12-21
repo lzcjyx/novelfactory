@@ -684,6 +684,8 @@ export type NovelFactoryApi = {
     chapterId: string;
     contentMd: string;
     source?: 'human_edit' | 'partial_regen';
+    modelUsed?: string;
+    tokenUsage?: TokenUsage;
   }) => Promise<{ chapter: ChapterRecord; version: ChapterVersionRecord }>;
   partialRewrite: (input: {
     bookId: string;

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { DEFAULT_MODEL_PRICING } from '@shared/contracts/ai';
+import {
+  CriticReportSchema,
+  normalizeCriticReportPayload
+} from '@shared/contracts/pipeline';
 import { AiGatewayError } from '@main/infra/ai/errors';
 import { parseAndValidateStructuredJson } from '@main/infra/ai/jsonRepair';
 import { calculateUsageCostUsd } from '@main/infra/ai/pricing';
@@ -133,5 +138,173 @@ describe('JSON repair & usage pricing', () => {
     expect(res.repaired).toBe(true);
     expect(res.data.total_score).toBe(84);
     expect(res.data.issues[0]?.explanation).toBe('角色内心的<think>独白</think>保持完整');
+  });
+
+  it('normalizes known CriticReport dimension_scores category keys without hiding unknown enums, and preserves usage/finishReason/preview on INVALID_JSON', () => {
+    const normalized = normalizeCriticReportPayload({
+      total_score: 70,
+      passed: false,
+      dimension_scores: {
+        world_consistency: 18,
+        character_ooc_and_info_gap: 17,
+        pacing_and_transition: 18,
+        prose_style_and_pov: 17
+      },
+      issues: [
+        {
+          severity: 'critical',
+          category: 'world_consistency',
+          quote: '御空飞行',
+          explanation: '违反世界铁律',
+          fix_instruction: '改为步行'
+        },
+        {
+          severity: 'major',
+          category: 'character_ooc_and_info_gap',
+          quote: '他早知真相',
+          explanation: '存在信息差穿帮，角色尚未获知该秘密',
+          fix_instruction: '删除台词'
+        },
+        {
+          severity: 'minor',
+          category: 'pacing_and_transition',
+          quote: '三日后',
+          explanation: '衔接跳跃',
+          fix_instruction: '补过渡'
+        },
+        {
+          severity: 'minor',
+          category: 'prose_style_and_pov',
+          quote: '他心想真蠢',
+          explanation: '第三人称限制视角越界',
+          fix_instruction: '删除他人内心独白'
+        }
+      ],
+      overall_repair_prompt: '修复'
+    });
+    const parsed = CriticReportSchema.parse(normalized);
+    expect(parsed.issues.map((i) => i.category)).toEqual([
+      'lore_conflict',
+      'info_leak',
+      'transition_jump',
+      'pov_drift'
+    ]);
+
+    // Unknown bogus enum values must still fail strict Zod validation
+    expect(() =>
+      parseAndValidateStructuredJson(
+        JSON.stringify({
+          total_score: 80,
+          passed: true,
+          dimension_scores: {
+            world_consistency: 20,
+            character_ooc_and_info_gap: 20,
+            pacing_and_transition: 20,
+            prose_style_and_pov: 20
+          },
+          issues: [
+            {
+              severity: 'minor',
+              category: 'totally_bogus',
+              quote: 'q',
+              explanation: 'e',
+              fix_instruction: 'f'
+            }
+          ],
+          overall_repair_prompt: null
+        }),
+        CriticReportSchema,
+        {
+          normalize: normalizeCriticReportPayload,
+          finishReason: 'stop',
+          costUsd: 0.002,
+          usage: {
+            promptTokens: 100,
+            completionTokens: 50,
+            reasoningTokens: 10,
+            cachedTokens: 0,
+            totalTokens: 150
+          }
+        }
+      )
+    ).toThrow(AiGatewayError);
+
+    // Valid after normalization marks repaired = true
+    const viaNorm = parseAndValidateStructuredJson(
+      JSON.stringify({
+        total_score: 70,
+        passed: false,
+        dimension_scores: {
+          world_consistency: 18,
+          character_ooc_and_info_gap: 17,
+          pacing_and_transition: 18,
+          prose_style_and_pov: 17
+        },
+        issues: [
+          {
+            severity: 'minor',
+            category: 'world_consistency',
+            quote: 'q',
+            explanation: '境界越级问题',
+            fix_instruction: '降低战力'
+          }
+        ],
+        overall_repair_prompt: null
+      }),
+      CriticReportSchema,
+      { normalize: normalizeCriticReportPayload }
+    );
+    expect(viaNorm.repaired).toBe(true);
+    expect(viaNorm.data.issues[0]?.category).toBe('power_creep');
+
+    // Preserves usage, costUsd, finishReason, and redacted preview on parse failure
+    const secret = 'pk-testSecretForJsonPreview9999';
+    try {
+      parseAndValidateStructuredJson(
+        `truncated {"key":"${secret}"`,
+        CriticOutputSchema,
+        {
+          providerId: 'ds',
+          model: 'deepseek-flash',
+          finishReason: 'length',
+          costUsd: 0.0012,
+          usage: {
+            promptTokens: 500,
+            completionTokens: 200,
+            reasoningTokens: 80,
+            cachedTokens: 0,
+            totalTokens: 700
+          }
+        }
+      );
+      expect.unreachable('Expected INVALID_JSON');
+    } catch (err) {
+      const gw = err as AiGatewayError;
+      expect(gw.code).toBe('INVALID_JSON');
+      expect(gw.finishReason).toBe('length');
+      expect(gw.costUsd).toBe(0.0012);
+      expect(gw.usage?.totalTokens).toBe(700);
+      expect(gw.rawPreview).not.toContain(secret);
+      expect(gw.rawPreview).toContain('pk-***REDACTED***');
+      expect(gw.message).toContain('finish_reason=length');
+    }
+  });
+
+  it('includes default pricing for deepseek-flash, deepseek-v4-pro, and siliconflow BAAI/bge-m3', () => {
+    expect(
+      DEFAULT_MODEL_PRICING.some(
+        (e) => e.providerType === 'deepseek' && e.modelPattern === 'deepseek-flash' && e.pricing.inputPerMillionUsd > 0
+      )
+    ).toBe(true);
+    expect(
+      DEFAULT_MODEL_PRICING.some(
+        (e) => e.providerType === 'deepseek' && e.modelPattern === 'deepseek-v4-pro' && e.pricing.inputPerMillionUsd > 0
+      )
+    ).toBe(true);
+    expect(
+      DEFAULT_MODEL_PRICING.some(
+        (e) => e.providerType === 'siliconflow' && e.modelPattern === 'BAAI/bge-m3'
+      )
+    ).toBe(true);
   });
 });

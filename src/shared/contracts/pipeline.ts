@@ -4,7 +4,8 @@ import {
   ModelBindingSchema,
   ModelPricingSchema,
   ProviderConfigInputSchema,
-  ProviderTypeSchema
+  ProviderTypeSchema,
+  TokenUsageSchema
 } from './ai';
 
 export const GenrePresetIdSchema = z.enum([
@@ -224,6 +225,68 @@ export const CriticReportSchema = z.object({
 export type CriticIssue = z.infer<typeof CriticIssueSchema>;
 export type CriticDimensionScores = z.infer<typeof CriticDimensionScoresSchema>;
 export type CriticReport = z.infer<typeof CriticReportSchema>;
+
+const CRITIC_DIMENSION_KEY_SET = new Set([
+  'world_consistency',
+  'character_ooc_and_info_gap',
+  'pacing_and_transition',
+  'prose_style_and_pov'
+]);
+
+/**
+ * Maps known `dimension_scores` keys emitted accidentally inside `issues[].category`
+ * onto valid `CriticIssueCategorySchema` enum values. Unknown strings are left intact
+ * so Zod validation still rejects genuinely invalid categories.
+ */
+export function normalizeCriticReportPayload(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return raw;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.issues)) {
+    return raw;
+  }
+
+  let changed = false;
+  const normalizedIssues = obj.issues.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return entry;
+    }
+    const issue = entry as Record<string, unknown>;
+    if (typeof issue.category !== 'string') {
+      return entry;
+    }
+    const key = issue.category.trim().toLowerCase();
+    if (!CRITIC_DIMENSION_KEY_SET.has(key)) {
+      return entry;
+    }
+    const contextText = `${typeof issue.explanation === 'string' ? issue.explanation : ''} ${
+      typeof issue.fix_instruction === 'string' ? issue.fix_instruction : ''
+    }`.toLowerCase();
+
+    let mapped: z.infer<typeof CriticIssueCategorySchema>;
+    if (key === 'world_consistency') {
+      mapped = /境界|战力|越级|越界|power/.test(contextText)
+        ? 'power_creep'
+        : 'lore_conflict';
+    } else if (key === 'character_ooc_and_info_gap') {
+      mapped = /信息差|秘密|剧透|未获知|不知情|提前知|info/.test(contextText)
+        ? 'info_leak'
+        : 'ooc';
+    } else if (key === 'pacing_and_transition') {
+      mapped = 'transition_jump';
+    } else {
+      mapped = /视角|人称|全知|上帝视角|pov/.test(contextText)
+        ? 'pov_drift'
+        : 'ai_slop';
+    }
+
+    changed = true;
+    return { ...issue, category: mapped };
+  });
+
+  return changed ? { ...obj, issues: normalizedIssues } : raw;
+}
 
 // =============================================================================
 // Prompt 6: Post-Chapter State Extractor
@@ -502,7 +565,9 @@ export const SaveHumanEditInputSchema = z.object({
   bookId: z.string().min(1),
   chapterId: z.string().min(1),
   contentMd: z.string(),
-  source: z.enum(['human_edit', 'partial_regen']).optional()
+  source: z.enum(['human_edit', 'partial_regen']).optional(),
+  modelUsed: z.string().trim().min(1).max(200).optional(),
+  tokenUsage: TokenUsageSchema.optional()
 });
 
 export const CreateVolumeInputSchema = z.object({

@@ -7,7 +7,10 @@ import type {
   SecretVaultPort,
   UsageRecordInput
 } from '@main/domain/ports';
-import { DEFAULT_PROVIDER_ENDPOINTS } from '@shared/contracts/ai';
+import {
+  DEFAULT_MODEL_PRICING,
+  DEFAULT_PROVIDER_ENDPOINTS
+} from '@shared/contracts/ai';
 import type {
   AgentRole,
   AgentRouteConfig,
@@ -190,7 +193,7 @@ export class GlobalRepository implements GlobalRepositoryPort {
               : existing.base_url
             : DEFAULT_PROVIDER_ENDPOINTS[input.providerType];
 
-      const timeoutMs = input.timeoutMs ?? existing?.timeout_ms ?? 60_000;
+      const timeoutMs = input.timeoutMs ?? existing?.timeout_ms ?? 180_000;
       const extraHeadersJson =
         input.extraHeaders !== undefined
           ? JSON.stringify(input.extraHeaders)
@@ -368,6 +371,37 @@ export class GlobalRepository implements GlobalRepositoryPort {
       .prepare<[], RouteRow>('SELECT * FROM model_routing_presets ORDER BY role ASC')
       .all();
     return rows.map((row) => this.mapRouteRow(row));
+  }
+
+  /**
+   * Inserts newly added default pricing entries into existing global.sqlite databases
+   * without overwriting any user-edited rates.
+   */
+  ensureDefaultPricingSeeded(): number {
+    const now = this.clock.nowMs();
+    const stmt = this.db.prepare<
+      [string, string, number, number, number, number]
+    >(
+      `INSERT OR IGNORE INTO model_pricing (
+        provider_type, model_pattern, input_per_million_usd, output_per_million_usd,
+        cached_input_per_million_usd, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    let inserted = 0;
+    this.transaction(() => {
+      for (const entry of DEFAULT_MODEL_PRICING) {
+        const res = stmt.run(
+          entry.providerType,
+          entry.modelPattern,
+          entry.pricing.inputPerMillionUsd,
+          entry.pricing.outputPerMillionUsd,
+          entry.pricing.cachedInputPerMillionUsd ?? 0,
+          now
+        );
+        inserted += res.changes;
+      }
+    });
+    return inserted;
   }
 
   upsertPricing(

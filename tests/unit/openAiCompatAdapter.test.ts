@@ -363,4 +363,119 @@ describe('OpenAICompatAdapter (DeepSeek / OpenAI / Ollama)', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('wires DeepSeek ThinkingOptions to thinking/reasoning_effort and preserves usage/finishReason/preview on INVALID_JSON', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    let replyContent = '{"ok":true}';
+    let finishReason = 'stop';
+
+    const mockClient: OpenAICompatClientLike = {
+      chat: {
+        completions: {
+          create: (async (body: object) => {
+            capturedBodies.push(body as Record<string, unknown>);
+            return {
+              id: 'chat-ds',
+              model: 'deepseek-flash',
+              object: 'chat.completion',
+              created: 1,
+              choices: [
+                {
+                  index: 0,
+                  finish_reason: finishReason,
+                  message: { role: 'assistant', content: replyContent }
+                }
+              ],
+              usage: {
+                prompt_tokens: 320,
+                completion_tokens: 80,
+                total_tokens: 400,
+                completion_tokens_details: { reasoning_tokens: 25 }
+              }
+            };
+          }) as unknown as OpenAICompatClientLike['chat']['completions']['create']
+        }
+      },
+      embeddings: {
+        async create() {
+          throw new Error('unused');
+        }
+      }
+    };
+
+    const adapter = new OpenAICompatAdapter({
+      clientFactory: () => mockClient,
+      pricingLookup: {
+        getPricing: () => ({
+          inputPerMillionUsd: 0.3,
+          outputPerMillionUsd: 1.2,
+          cachedInputPerMillionUsd: 0.006
+        })
+      }
+    });
+
+    await adapter.generateText(
+      DEEPSEEK_PROVIDER,
+      {
+        providerId: 'deepseek-main',
+        model: 'deepseek-flash',
+        thinking: { enabled: false }
+      },
+      { userPrompt: 'ping' }
+    );
+    expect(capturedBodies[0]?.thinking).toEqual({ type: 'disabled' });
+    expect(capturedBodies[0]?.reasoning_effort).toBeUndefined();
+
+    await adapter.generateText(
+      DEEPSEEK_PROVIDER,
+      {
+        providerId: 'deepseek-main',
+        model: 'deepseek-flash',
+        thinking: { enabled: true, level: 'low' }
+      },
+      { userPrompt: 'ping' }
+    );
+    expect(capturedBodies[1]?.thinking).toEqual({ type: 'enabled' });
+    expect(capturedBodies[1]?.reasoning_effort).toBe('low');
+
+    // Legacy deepseek-reasoner ignores thinking: disabled
+    await adapter.generateText(
+      DEEPSEEK_PROVIDER,
+      {
+        providerId: 'deepseek-main',
+        model: 'deepseek-reasoner',
+        thinking: { enabled: false }
+      },
+      { userPrompt: 'ping' }
+    );
+    expect(capturedBodies[2]?.thinking).toBeUndefined();
+
+    // Preserves billed usage, finish_reason, and redacted preview when structured JSON fails
+    replyContent = `broken {"secret":"${DEEPSEEK_PROVIDER.apiKey}"`;
+    finishReason = 'length';
+    try {
+      await adapter.generateStructuredJson(
+        DEEPSEEK_PROVIDER,
+        {
+          providerId: 'deepseek-main',
+          model: 'deepseek-flash',
+          thinking: { enabled: false }
+        },
+        {
+          userPrompt: 'emit json',
+          schema: z.object({ ok: z.boolean() })
+        }
+      );
+      expect.unreachable('Expected INVALID_JSON');
+    } catch (err) {
+      const gw = err as AiGatewayError;
+      expect(gw.code).toBe('INVALID_JSON');
+      expect(gw.finishReason).toBe('length');
+      expect(gw.usage?.totalTokens).toBe(400);
+      expect(gw.usage?.reasoningTokens).toBe(25);
+      expect(gw.costUsd).toBeGreaterThan(0);
+      expect(gw.rawPreview).not.toContain(DEEPSEEK_PROVIDER.apiKey!);
+      expect(gw.rawPreview).toContain('REDACTED');
+    }
+  });
 });

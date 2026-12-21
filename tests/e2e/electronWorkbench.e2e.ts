@@ -213,7 +213,8 @@ function pickStructuredJson(
   if (promptText.includes('dimension_scores') && promptText.includes('overall_repair_prompt')) {
     if (promptText.includes('第 3 章')) {
       state.ch3CriticCalls += 1;
-      if (state.ch3CriticCalls <= 2) {
+      // 1-2: initial Studio run pauses; 3-4: Factory retry_write pauses again; 5: Studio targeted retry passes
+      if (state.ch3CriticCalls <= 4) {
         return JSON.stringify({
           total_score: 60,
           passed: false,
@@ -315,8 +316,13 @@ function pickStructuredJson(
   return 'OK';
 }
 
-async function startMockOpenAiServer(): Promise<{ url: string; close: () => Promise<void> }> {
+async function startMockOpenAiServer(): Promise<{
+  url: string;
+  receivedPrompts: string[];
+  close: () => Promise<void>;
+}> {
   const mockState = { ch3CriticCalls: 0 };
+  const receivedPrompts: string[] = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method !== 'POST' || !req.url?.includes('/chat/completions')) {
       res.writeHead(404);
@@ -331,6 +337,7 @@ async function startMockOpenAiServer(): Promise<{ url: string; close: () => Prom
       messages?: Array<{ role: string; content: string }>;
     };
     const combinedPrompt = (body.messages ?? []).map((m) => m.content).join('\n');
+    receivedPrompts.push(combinedPrompt);
     const model = body.model ?? 'mock-deepseek';
 
     if (body.stream) {
@@ -410,6 +417,7 @@ async function startMockOpenAiServer(): Promise<{ url: string; close: () => Prom
   const port = typeof addr === 'object' && addr ? addr.port : 0;
   return {
     url: `http://127.0.0.1:${port}/v1`,
+    receivedPrompts,
     close: () => new Promise<void>((resolveClose) => server.close(() => resolveClose()))
   };
 }
@@ -660,6 +668,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.getByTestId('partial-rewrite-apply-btn').click();
     await expect(window.getByTestId('studio-prose-textarea')).toHaveValue(/烙铁般滚烫/);
     await expect(window.getByTestId('context-manifest-panel')).toContainText('Mode B FTS5 降级');
+    await expect(window.getByText(/模型：mock-ds\//)).toBeVisible();
 
     // Exercise DiffViewer between v1 and v2
     await window.getByTestId('toggle-diff-btn').click();
@@ -954,9 +963,12 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
 
     await window.getByTestId('provider-id-input').fill('temp-del');
     await window.getByTestId('provider-name-input').fill('Temp Delete');
+    await window.getByTestId('provider-type-select').selectOption('deepseek');
     await window.getByTestId('provider-baseurl-input').fill('http://127.0.0.1:9999/v1');
     await window.getByTestId('save-provider-btn').click();
     await expect(window.getByTestId('provider-card-temp-del')).toBeVisible();
+    // DeepSeek provider must not appear in Embedding provider dropdown
+    await expect(window.getByTestId('embedding-provider-select')).not.toContainText('Temp Delete');
     await window.getByRole('button', { name: '删除供应商 Temp Delete' }).click();
     await expect(window.getByTestId('provider-card-temp-del')).toHaveCount(0);
 
@@ -994,10 +1006,24 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.getByTestId('save-chapter-btn').click();
     await expect(window.getByText('正文已保存为人工修订版本')).toBeVisible();
 
-    // 8d. Studio single-chapter run -> paused_critic -> Inspector force-approve & targeted retry
+    // 8d. Studio single-chapter run -> paused_critic -> verify Factory paused_critic actions (no invalid continue) -> Inspector force-approve & targeted retry
     await window.getByTestId('studio-chapter-item-3').click();
     await window.getByTestId('run-single-chapter-btn').click();
     await expect(window.getByTestId('studio-chapter-item-3')).toContainText('质检暂停', { timeout: 15_000 });
+    await window.getByTestId('nav-factory').click();
+    await expect(window.getByTestId('resume-continue-btn')).toHaveCount(0);
+    await expect(window.getByTestId('resume-retry-critic-btn')).toBeVisible();
+    await expect(window.getByTestId('resume-retry-write-btn')).toBeVisible();
+    await expect(window.getByTestId('resume-force-approve-btn')).toBeVisible();
+    await expect(window.getByTestId('route-thinking-critic')).toBeVisible();
+    await expect(window.getByTestId('route-thinking-critic').locator('option[value="on"]')).toHaveCount(1);
+    // Exercise interactive paused_critic retry_write with human feedback directly in FactoryView
+    await window.getByTestId('critic-resume-feedback-input').fill('补足矿灯熄灭前的感官细节');
+    await window.getByTestId('resume-retry-write-btn').click();
+    await expect(window.getByText(/恢复后已暂停（paused_critic）/)).toBeVisible({ timeout: 15_000 });
+    expect(mockServer.receivedPrompts.some((p) => p.includes('补足矿灯熄灭前的感官细节'))).toBe(true);
+    await window.getByTestId('nav-studio').click();
+    await window.getByTestId('studio-chapter-item-3').click();
     await window.getByTestId('inspector-tab-critic').click();
     await expect(window.getByTestId('critic-report-panel')).toContainText('未通过拦截');
     await window.getByRole('button', { name: '忽略并放行' }).click();
@@ -1022,6 +1048,20 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
         innerWidth: globalThis.innerWidth
       }));
       expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
+      if (viewId === 'factory') {
+        const usageTable = window.getByTestId('usage-logs-table');
+        await expect(usageTable).toContainText('状态');
+        await expect(usageTable).toContainText('耗时');
+        await expect(usageTable).toContainText('思考');
+        await expect(usageTable).toContainText('USD');
+        const tableOverflow = await usageTable.evaluate((el) => {
+          const wrapper = el.parentElement;
+          return wrapper
+            ? { scrollWidth: wrapper.scrollWidth, clientWidth: wrapper.clientWidth }
+            : { scrollWidth: 0, clientWidth: 0 };
+        });
+        expect(tableOverflow.scrollWidth).toBeLessThanOrEqual(tableOverflow.clientWidth + 2);
+      }
       if (viewId === 'studio' || viewId === 'factory') {
         await window.screenshot({ path: join(SCREENSHOT_DIR, `${viewId}-1080x700.png`) });
       }

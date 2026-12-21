@@ -1,4 +1,6 @@
 import type { z } from 'zod';
+import { redactSecrets } from '@main/infra/security/logRedactor';
+import type { TokenUsage } from '@shared/types/domain';
 import { AiGatewayError } from './errors';
 
 export interface ParsedJsonResult<T> {
@@ -263,19 +265,91 @@ function removeTrailingCommasOutsideStrings(input: string): string {
   return out;
 }
 
+export interface StructuredJsonParseContext {
+  providerId?: string;
+  model?: string;
+  finishReason?: string;
+  usage?: TokenUsage;
+  costUsd?: number;
+  secretsToRedact?: readonly (string | null | undefined)[];
+  normalize?: (parsed: unknown) => unknown;
+}
+
+function buildRedactedPreview(
+  raw: string,
+  secretsToRedact?: readonly (string | null | undefined)[],
+  maxChars = 400
+): string {
+  const compact = raw.replace(/\s+/g, ' ').trim();
+  if (!compact) {
+    return '';
+  }
+  const redacted = redactSecrets(compact, secretsToRedact);
+  return redacted.length > maxChars ? `${redacted.slice(0, maxChars)}…` : redacted;
+}
+
+function formatInvalidJsonSuffix(
+  finishReason: string | undefined,
+  preview: string
+): string {
+  const parts: string[] = [];
+  if (finishReason) {
+    parts.push(`finish_reason=${finishReason}`);
+  }
+  if (preview) {
+    const shortPreview = preview.length > 240 ? `${preview.slice(0, 240)}…` : preview;
+    parts.push(`preview="${shortPreview}"`);
+  }
+  return parts.length > 0 ? ` (${parts.join(', ')})` : '';
+}
+
+function validateWithOptionalNormalize<T>(
+  parsed: unknown,
+  schema: z.ZodType<T>,
+  normalize?: (value: unknown) => unknown
+): { success: true; data: T; normalized: boolean } | { success: false; error: z.ZodError } {
+  const direct = schema.safeParse(parsed);
+  if (direct.success) {
+    return { success: true, data: direct.data, normalized: false };
+  }
+  if (normalize) {
+    const candidate = normalize(parsed);
+    if (candidate !== parsed) {
+      const normalizedCheck = schema.safeParse(candidate);
+      if (normalizedCheck.success) {
+        return { success: true, data: normalizedCheck.data, normalized: true };
+      }
+      return { success: false, error: normalizedCheck.error };
+    }
+  }
+  return { success: false, error: direct.error };
+}
+
 export function parseAndValidateStructuredJson<T>(
   rawText: string,
   schema: z.ZodType<T>,
-  context: { providerId?: string; model?: string } = {}
+  context: StructuredJsonParseContext = {}
 ): ParsedJsonResult<T> {
   const trimmed = rawText.trim();
+  const preview = buildRedactedPreview(rawText, context.secretsToRedact);
+  const metaSuffix = formatInvalidJsonSuffix(context.finishReason, preview);
+  const sharedErrorOpts = {
+    code: 'INVALID_JSON' as const,
+    retryable: false,
+    providerId: context.providerId,
+    model: context.model,
+    usage: context.usage,
+    costUsd: context.costUsd,
+    finishReason: context.finishReason,
+    rawPreview: preview,
+    secretsToRedact: context.secretsToRedact
+  };
+
   if (!trimmed) {
-    throw new AiGatewayError('Model returned empty response for structured JSON.', {
-      code: 'INVALID_JSON',
-      retryable: false,
-      providerId: context.providerId,
-      model: context.model
-    });
+    throw new AiGatewayError(
+      `Model returned empty response for structured JSON.${metaSuffix}`,
+      sharedErrorOpts
+    );
   }
 
   let parsed: unknown;
@@ -285,24 +359,22 @@ export function parseAndValidateStructuredJson<T>(
 
   try {
     parsed = JSON.parse(trimmed);
-    const directCheck = schema.safeParse(parsed);
+    const directCheck = validateWithOptionalNormalize(parsed, schema, context.normalize);
     if (!directCheck.success) {
       const issueSummary = directCheck.error.issues
         .slice(0, 5)
         .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
         .join('; ');
       throw new AiGatewayError(
-        `Structured JSON failed schema validation: ${issueSummary}`,
+        `Structured JSON failed schema validation: ${issueSummary}${metaSuffix}`,
         {
-          code: 'INVALID_JSON',
-          retryable: false,
-          providerId: context.providerId,
-          model: context.model,
+          ...sharedErrorOpts,
           cause: directCheck.error
         }
       );
     }
     validatedData = directCheck.data;
+    repaired = directCheck.normalized;
     hasValidated = true;
   } catch (directErr) {
     if (directErr instanceof AiGatewayError) {
@@ -320,7 +392,11 @@ export function parseAndValidateStructuredJson<T>(
     for (const candidate of candidates) {
       try {
         const candidateParsed = tryParseCandidate(candidate);
-        const check = schema.safeParse(candidateParsed);
+        const check = validateWithOptionalNormalize(
+          candidateParsed,
+          schema,
+          context.normalize
+        );
         if (check.success) {
           validatedData = check.data;
           hasValidated = true;
@@ -339,12 +415,9 @@ export function parseAndValidateStructuredJson<T>(
           .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
           .join('; ');
         throw new AiGatewayError(
-          `Structured JSON failed schema validation: ${issueSummary}`,
+          `Structured JSON failed schema validation: ${issueSummary}${metaSuffix}`,
           {
-            code: 'INVALID_JSON',
-            retryable: false,
-            providerId: context.providerId,
-            model: context.model,
+            ...sharedErrorOpts,
             cause: lastValidationErr
           }
         );
@@ -353,12 +426,9 @@ export function parseAndValidateStructuredJson<T>(
       throw new AiGatewayError(
         `Failed to parse structured JSON response: ${
           lastParseErr instanceof Error ? lastParseErr.message : String(lastParseErr)
-        }`,
+        }${metaSuffix}`,
         {
-          code: 'INVALID_JSON',
-          retryable: false,
-          providerId: context.providerId,
-          model: context.model,
+          ...sharedErrorOpts,
           cause: lastParseErr
         }
       );
