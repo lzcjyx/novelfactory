@@ -17,6 +17,7 @@ import type {
   ModelBinding,
   ModelPricing,
   PipelineRunRecord,
+  ProviderModelInfo,
   ProviderProfileMeta,
   ProviderType,
   RetrievalMode,
@@ -179,6 +180,10 @@ export interface AiProviderAdapterPort {
     binding: ModelBinding,
     request: LlmEmbedRequest
   ): Promise<LlmEmbedResponse>;
+  listModels?(
+    provider: ProviderRuntimeConfig,
+    abortSignal?: AbortSignal
+  ): Promise<ProviderModelInfo[]>;
 }
 
 export interface UsageRecordInput {

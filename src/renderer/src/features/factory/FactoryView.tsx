@@ -4,7 +4,9 @@ import {
   Cpu,
   Download,
   KeyRound,
+  ListFilter,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCw,
@@ -103,6 +105,9 @@ export function FactoryView() {
   const {
     bookState,
     providers,
+    modelsByProvider,
+    loadingModelsByProvider,
+    modelFetchErrorByProvider,
     routes,
     pricing,
     embeddingStatus,
@@ -115,6 +120,8 @@ export function FactoryView() {
     eventLogs,
     refreshActiveBook,
     refreshAiConfig,
+    fetchProviderModels,
+    clearProviderModels,
     refreshUsage,
     clearStreamingLogs
   } = useWorkspaceStore();
@@ -149,6 +156,10 @@ export function FactoryView() {
     extractor: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'off', fallbackProviderId: '', fallbackModel: '' }
   });
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [manualPrimary, setManualPrimary] = useState<Partial<Record<AgentRole, boolean>>>({});
+  const [manualFallback, setManualFallback] = useState<Partial<Record<AgentRole, boolean>>>({});
+  const [manualEmbedding, setManualEmbedding] = useState(false);
+  const [isFetchingAllModels, setIsFetchingAllModels] = useState(false);
 
   // Embedding binding draft
   const [embProviderId, setEmbProviderId] = useState('');
@@ -256,6 +267,7 @@ export function FactoryView() {
         timeoutMs: Math.max(1000, Math.min(600_000, Math.trunc(provTimeoutMs) || 180000)),
         isEnabled: provEnabled
       });
+      clearProviderModels(id);
       await refreshAiConfig();
       const savedName = provName.trim();
       setProvId('');
@@ -272,10 +284,116 @@ export function FactoryView() {
   const handleDeleteProvider = async (providerId: string) => {
     try {
       await getApi().deleteProvider({ providerId });
+      clearProviderModels(providerId);
       await refreshAiConfig();
       pushToast('info', '已删除供应商配置');
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleFetchModels = async (
+    providerId: string,
+    target?:
+      | { kind: 'primary'; role: AgentRole }
+      | { kind: 'fallback'; role: AgentRole }
+      | { kind: 'embedding' }
+  ) => {
+    if (!providerId) {
+      pushToast('warn', '请先选择供应商');
+      return;
+    }
+    const res = await fetchProviderModels(providerId);
+    if (res.stale) {
+      return;
+    }
+    if (!res.ok) {
+      pushToast('danger', `获取模型失败：${res.errorMessage ?? res.errorCode ?? '未知错误'}`);
+      return;
+    }
+    if (target?.kind === 'primary') {
+      setManualPrimary((prev) => ({ ...prev, [target.role]: false }));
+      if (res.models.length > 0) {
+        const firstModelId = res.models[0]!.id;
+        setRouteDrafts((prev) =>
+          prev[target.role].primaryModel.trim()
+            ? prev
+            : {
+                ...prev,
+                [target.role]: { ...prev[target.role], primaryModel: firstModelId }
+              }
+        );
+      }
+    } else if (target?.kind === 'fallback') {
+      setManualFallback((prev) => ({ ...prev, [target.role]: false }));
+    } else if (target?.kind === 'embedding') {
+      setManualEmbedding(false);
+      const firstEmbed = res.models.find((m) => m.isEmbedding);
+      if (firstEmbed) {
+        setEmbModel((prev) => (prev.trim() ? prev : firstEmbed.id));
+      }
+    }
+    if (res.models.length === 0) {
+      pushToast('warn', '接口已响应，但未返回任何模型，可切换手动输入。');
+    } else {
+      pushToast('ok', `已获取 ${res.models.length} 个可用模型（${res.latencyMs}ms）`);
+    }
+  };
+
+  const handleFetchAllModels = async () => {
+    const enabled = providers.filter((p) => p.isEnabled);
+    if (enabled.length === 0) {
+      pushToast('warn', '暂无已启用的供应商');
+      return;
+    }
+    setIsFetchingAllModels(true);
+    try {
+      const results = await Promise.all(
+        enabled.map((p) => fetchProviderModels(p.id))
+      );
+      const freshResults = results.filter((r) => !r.stale);
+      if (freshResults.length === 0) {
+        return;
+      }
+      const okResults = freshResults.filter((r) => r.ok);
+      const okProviderIds = new Set(okResults.map((r) => r.providerId));
+      const failCount = freshResults.length - okResults.length;
+      const totalModels = okResults.reduce((sum, r) => sum + r.models.length, 0);
+
+      if (okProviderIds.size > 0) {
+        setManualPrimary((prev) => {
+          const next = { ...prev };
+          for (const { role } of AGENT_ROLES) {
+            if (okProviderIds.has(routeDrafts[role].primaryProviderId)) {
+              next[role] = false;
+            }
+          }
+          return next;
+        });
+        setManualFallback((prev) => {
+          const next = { ...prev };
+          for (const { role } of AGENT_ROLES) {
+            if (okProviderIds.has(routeDrafts[role].fallbackProviderId)) {
+              next[role] = false;
+            }
+          }
+          return next;
+        });
+        if (embProviderId && okProviderIds.has(embProviderId)) {
+          setManualEmbedding(false);
+        }
+      }
+
+      if (failCount === 0) {
+        pushToast('ok', `已为 ${okResults.length} 个供应商获取共 ${totalModels} 个模型`);
+      } else {
+        pushToast(
+          'warn',
+          `完成：成功 ${okResults.length} 个（共 ${totalModels} 个模型），失败 ${failCount} 个`
+        );
+      }
+    } finally {
+      setIsFetchingAllModels(false);
     }
   };
 
@@ -839,58 +957,99 @@ export function FactoryView() {
         </div>
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {providers.map((p) => (
-            <div
-              key={p.id}
-              className="flex flex-col justify-between space-y-2 rounded-lg border p-3"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
-              data-testid={`provider-card-${p.id}`}
-            >
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-semibold">{p.name}</span>
-                  <Badge tone={p.isEnabled ? 'ok' : 'warn'}>
-                    {p.isEnabled ? p.providerType : `${p.providerType} · 已禁用`}
-                  </Badge>
+          {providers.map((p) => {
+            const fetchedModels = modelsByProvider[p.id];
+            const isLoadingModels = Boolean(loadingModelsByProvider[p.id]);
+            const fetchError = modelFetchErrorByProvider[p.id];
+            return (
+              <div
+                key={p.id}
+                className="flex flex-col justify-between space-y-2 rounded-lg border p-3"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+                data-testid={`provider-card-${p.id}`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-semibold">{p.name}</span>
+                    <Badge tone={p.isEnabled ? 'ok' : 'warn'}>
+                      {p.isEnabled ? p.providerType : `${p.providerType} · 已禁用`}
+                    </Badge>
+                  </div>
+                  <div className="font-mono-data truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    ID: {p.id} · 超时 {(p.timeoutMs / 1000).toFixed(0)}s
+                  </div>
+                  <div className="font-mono-data truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    {p.baseUrl || 'SDK 默认端点'}
+                  </div>
+                  <div className="font-mono-data text-[11px]" style={{ color: 'var(--accent-text)' }}>
+                    密钥：{p.hasApiKey ? (p.apiKeyMasked ?? '已加密保存') : '未设置'}
+                  </div>
+                  {fetchedModels !== undefined && (
+                    <div
+                      className="font-mono-data text-[11px]"
+                      style={{
+                        color: fetchError
+                          ? 'var(--status-warn)'
+                          : fetchedModels.length > 0
+                            ? 'var(--status-ok)'
+                            : 'var(--status-warn)'
+                      }}
+                      data-testid={`provider-models-count-${p.id}`}
+                    >
+                      {fetchError
+                        ? `已缓存 ${fetchedModels.length} 个模型（刷新失败）`
+                        : `已获取 ${fetchedModels.length} 个模型`}
+                    </div>
+                  )}
+                  {fetchError && (
+                    <div
+                      className="font-mono-data truncate text-[11px]"
+                      style={{ color: 'var(--status-danger)' }}
+                      title={fetchError}
+                    >
+                      获取失败：{fetchError}
+                    </div>
+                  )}
                 </div>
-                <div className="font-mono-data truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  ID: {p.id} · 超时 {(p.timeoutMs / 1000).toFixed(0)}s
-                </div>
-                <div className="font-mono-data truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  {p.baseUrl || 'SDK 默认端点'}
-                </div>
-                <div className="font-mono-data text-[11px]" style={{ color: 'var(--accent-text)' }}>
-                  密钥：{p.hasApiKey ? (p.apiKeyMasked ?? '已加密保存') : '未设置'}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    className="nf-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                    data-testid={`fetch-models-${p.id}`}
+                    disabled={!p.isEnabled || isLoadingModels}
+                    onClick={() => void handleFetchModels(p.id)}
+                  >
+                    <RotateCw size={11} className={isLoadingModels ? 'animate-spin' : undefined} />
+                    {isLoadingModels ? '获取中...' : '获取模型'}
+                  </button>
+                  <button
+                    type="button"
+                    className="nf-btn-secondary px-2 py-1 text-[11px]"
+                    data-testid={`edit-provider-${p.id}`}
+                    onClick={() => {
+                      setProvId(p.id);
+                      setProvName(p.name);
+                      setProvType(p.providerType);
+                      setProvBaseUrl(p.baseUrl ?? '');
+                      setProvTimeoutMs(p.timeoutMs);
+                      setProvEnabled(p.isEnabled);
+                      setProvApiKey('');
+                    }}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="nf-btn-danger px-2 py-1 text-[11px]"
+                    onClick={() => void handleDeleteProvider(p.id)}
+                    aria-label={`删除供应商 ${p.name}`}
+                  >
+                    <Trash2 size={12} />
+                  </button>
                 </div>
               </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  className="nf-btn-secondary px-2 py-1 text-[11px]"
-                  data-testid={`edit-provider-${p.id}`}
-                  onClick={() => {
-                    setProvId(p.id);
-                    setProvName(p.name);
-                    setProvType(p.providerType);
-                    setProvBaseUrl(p.baseUrl ?? '');
-                    setProvTimeoutMs(p.timeoutMs);
-                    setProvEnabled(p.isEnabled);
-                    setProvApiKey('');
-                  }}
-                >
-                  编辑
-                </button>
-                <button
-                  type="button"
-                  className="nf-btn-danger px-2 py-1 text-[11px]"
-                  onClick={() => void handleDeleteProvider(p.id)}
-                  aria-label={`删除供应商 ${p.name}`}
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         <form
@@ -1013,9 +1172,12 @@ export function FactoryView() {
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            className="nf-input px-3 py-1.5 text-xs"
+            className="nf-input max-w-xs px-3 py-1.5 text-xs"
             value={embProviderId}
-            onChange={(e) => setEmbProviderId(e.target.value)}
+            onChange={(e) => {
+              setEmbProviderId(e.target.value);
+              setManualEmbedding(false);
+            }}
             data-testid="embedding-provider-select"
           >
             <option value="">-- 选择 Embedding 供应商 --</option>
@@ -1023,35 +1185,124 @@ export function FactoryView() {
               <option key={p.id} value={p.id}>{p.name} ({p.providerType})</option>
             ))}
           </select>
-          <input
-            className="nf-input font-mono-data w-64 px-3 py-1.5 text-xs"
-            placeholder="例如：BAAI/bge-m3 / gemini-embedding-001 / text-embedding-3-small"
-            value={embModel}
-            onChange={(e) => setEmbModel(e.target.value)}
-            data-testid="embedding-model-input"
-          />
           <button
             type="button"
-            disabled={!embProviderId || !embModel.trim()}
-            onClick={() =>
-              void handleSaveEmbedding({
-                providerId: embProviderId,
-                model: embModel.trim()
-              })
+            disabled={
+              !embProviderId ||
+              Boolean(loadingModelsByProvider[embProviderId]) ||
+              !embeddingProviders.some((p) => p.id === embProviderId && p.isEnabled)
             }
-            data-testid="save-embedding-btn"
-            className="nf-btn-primary px-3.5 py-1.5 text-xs"
+            onClick={() => void handleFetchModels(embProviderId, { kind: 'embedding' })}
+            data-testid="fetch-embedding-models-btn"
+            className="nf-btn-secondary inline-flex shrink-0 items-center gap-1 px-2.5 py-1.5 text-xs"
           >
-            启用 Mode A 混合检索
+            <RotateCw
+              size={12}
+              className={loadingModelsByProvider[embProviderId] ? 'animate-spin' : undefined}
+            />
+            {loadingModelsByProvider[embProviderId] ? '获取中...' : '获取模型'}
           </button>
-          <button
-            type="button"
-            onClick={() => void handleSaveEmbedding(null)}
-            data-testid="clear-embedding-btn"
-            className="nf-btn-secondary px-3.5 py-1.5 text-xs"
-          >
-            清除并降级 Mode B
-          </button>
+          {(() => {
+            const embModels = embProviderId ? (modelsByProvider[embProviderId] ?? []) : [];
+            const showSelect = embModels.length > 0 && !manualEmbedding;
+            const embRecommended = embModels.filter((m) => m.isEmbedding);
+            const embOthers = embModels.filter((m) => !m.isEmbedding);
+            const hasCurrentInList = embModels.some((m) => m.id === embModel);
+            return (
+              <>
+                {showSelect ? (
+                  <select
+                    className="nf-input font-mono-data min-w-[14rem] max-w-md flex-1 px-3 py-1.5 text-xs"
+                    title={embModel || '选择 Embedding 模型'}
+                    value={embModel}
+                    onChange={(e) => setEmbModel(e.target.value)}
+                    data-testid="embedding-model-select"
+                  >
+                    <option value="">-- 选择 Embedding 模型 --</option>
+                    {embModel && !hasCurrentInList && (
+                      <option value={embModel}>{embModel}（未在列表）</option>
+                    )}
+                    {embRecommended.length > 0 ? (
+                      <>
+                        <optgroup label="推荐 Embedding 模型">
+                          {embRecommended.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.displayName && m.displayName !== m.id
+                                ? `${m.id} (${m.displayName})`
+                                : m.id}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {embOthers.length > 0 && (
+                          <optgroup label="其他模型">
+                            {embOthers.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.displayName && m.displayName !== m.id
+                                  ? `${m.id} (${m.displayName})`
+                                  : m.id}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </>
+                    ) : (
+                      embModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.displayName && m.displayName !== m.id
+                            ? `${m.id} (${m.displayName})`
+                            : m.id}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                ) : (
+                  <input
+                    className="nf-input font-mono-data min-w-[14rem] max-w-md flex-1 px-3 py-1.5 text-xs"
+                    placeholder="例如：BAAI/bge-m3 / gemini-embedding-001 / text-embedding-3-small"
+                    value={embModel}
+                    onChange={(e) => setEmbModel(e.target.value)}
+                    data-testid="embedding-model-input"
+                  />
+                )}
+                {embModels.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="toggle-embedding-model-manual"
+                    className="nf-btn-secondary inline-flex shrink-0 items-center gap-1 px-2 py-1.5 text-xs"
+                    title={manualEmbedding ? '切换回下拉列表选择' : '切换为手动输入'}
+                    onClick={() => setManualEmbedding((prev) => !prev)}
+                  >
+                    {manualEmbedding ? <ListFilter size={12} /> : <Pencil size={12} />}
+                    {manualEmbedding ? '列表选择' : '手动输入'}
+                  </button>
+                )}
+              </>
+            );
+          })()}
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={!embProviderId || !embModel.trim()}
+              onClick={() =>
+                void handleSaveEmbedding({
+                  providerId: embProviderId,
+                  model: embModel.trim()
+                })
+              }
+              data-testid="save-embedding-btn"
+              className="nf-btn-primary px-3.5 py-1.5 text-xs"
+            >
+              启用 Mode A 混合检索
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveEmbedding(null)}
+              data-testid="clear-embedding-btn"
+              className="nf-btn-secondary px-3.5 py-1.5 text-xs"
+            >
+              清除并降级 Mode B
+            </button>
+          </div>
         </div>
         {embeddingProviders.length === 0 && (
           <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -1062,131 +1313,314 @@ export function FactoryView() {
 
       {/* 5-Role Routing */}
       <section className="nf-panel space-y-4 p-5">
-        <div className="flex items-center gap-2">
-          <Cpu size={16} style={{ color: 'var(--accent)' }} />
-          <h2 className="font-serif-prose text-base font-semibold">
-            五大 Agent 角色模型路由（主备自动降级）
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Cpu size={16} style={{ color: 'var(--accent)' }} />
+            <h2 className="font-serif-prose text-base font-semibold">
+              五大 Agent 角色模型路由（主备自动降级）
+            </h2>
+          </div>
+          <button
+            type="button"
+            data-testid="fetch-all-models-btn"
+            disabled={isFetchingAllModels || !providers.some((p) => p.isEnabled)}
+            onClick={() => void handleFetchAllModels()}
+            className="nf-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          >
+            <RotateCw size={12} className={isFetchingAllModels ? 'animate-spin' : undefined} />
+            {isFetchingAllModels ? '正在获取模型...' : '获取全部模型'}
+          </button>
         </div>
 
         <div className="space-y-2.5">
           {AGENT_ROLES.map(({ role, label, hint }) => {
             const draft = routeDrafts[role];
             const testRes = testResults[role];
+            const primaryModels = draft.primaryProviderId
+              ? (modelsByProvider[draft.primaryProviderId] ?? [])
+              : [];
+            const fallbackModels = draft.fallbackProviderId
+              ? (modelsByProvider[draft.fallbackProviderId] ?? [])
+              : [];
+            const primaryProvEnabled = providers.some(
+              (p) => p.id === draft.primaryProviderId && p.isEnabled
+            );
+            const fallbackProvEnabled = providers.some(
+              (p) => p.id === draft.fallbackProviderId && p.isEnabled
+            );
+            const isPrimaryLoading = Boolean(loadingModelsByProvider[draft.primaryProviderId]);
+            const isFallbackLoading = Boolean(loadingModelsByProvider[draft.fallbackProviderId]);
+            const showPrimarySelect = primaryModels.length > 0 && !manualPrimary[role];
+            const showFallbackSelect =
+              Boolean(draft.fallbackProviderId) &&
+              fallbackModels.length > 0 &&
+              !manualFallback[role];
+            const primaryInList = primaryModels.some((m) => m.id === draft.primaryModel);
+            const fallbackInList = fallbackModels.some((m) => m.id === draft.fallbackModel);
             return (
               <div
                 key={role}
-                className="grid items-center gap-2 rounded-lg border p-3 xl:grid-cols-[11rem_1.2fr_1fr_6.5rem_auto]"
+                className="grid gap-2.5 rounded-lg border p-3 xl:grid-cols-[9.5rem_minmax(0,1fr)_auto] xl:items-center"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
               >
                 <div>
                   <div className="text-xs font-semibold">{label}</div>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{hint}</div>
                 </div>
-                <div className="flex gap-1.5">
-                  <select
-                    className="nf-input w-28 px-2 py-1 text-xs"
-                    value={draft.primaryProviderId}
-                    onChange={(e) =>
-                      setRouteDrafts((p) => ({
-                        ...p,
-                        [role]: { ...p[role], primaryProviderId: e.target.value }
-                      }))
-                    }
-                  >
-                    <option value="">主供应商</option>
-                    {providers.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                  <input
-                    className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
-                    placeholder="如 deepseek-flash / deepseek-v4-pro"
-                    value={draft.primaryModel}
-                    onChange={(e) =>
-                      setRouteDrafts((p) => ({
-                        ...p,
-                        [role]: { ...p[role], primaryModel: e.target.value }
-                      }))
-                    }
-                  />
-                </div>
-                <div className="flex gap-1.5">
-                  <select
-                    className="nf-input w-28 px-2 py-1 text-xs"
-                    value={draft.fallbackProviderId}
-                    onChange={(e) =>
-                      setRouteDrafts((p) => ({
-                        ...p,
-                        [role]: { ...p[role], fallbackProviderId: e.target.value }
-                      }))
-                    }
-                  >
-                    <option value="">备选（可选）</option>
-                    {providers.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                  <input
-                    className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
-                    placeholder="备选模型名"
-                    value={draft.fallbackModel}
-                    onChange={(e) =>
-                      setRouteDrafts((p) => ({
-                        ...p,
-                        [role]: { ...p[role], fallbackModel: e.target.value }
-                      }))
-                    }
-                  />
-                </div>
-                <select
-                  aria-label={`${role} 思考强度`}
-                  data-testid={`route-thinking-${role}`}
-                  className="nf-input px-2 py-1 text-xs"
-                  value={draft.primaryThinkingMode}
-                  onChange={(e) =>
-                    setRouteDrafts((p) => ({
-                      ...p,
-                      [role]: {
-                        ...p[role],
-                        primaryThinkingMode: e.target.value as ThinkingModeValue
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className="w-4 shrink-0 text-center text-[10px] font-semibold"
+                      style={{ color: 'var(--accent-text)' }}
+                    >
+                      主
+                    </span>
+                    <select
+                      data-testid={`route-primary-provider-${role}`}
+                      title={
+                        providers.find((p) => p.id === draft.primaryProviderId)?.name ?? '主供应商'
                       }
-                    }))
-                  }
-                >
-                  <option value="">思考: 默认</option>
-                  <option value="off">思考: 关闭</option>
-                  <option value="on">思考: 开启</option>
-                  <option value="minimal">minimal</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="xhigh">xhigh</option>
-                </select>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid={`test-route-${role}`}
-                    className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
-                    onClick={() => void handleTestRoute(role)}
+                      className="nf-input w-44 shrink-0 px-2 py-1 text-xs"
+                      value={draft.primaryProviderId}
+                      onChange={(e) => {
+                        const nextProviderId = e.target.value;
+                        setManualPrimary((prev) => ({ ...prev, [role]: false }));
+                        setRouteDrafts((p) => ({
+                          ...p,
+                          [role]: { ...p[role], primaryProviderId: nextProviderId }
+                        }));
+                      }}
+                    >
+                      <option value="">主供应商</option>
+                      {providers.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                    {showPrimarySelect ? (
+                      <select
+                        aria-label={`${role} 主模型`}
+                        title={draft.primaryModel || '选择主模型'}
+                        data-testid={`route-primary-model-select-${role}`}
+                        className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
+                        value={draft.primaryModel}
+                        onChange={(e) =>
+                          setRouteDrafts((p) => ({
+                            ...p,
+                            [role]: { ...p[role], primaryModel: e.target.value }
+                          }))
+                        }
+                      >
+                        {!draft.primaryModel && <option value="">-- 选择模型 --</option>}
+                        {draft.primaryModel && !primaryInList && (
+                          <option value={draft.primaryModel}>
+                            {draft.primaryModel}（未在列表）
+                          </option>
+                        )}
+                        {primaryModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName && m.displayName !== m.id
+                              ? `${m.id} (${m.displayName})`
+                              : m.id}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        data-testid={`route-primary-model-input-${role}`}
+                        className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
+                        placeholder="点击右侧按钮获取模型或手动输入"
+                        value={draft.primaryModel}
+                        onChange={(e) =>
+                          setRouteDrafts((p) => ({
+                            ...p,
+                            [role]: { ...p[role], primaryModel: e.target.value }
+                          }))
+                        }
+                      />
+                    )}
+                    <button
+                      type="button"
+                      data-testid={`fetch-primary-models-${role}`}
+                      title="从主供应商获取模型列表"
+                      aria-label={`获取 ${role} 主供应商模型`}
+                      disabled={!draft.primaryProviderId || !primaryProvEnabled || isPrimaryLoading}
+                      className="nf-btn-secondary shrink-0 p-1.5"
+                      onClick={() =>
+                        void handleFetchModels(draft.primaryProviderId, { kind: 'primary', role })
+                      }
+                    >
+                      <RotateCw size={12} className={isPrimaryLoading ? 'animate-spin' : undefined} />
+                    </button>
+                    {primaryModels.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid={`toggle-primary-manual-${role}`}
+                        title={manualPrimary[role] ? '切换为下拉列表选择' : '切换为手动输入'}
+                        aria-label={`切换 ${role} 主模型输入模式`}
+                        className="nf-btn-secondary shrink-0 p-1.5"
+                        onClick={() =>
+                          setManualPrimary((prev) => ({ ...prev, [role]: !prev[role] }))
+                        }
+                      >
+                        {manualPrimary[role] ? <ListFilter size={12} /> : <Pencil size={12} />}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className="w-4 shrink-0 text-center text-[10px]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      备
+                    </span>
+                    <select
+                      data-testid={`route-fallback-provider-${role}`}
+                      title={
+                        providers.find((p) => p.id === draft.fallbackProviderId)?.name ?? '备选供应商'
+                      }
+                      className="nf-input w-44 shrink-0 px-2 py-1 text-xs"
+                      value={draft.fallbackProviderId}
+                      onChange={(e) => {
+                        const nextProviderId = e.target.value;
+                        setManualFallback((prev) => ({ ...prev, [role]: false }));
+                        setRouteDrafts((p) => ({
+                          ...p,
+                          [role]: {
+                            ...p[role],
+                            fallbackProviderId: nextProviderId,
+                            ...(nextProviderId === '' ? { fallbackModel: '' } : {})
+                          }
+                        }));
+                      }}
+                    >
+                      <option value="">备选 (无)</option>
+                      {providers.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                    {showFallbackSelect ? (
+                      <select
+                        aria-label={`${role} 备选模型`}
+                        title={draft.fallbackModel || '选择备选模型'}
+                        data-testid={`route-fallback-model-select-${role}`}
+                        className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
+                        value={draft.fallbackModel}
+                        onChange={(e) =>
+                          setRouteDrafts((p) => ({
+                            ...p,
+                            [role]: { ...p[role], fallbackModel: e.target.value }
+                          }))
+                        }
+                      >
+                        <option value="">-- 不设置备选模型 --</option>
+                        {draft.fallbackModel && !fallbackInList && (
+                          <option value={draft.fallbackModel}>
+                            {draft.fallbackModel}（未在列表）
+                          </option>
+                        )}
+                        {fallbackModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName && m.displayName !== m.id
+                              ? `${m.id} (${m.displayName})`
+                              : m.id}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        data-testid={`route-fallback-model-input-${role}`}
+                        className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
+                        placeholder={draft.fallbackProviderId ? '获取模型或手动输入' : '备选模型名（可选）'}
+                        value={draft.fallbackModel}
+                        onChange={(e) =>
+                          setRouteDrafts((p) => ({
+                            ...p,
+                            [role]: { ...p[role], fallbackModel: e.target.value }
+                          }))
+                        }
+                      />
+                    )}
+                    {draft.fallbackProviderId && (
+                      <button
+                        type="button"
+                        data-testid={`fetch-fallback-models-${role}`}
+                        title="从备选供应商获取模型列表"
+                        aria-label={`获取 ${role} 备选供应商模型`}
+                        disabled={!fallbackProvEnabled || isFallbackLoading}
+                        className="nf-btn-secondary shrink-0 p-1.5"
+                        onClick={() =>
+                          void handleFetchModels(draft.fallbackProviderId, { kind: 'fallback', role })
+                        }
+                      >
+                        <RotateCw size={12} className={isFallbackLoading ? 'animate-spin' : undefined} />
+                      </button>
+                    )}
+                    {draft.fallbackProviderId && fallbackModels.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid={`toggle-fallback-manual-${role}`}
+                        title={manualFallback[role] ? '切换为下拉列表选择' : '切换为手动输入'}
+                        aria-label={`切换 ${role} 备选模型输入模式`}
+                        className="nf-btn-secondary shrink-0 p-1.5"
+                        onClick={() =>
+                          setManualFallback((prev) => ({ ...prev, [role]: !prev[role] }))
+                        }
+                      >
+                        {manualFallback[role] ? <ListFilter size={12} /> : <Pencil size={12} />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-1.5 xl:w-36 xl:flex-col xl:items-stretch">
+                  <select
+                    aria-label={`${role} 思考强度`}
+                    data-testid={`route-thinking-${role}`}
+                    className="nf-input px-2 py-1 text-xs"
+                    value={draft.primaryThinkingMode}
+                    onChange={(e) =>
+                      setRouteDrafts((p) => ({
+                        ...p,
+                        [role]: {
+                          ...p[role],
+                          primaryThinkingMode: e.target.value as ThinkingModeValue
+                        }
+                      }))
+                    }
                   >
-                    <Wifi size={12} />
-                    测试
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={`save-route-${role}`}
-                    className="nf-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
-                    onClick={() => void handleSaveRoute(role)}
-                  >
-                    <Save size={12} />
-                    保存
-                  </button>
+                    <option value="">思考: 默认</option>
+                    <option value="off">思考: 关闭</option>
+                    <option value="on">思考: 开启</option>
+                    <option value="minimal">minimal</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="xhigh">xhigh</option>
+                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid={`test-route-${role}`}
+                      className="nf-btn-secondary inline-flex flex-1 items-center justify-center gap-1 px-2.5 py-1 text-xs"
+                      onClick={() => void handleTestRoute(role)}
+                    >
+                      <Wifi size={12} />
+                      测试
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`save-route-${role}`}
+                      className="nf-btn-primary inline-flex flex-1 items-center justify-center gap-1 px-2.5 py-1 text-xs"
+                      onClick={() => void handleSaveRoute(role)}
+                    >
+                      <Save size={12} />
+                      保存
+                    </button>
+                  </div>
                 </div>
                 {testRes && (
                   <div
                     data-testid={`test-route-result-${role}`}
-                    className="font-mono-data text-[11px] xl:col-span-5"
+                    className="font-mono-data text-[11px] xl:col-span-3"
                     style={{ color: testRes.ok ? 'var(--status-ok)' : 'var(--status-danger)' }}
                   >
                     {testRes.text}

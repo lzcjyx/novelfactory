@@ -773,6 +773,10 @@ export const TestConnectionInputSchema = z.object({
   binding: ModelBindingSchema
 });
 
+export const ListModelsInputSchema = z.object({
+  providerId: z.string().trim().min(1)
+});
+
 export const SavePricingInputSchema = z.object({
   providerType: ProviderTypeSchema,
   modelPattern: z.string().min(1),

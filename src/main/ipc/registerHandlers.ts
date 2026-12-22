@@ -20,6 +20,7 @@ import {
   ImportV2JsonInputSchema,
   ImportV2PngInputSchema,
   ListChaptersByVolumeInputSchema,
+  ListModelsInputSchema,
   OpenBookInputSchema,
   PartialRewriteInputSchema,
   PausePipelineInputSchema,
@@ -688,6 +689,10 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.AI_TEST_CONNECTION, async (payload) => {
     const input = TestConnectionInputSchema.parse(payload);
     return requireModelRouter().testConnection(input.binding);
+  });
+  handleSafe(IPC_CHANNELS.AI_LIST_MODELS, async (payload) => {
+    const input = ListModelsInputSchema.parse(payload);
+    return requireModelRouter().listModels(input.providerId);
   });
   handleSafe(IPC_CHANNELS.AI_LIST_PRICING, () => requireGlobalRepo().listPricing());
   handleSafe(IPC_CHANNELS.AI_SAVE_PRICING, (payload) => {

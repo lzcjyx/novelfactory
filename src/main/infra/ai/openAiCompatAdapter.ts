@@ -25,16 +25,25 @@ import type {
   PricingLookupPort,
   ProviderRuntimeConfig
 } from '@main/domain/ports';
-import { DEFAULT_PROVIDER_ENDPOINTS } from '@shared/contracts/ai';
 import type {
   ModelBinding,
+  ProviderModelInfo,
   ProviderType,
   ThinkingOptions,
   TokenUsage
 } from '@shared/types/domain';
+import {
+  DEFAULT_PROVIDER_ENDPOINTS,
+  isLikelyEmbeddingModel
+} from '@shared/contracts/ai';
 import { AiGatewayError, classifyAiError } from './errors';
 import { parseAndValidateStructuredJson } from './jsonRepair';
 import { calculateUsageCostUsd } from './pricing';
+
+export interface OpenAICompatModelEntry {
+  id: string;
+  owned_by?: string;
+}
 
 export interface OpenAICompatClientLike {
   chat: {
@@ -54,6 +63,11 @@ export interface OpenAICompatClientLike {
       body: EmbeddingCreateParams,
       options?: OpenAIRequestOptions
     ): Promise<CreateEmbeddingResponse>;
+  };
+  models?: {
+    list(
+      options?: OpenAIRequestOptions
+    ): PromiseLike<{ data?: OpenAICompatModelEntry[] } | AsyncIterable<OpenAICompatModelEntry>>;
   };
 }
 
@@ -601,6 +615,85 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
         providerId: provider.id,
         model: binding.model,
         abortSignal: request.abortSignal,
+        treatUnabortedAbortAsTimeout: true,
+        secretsToRedact: [provider.apiKey]
+      });
+    }
+  }
+
+  async listModels(
+    provider: ProviderRuntimeConfig,
+    abortSignal?: AbortSignal
+  ): Promise<ProviderModelInfo[]> {
+    try {
+      const client = this.clientFactory(provider);
+      if (!client.models?.list) {
+        throw new AiGatewayError(
+          `Provider "${provider.id}" (${provider.providerType}) client does not support listing models.`,
+          {
+            code: 'UNSUPPORTED_OPERATION',
+            retryable: false,
+            providerId: provider.id
+          }
+        );
+      }
+
+      const rawResponse = await client.models.list(
+        abortSignal ? { signal: abortSignal } : undefined
+      );
+      const rawEntries: OpenAICompatModelEntry[] = [];
+      const MAX_MODELS = 5000;
+
+      if (rawResponse && typeof rawResponse === 'object') {
+        const iterable = rawResponse as Partial<AsyncIterable<OpenAICompatModelEntry>>;
+        if (typeof iterable[Symbol.asyncIterator] === 'function') {
+          for await (const entry of iterable as AsyncIterable<OpenAICompatModelEntry>) {
+            if (abortSignal?.aborted) {
+              throw new AiGatewayError('AI model listing aborted by caller.', {
+                code: 'ABORTED',
+                retryable: false,
+                providerId: provider.id
+              });
+            }
+            rawEntries.push(entry);
+            if (rawEntries.length >= MAX_MODELS) {
+              break;
+            }
+          }
+        } else if (Array.isArray((rawResponse as { data?: unknown }).data)) {
+          for (const entry of (rawResponse as { data: OpenAICompatModelEntry[] }).data) {
+            rawEntries.push(entry);
+            if (rawEntries.length >= MAX_MODELS) {
+              break;
+            }
+          }
+        }
+      }
+
+      const seen = new Map<string, ProviderModelInfo>();
+      for (const entry of rawEntries) {
+        const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
+        if (!id || seen.has(id)) {
+          continue;
+        }
+        const ownedBy =
+          typeof entry.owned_by === 'string' && entry.owned_by.trim()
+            ? entry.owned_by.trim()
+            : undefined;
+        seen.set(id, {
+          id,
+          ...(ownedBy ? { ownedBy } : {}),
+          isEmbedding: isLikelyEmbeddingModel(id)
+        });
+      }
+
+      return [...seen.values()].sort((a, b) =>
+        a.id.localeCompare(b.id, undefined, { sensitivity: 'base' })
+      );
+    } catch (err) {
+      throw classifyAiError(err, {
+        providerId: provider.id,
+        abortSignal,
         treatUnabortedAbortAsTimeout: true,
         secretsToRedact: [provider.apiKey]
       });

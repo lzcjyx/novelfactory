@@ -478,4 +478,141 @@ describe('OpenAICompatAdapter (DeepSeek / OpenAI / Ollama)', () => {
       expect(gw.rawPreview).toContain('REDACTED');
     }
   });
+
+  it('lists, deduplicates, sorts, and classifies models over real HTTP and handles errors/fallbacks', async () => {
+    let authHeaderSeen = '';
+    const server = createServer((req, res) => {
+      authHeaderSeen = String(req.headers.authorization ?? '');
+      if (req.method === 'GET' && req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [
+              { id: 'gpt-6.1-sol', object: 'model', owned_by: 'openai' },
+              { id: 'gpt-6.1-sol', object: 'model', owned_by: 'duplicate' },
+              { id: 'BAAI/bge-m3', object: 'model', owned_by: 'baai' },
+              { id: 'BAAI/bge-reranker-v2-m3', object: 'model', owned_by: 'baai' },
+              { id: 'text-embedding-3-small', object: 'model', owned_by: 'openai' },
+              { id: '   ', object: 'model', owned_by: 'blank' },
+              { id: 123, object: 'model' }
+            ]
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not Found');
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        throw new Error('Failed to bind local test server');
+      }
+
+      const adapter = new OpenAICompatAdapter();
+      const models = await adapter.listModels({
+        ...OPENAI_PROVIDER,
+        providerType: 'openai_compatible',
+        baseUrl: `http://127.0.0.1:${address.port}/v1`
+      });
+
+      expect(authHeaderSeen).toBe(`Bearer ${OPENAI_PROVIDER.apiKey}`);
+      expect(models).toEqual([
+        { id: 'BAAI/bge-m3', ownedBy: 'baai', isEmbedding: true },
+        { id: 'BAAI/bge-reranker-v2-m3', ownedBy: 'baai', isEmbedding: false },
+        { id: 'gpt-6.1-sol', ownedBy: 'openai', isEmbedding: false },
+        { id: 'text-embedding-3-small', ownedBy: 'openai', isEmbedding: true }
+      ]);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // AsyncIterable paginated mock + boundary checks for isLikelyEmbeddingModel + in-loop abort + missing models.list + 401 secret redaction
+    const iterableAdapter = new OpenAICompatAdapter({
+      clientFactory: () => ({
+        chat: { completions: { create: async () => { throw new Error('unused'); } } } as never,
+        embeddings: { create: async () => { throw new Error('unused'); } },
+        models: {
+          list: async () => {
+            async function* gen() {
+              yield { id: 'z-model', owned_by: 'org' };
+              yield { id: 'a-embedding', owned_by: 'org' };
+              yield { id: 'my-subge-v1', owned_by: 'org' };
+              yield { id: 'cm3e-chat', owned_by: 'org' };
+              yield { id: 'bigte-chat', owned_by: 'org' };
+              yield { id: 'intfloat/multilingual-e5-large', owned_by: 'intfloat' };
+            }
+            return gen();
+          }
+        }
+      })
+    });
+    const iterModels = await iterableAdapter.listModels(OPENAI_PROVIDER);
+    const byId = new Map(iterModels.map((m) => [m.id, m.isEmbedding]));
+    expect(byId.get('a-embedding')).toBe(true);
+    expect(byId.get('intfloat/multilingual-e5-large')).toBe(true);
+    expect(byId.get('my-subge-v1')).toBe(false);
+    expect(byId.get('cm3e-chat')).toBe(false);
+    expect(byId.get('bigte-chat')).toBe(false);
+    expect(byId.get('z-model')).toBe(false);
+
+    const abortController = new AbortController();
+    const abortingIterableAdapter = new OpenAICompatAdapter({
+      clientFactory: () => ({
+        chat: { completions: { create: async () => { throw new Error('unused'); } } } as never,
+        embeddings: { create: async () => { throw new Error('unused'); } },
+        models: {
+          list: async () => {
+            async function* gen() {
+              yield { id: 'first-model' };
+              abortController.abort();
+              yield { id: 'second-model' };
+            }
+            return gen();
+          }
+        }
+      })
+    });
+    await expect(
+      abortingIterableAdapter.listModels(OPENAI_PROVIDER, abortController.signal)
+    ).rejects.toMatchObject({
+      code: 'ABORTED',
+      retryable: false
+    });
+
+    const unsupportedAdapter = new OpenAICompatAdapter({
+      clientFactory: () => ({
+        chat: { completions: { create: async () => { throw new Error('unused'); } } } as never,
+        embeddings: { create: async () => { throw new Error('unused'); } }
+      })
+    });
+    await expect(unsupportedAdapter.listModels(OPENAI_PROVIDER)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_OPERATION',
+      retryable: false
+    });
+
+    const authFailAdapter = new OpenAICompatAdapter({
+      clientFactory: () => ({
+        chat: { completions: { create: async () => { throw new Error('unused'); } } } as never,
+        embeddings: { create: async () => { throw new Error('unused'); } },
+        models: {
+          list: async () => {
+            throw Object.assign(new Error(`Denied ${OPENAI_PROVIDER.apiKey}`), { status: 401 });
+          }
+        }
+      })
+    });
+    try {
+      await authFailAdapter.listModels(OPENAI_PROVIDER);
+      expect.unreachable('Expected AUTH_ERROR');
+    } catch (err) {
+      expect(err).toBeInstanceOf(AiGatewayError);
+      expect((err as AiGatewayError).code).toBe('AUTH_ERROR');
+      expect((err as AiGatewayError).message).not.toContain(OPENAI_PROVIDER.apiKey!);
+    }
+  });
 });

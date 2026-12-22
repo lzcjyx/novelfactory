@@ -7,6 +7,9 @@ import {
   type GenerateContentConfig,
   type GenerateContentParameters,
   type GenerateContentResponse,
+  type ListModelsParameters,
+  type Model as GeminiModelInfo,
+  type Pager,
   type ThinkingConfig
 } from '@google/genai';
 import { z } from 'zod';
@@ -22,8 +25,10 @@ import type {
   PricingLookupPort,
   ProviderRuntimeConfig
 } from '@main/domain/ports';
+import { isLikelyEmbeddingModel } from '@shared/contracts/ai';
 import type {
   ModelBinding,
+  ProviderModelInfo,
   ProviderType,
   ThinkingLevelOption,
   ThinkingOptions,
@@ -41,6 +46,7 @@ export interface GeminiModelsClient {
     params: GenerateContentParameters
   ): Promise<AsyncIterable<GenerateContentResponse>>;
   embedContent(params: EmbedContentParameters): Promise<EmbedContentResponse>;
+  list?(params?: ListModelsParameters): Promise<Pager<GeminiModelInfo>>;
 }
 
 export interface GeminiClientLike {
@@ -775,6 +781,96 @@ export class GeminiAdapter implements AiProviderAdapterPort {
         providerId: provider.id,
         model: binding.model,
         abortSignal: request.abortSignal,
+        treatUnabortedAbortAsTimeout: true,
+        secretsToRedact: [provider.apiKey]
+      });
+    }
+  }
+
+  async listModels(
+    provider: ProviderRuntimeConfig,
+    abortSignal?: AbortSignal
+  ): Promise<ProviderModelInfo[]> {
+    try {
+      const client = this.clientFactory(provider);
+      if (!client.models.list) {
+        throw new AiGatewayError(
+          `Gemini provider "${provider.id}" client does not support listing models.`,
+          {
+            code: 'UNSUPPORTED_OPERATION',
+            retryable: false,
+            providerId: provider.id
+          }
+        );
+      }
+
+      const pager = await client.models.list({
+        config: {
+          pageSize: 100,
+          ...(abortSignal ? { abortSignal } : {})
+        }
+      });
+
+      const seen = new Map<string, ProviderModelInfo>();
+      const MAX_MODELS = 1000;
+      let count = 0;
+
+      for await (const model of pager) {
+        if (abortSignal?.aborted) {
+          throw new AiGatewayError('AI model listing aborted by caller.', {
+            code: 'ABORTED',
+            retryable: false,
+            providerId: provider.id
+          });
+        }
+        count += 1;
+        const rawName = typeof model?.name === 'string' ? model.name.trim() : '';
+        const id = rawName.replace(/^models\//, '').trim();
+        if (!id || seen.has(id)) {
+          if (count >= MAX_MODELS) break;
+          continue;
+        }
+        const actions = Array.isArray(model?.supportedActions)
+          ? model.supportedActions
+          : [];
+        if (
+          actions.length > 0 &&
+          !actions.includes('generateContent') &&
+          !actions.includes('embedContent')
+        ) {
+          if (count >= MAX_MODELS) break;
+          continue;
+        }
+        const displayName =
+          typeof model?.displayName === 'string' &&
+          model.displayName.trim() &&
+          model.displayName.trim() !== id
+            ? model.displayName.trim()
+            : undefined;
+        const isEmbedding =
+          actions.length > 0
+            ? actions.includes('embedContent') &&
+              !actions.includes('generateContent')
+            : isLikelyEmbeddingModel(id);
+
+        seen.set(id, {
+          id,
+          ...(displayName ? { displayName } : {}),
+          isEmbedding
+        });
+
+        if (count >= MAX_MODELS) {
+          break;
+        }
+      }
+
+      return [...seen.values()].sort((a, b) =>
+        a.id.localeCompare(b.id, undefined, { sensitivity: 'base' })
+      );
+    } catch (err) {
+      throw classifyAiError(err, {
+        providerId: provider.id,
+        abortSignal,
         treatUnabortedAbortAsTimeout: true,
         secretsToRedact: [provider.apiKey]
       });

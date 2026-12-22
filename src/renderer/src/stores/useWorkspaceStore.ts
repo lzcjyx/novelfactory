@@ -6,9 +6,11 @@ import type {
   ChapterRecord,
   ChapterVersionRecord,
   EmbeddingBindingStatus,
+  ModelListSummary,
   ModelPricing,
   PipelineRunRecord,
   PipelineStage,
+  ProviderModelInfo,
   ProviderProfileMeta,
   ProviderType,
   UsageLogRecord
@@ -47,6 +49,10 @@ function startOfTodayMs(): number {
   return now.getTime();
 }
 
+const modelFetchSeqByProvider = new Map<string, number>();
+
+export type ModelListResult = ModelListSummary & { stale?: boolean };
+
 interface WorkspaceState {
   // Library & active book
   books: BookIndexRecord[];
@@ -64,6 +70,9 @@ interface WorkspaceState {
 
   // Global AI / Factory metadata
   providers: ProviderProfileMeta[];
+  modelsByProvider: Record<string, ProviderModelInfo[]>;
+  loadingModelsByProvider: Record<string, boolean>;
+  modelFetchErrorByProvider: Record<string, string | null>;
   routes: AgentRouteConfig[];
   pricing: Array<{
     providerType: ProviderType;
@@ -99,6 +108,8 @@ interface WorkspaceState {
   refreshChapterDetail: (chapterId?: string) => Promise<void>;
   selectCharacter: (characterId: string | null) => void;
   refreshAiConfig: () => Promise<void>;
+  fetchProviderModels: (providerId: string) => Promise<ModelListResult>;
+  clearProviderModels: (providerId: string) => void;
   refreshUsage: () => Promise<void>;
   clearStreamingLogs: () => void;
   subscribePipelineEvents: () => () => void;
@@ -119,6 +130,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   isLoadingChapter: false,
 
   providers: [],
+  modelsByProvider: {},
+  loadingModelsByProvider: {},
+  modelFetchErrorByProvider: {},
   routes: [],
   pricing: [],
   embeddingStatus: null,
@@ -309,6 +323,84 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       bridge.getEmbeddingBinding()
     ]);
     set({ providers, routes, pricing, embeddingStatus });
+  },
+
+  fetchProviderModels: async (providerId) => {
+    const bridge = window.novelFactory;
+    if (!bridge) {
+      return {
+        ok: false,
+        providerId,
+        models: [],
+        latencyMs: 0,
+        errorCode: 'NO_BRIDGE',
+        errorMessage: 'Preload bridge 未注入。'
+      };
+    }
+    const requestSeq = (modelFetchSeqByProvider.get(providerId) ?? 0) + 1;
+    modelFetchSeqByProvider.set(providerId, requestSeq);
+    set((state) => ({
+      loadingModelsByProvider: { ...state.loadingModelsByProvider, [providerId]: true },
+      modelFetchErrorByProvider: { ...state.modelFetchErrorByProvider, [providerId]: null }
+    }));
+    try {
+      const res = await bridge.listModels({ providerId });
+      if (modelFetchSeqByProvider.get(providerId) !== requestSeq) {
+        return { ...res, stale: true };
+      }
+      if (res.ok) {
+        set((state) => ({
+          modelsByProvider: { ...state.modelsByProvider, [providerId]: res.models },
+          loadingModelsByProvider: { ...state.loadingModelsByProvider, [providerId]: false },
+          modelFetchErrorByProvider: { ...state.modelFetchErrorByProvider, [providerId]: null }
+        }));
+      } else {
+        set((state) => ({
+          loadingModelsByProvider: { ...state.loadingModelsByProvider, [providerId]: false },
+          modelFetchErrorByProvider: {
+            ...state.modelFetchErrorByProvider,
+            [providerId]: res.errorMessage ?? res.errorCode ?? '获取模型失败'
+          }
+        }));
+      }
+      return res;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const isStale = modelFetchSeqByProvider.get(providerId) !== requestSeq;
+      if (!isStale) {
+        set((state) => ({
+          loadingModelsByProvider: { ...state.loadingModelsByProvider, [providerId]: false },
+          modelFetchErrorByProvider: { ...state.modelFetchErrorByProvider, [providerId]: msg }
+        }));
+      }
+      return {
+        ok: false,
+        providerId,
+        models: [],
+        latencyMs: 0,
+        errorCode: 'IPC_ERROR',
+        errorMessage: msg,
+        ...(isStale ? { stale: true } : {})
+      };
+    }
+  },
+
+  clearProviderModels: (providerId) => {
+    const nextSeq = (modelFetchSeqByProvider.get(providerId) ?? 0) + 1;
+    modelFetchSeqByProvider.set(providerId, nextSeq);
+    set((state) => {
+      const nextModels = { ...state.modelsByProvider };
+      const nextLoading = { ...state.loadingModelsByProvider };
+      const nextErrors = { ...state.modelFetchErrorByProvider };
+      delete nextModels[providerId];
+      delete nextLoading[providerId];
+      delete nextErrors[providerId];
+      return {
+        modelsByProvider: nextModels,
+        loadingModelsByProvider: nextLoading,
+        modelFetchErrorByProvider: nextErrors
+      };
+    });
   },
 
   refreshUsage: async () => {

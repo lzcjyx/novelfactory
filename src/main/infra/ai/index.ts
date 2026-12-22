@@ -31,7 +31,8 @@ export {
 export {
   OpenAICompatAdapter,
   type OpenAICompatClientFactory,
-  type OpenAICompatClientLike
+  type OpenAICompatClientLike,
+  type OpenAICompatModelEntry
 } from './openAiCompatAdapter';
 export {
   ModelRouter,

@@ -5,6 +5,7 @@ import {
   CreateChapterInputSchema,
   CreateVolumeInputSchema,
   ExportManuscriptInputSchema,
+  ListModelsInputSchema,
   PartialRewriteInputSchema,
   PipelineStreamEventSchema,
   ResumePipelineInputSchema,
@@ -115,6 +116,9 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
     expect(
       CreateChapterInputSchema.parse({ bookId: 'b1', volumeId: 'v1', title: '第一章' }).title
     ).toBe('第一章');
+    expect(() => ListModelsInputSchema.parse({ providerId: '' })).toThrow();
+    expect(() => ListModelsInputSchema.parse({ providerId: '   ' })).toThrow();
+    expect(ListModelsInputSchema.parse({ providerId: '  proxy-1  ' }).providerId).toBe('proxy-1');
   });
 
   it('supports ai:getEmbeddingBinding and ai:saveEmbeddingBinding fallback path cleanly', async () => {
@@ -479,5 +483,34 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
     // Zod validation rejects malformed IPC input before invoking business service
     const pingHandler = registeredHandlers.get(IPC_CHANNELS.HEALTH_PING)!;
     await expect(pingHandler({}, { clientTime: -5 })).rejects.toThrow();
+
+    // AI_LIST_MODELS validates input and delegates to ModelRouter.listModels
+    const listModelsSpy = vi.fn(async (providerId: string) => ({
+      ok: true,
+      providerId,
+      models: [{ id: 'gpt-6.1-sol', isEmbedding: false }],
+      latencyMs: 12
+    }));
+    registerIpcHandlers({
+      healthService: new HealthService({
+        clock: { nowMs: () => 123 },
+        runtime: {
+          getVersions: () => ({ electronVersion: '45.0.0', nodeVersion: '24.0.0', platform: 'win32' }),
+          getAppMeta: () => ({ name: 'AI Novel Factory', version: '0.1.0', isPackaged: false })
+        }
+      }),
+      globalRepo: fakeGlobalRepo as never,
+      modelRouter: { listModels: listModelsSpy } as never
+    });
+    const listModelsHandler = registeredHandlers.get(IPC_CHANNELS.AI_LIST_MODELS)!;
+    await expect(listModelsHandler({}, { providerId: '' })).rejects.toThrow();
+    await expect(listModelsHandler({}, { providerId: '   ' })).rejects.toThrow();
+    const listRes = (await listModelsHandler({}, { providerId: '  p1  ' })) as {
+      ok: boolean;
+      models: Array<{ id: string }>;
+    };
+    expect(listModelsSpy).toHaveBeenCalledWith('p1');
+    expect(listRes.ok).toBe(true);
+    expect(listRes.models[0]?.id).toBe('gpt-6.1-sol');
   });
 });

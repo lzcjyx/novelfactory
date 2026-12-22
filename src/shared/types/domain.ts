@@ -525,6 +525,22 @@ export interface ConnectionTestSummary {
   errorCode?: string;
 }
 
+export interface ProviderModelInfo {
+  id: string;
+  displayName?: string;
+  ownedBy?: string;
+  isEmbedding?: boolean;
+}
+
+export interface ModelListSummary {
+  ok: boolean;
+  providerId: string;
+  models: ProviderModelInfo[];
+  latencyMs: number;
+  errorMessage?: string;
+  errorCode?: string;
+}
+
 export interface EmbeddingBindingStatus {
   binding: ModelBinding | null;
   effectiveMode: RetrievalMode;
@@ -883,6 +899,9 @@ export type NovelFactoryApi = {
   testConnection: (input: {
     binding: ModelBinding;
   }) => Promise<ConnectionTestSummary>;
+  listModels: (input: {
+    providerId: string;
+  }) => Promise<ModelListSummary>;
   listPricing: () => Promise<
     Array<{
       providerType: ProviderType;

@@ -319,11 +319,39 @@ function pickStructuredJson(
 async function startMockOpenAiServer(): Promise<{
   url: string;
   receivedPrompts: string[];
+  setModelsStatus: (status: number) => void;
+  setModelsDelayMs: (delayMs: number) => void;
+  setModelsPayload: (models: Array<{ id: string; object: string; owned_by: string }>) => void;
   close: () => Promise<void>;
 }> {
-  const mockState = { ch3CriticCalls: 0 };
+  const defaultModels = [
+    { id: 'gpt-6.1-sol', object: 'model', owned_by: 'openai' },
+    { id: 'deepseek-flash', object: 'model', owned_by: 'deepseek' },
+    { id: 'text-embedding-3-small', object: 'model', owned_by: 'openai' },
+    { id: 'BAAI/bge-reranker-v2-m3', object: 'model', owned_by: 'baai' }
+  ];
+  const mockState = { ch3CriticCalls: 0, modelsStatus: 200, modelsDelayMs: 0, modelsPayload: defaultModels };
   const receivedPrompts: string[] = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    if (req.method === 'GET' && req.url?.endsWith('/models')) {
+      const delayMs = mockState.modelsDelayMs;
+      if (delayMs > 0) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, delayMs));
+      }
+      if (mockState.modelsStatus !== 200) {
+        res.writeHead(mockState.modelsStatus, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { message: 'Temporary failure' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          object: 'list',
+          data: mockState.modelsPayload
+        })
+      );
+      return;
+    }
     if (req.method !== 'POST' || !req.url?.includes('/chat/completions')) {
       res.writeHead(404);
       res.end('Not Found');
@@ -418,6 +446,15 @@ async function startMockOpenAiServer(): Promise<{
   return {
     url: `http://127.0.0.1:${port}/v1`,
     receivedPrompts,
+    setModelsStatus: (status: number) => {
+      mockState.modelsStatus = status;
+    },
+    setModelsDelayMs: (delayMs: number) => {
+      mockState.modelsDelayMs = delayMs;
+    },
+    setModelsPayload: (models) => {
+      mockState.modelsPayload = models;
+    },
     close: () => new Promise<void>((resolveClose) => server.close(() => resolveClose()))
   };
 }
@@ -509,6 +546,77 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
 
     await window.getByTestId('clear-embedding-btn').click();
     await expect(window.getByTestId('embedding-mode-badge')).toContainText('Mode B');
+
+    // Fetch models from mock /v1/models, verify dropdown selection, manual toggles, fetch-all, fallback, failed refetch, and cache invalidation
+    await window.getByTestId('fetch-models-mock-ds').click();
+    await expect(window.getByTestId('provider-models-count-mock-ds')).toContainText('已获取 4 个模型');
+    await expect(window.getByTestId('route-primary-model-select-writer')).toBeVisible();
+    await window.getByTestId('route-primary-model-select-writer').selectOption('gpt-6.1-sol');
+    await expect(window.getByTestId('route-primary-model-select-writer')).toHaveValue('gpt-6.1-sol');
+    await window.getByTestId('toggle-primary-manual-writer').click();
+    await expect(window.getByTestId('route-primary-model-input-writer')).toHaveValue('gpt-6.1-sol');
+
+    await expect(window.getByTestId('embedding-model-select')).toBeVisible();
+    const recommendedLabels = await window
+      .getByTestId('embedding-model-select')
+      .locator('optgroup[label="推荐 Embedding 模型"] option')
+      .allTextContents();
+    expect(recommendedLabels).toEqual(['text-embedding-3-small']);
+    await window.getByTestId('toggle-embedding-model-manual').click();
+    await expect(window.getByTestId('embedding-model-input')).toBeVisible();
+
+    // Fetch all resets manual mode for succeeded providers (both writer and embedding)
+    await window.getByTestId('fetch-all-models-btn').click();
+    await expect(window.getByTestId('route-primary-model-select-writer')).toHaveValue('gpt-6.1-sol');
+    await expect(window.getByTestId('embedding-model-select')).toBeVisible();
+
+    // Fallback model fetch/select/manual toggle and clearing fallback resets model
+    await window.getByTestId('route-fallback-provider-writer').selectOption('mock-ds');
+    await window.getByTestId('fetch-fallback-models-writer').click();
+    await expect(window.getByTestId('route-fallback-model-select-writer')).toBeVisible();
+    await window.getByTestId('route-fallback-model-select-writer').selectOption('deepseek-flash');
+    await expect(window.getByTestId('route-fallback-model-select-writer')).toHaveValue('deepseek-flash');
+    await window.getByTestId('toggle-fallback-manual-writer').click();
+    await expect(window.getByTestId('route-fallback-model-input-writer')).toHaveValue('deepseek-flash');
+    await window.getByTestId('route-fallback-provider-writer').selectOption('');
+    await expect(window.getByTestId('route-fallback-model-input-writer')).toHaveValue('');
+
+    // Failed refetch marks cached count clearly instead of claiming fresh success
+    mockServer.setModelsStatus(500);
+    await window.getByTestId('fetch-embedding-models-btn').click();
+    await expect(window.getByTestId('provider-models-count-mock-ds')).toContainText('已缓存 4 个模型（刷新失败）');
+    mockServer.setModelsStatus(200);
+
+    // Editing and saving a provider invalidates cached models
+    await window.getByTestId('edit-provider-mock-ds').click();
+    await window.getByTestId('save-provider-btn').click();
+    await expect(window.getByTestId('provider-models-count-mock-ds')).toHaveCount(0);
+    await expect(window.getByTestId('route-primary-model-input-writer')).toHaveValue('gpt-6.1-sol');
+
+    // Stale in-flight response ignored when provider is edited/saved mid-request
+    mockServer.setModelsDelayMs(450);
+    mockServer.setModelsPayload([{ id: 'stale-ghost-model', object: 'model', owned_by: 'old' }]);
+    await window.getByTestId('fetch-models-mock-ds').click();
+    await window.getByTestId('edit-provider-mock-ds').click();
+    await window.getByTestId('save-provider-btn').click();
+    await window.waitForTimeout(600);
+    await expect(window.getByTestId('provider-models-count-mock-ds')).toHaveCount(0);
+    await expect(window.getByTestId('route-primary-model-select-writer')).toHaveCount(0);
+    mockServer.setModelsDelayMs(0);
+    mockServer.setModelsPayload([
+      { id: 'gpt-6.1-sol', object: 'model', owned_by: 'openai' },
+      { id: 'deepseek-flash', object: 'model', owned_by: 'deepseek' },
+      { id: 'text-embedding-3-small', object: 'model', owned_by: 'openai' },
+      { id: 'BAAI/bge-reranker-v2-m3', object: 'model', owned_by: 'baai' }
+    ]);
+
+    // Re-fetch so dropdown is ready and capture compact layout screenshot at 1080x800
+    await window.getByTestId('fetch-models-mock-ds').click();
+    await expect(window.getByTestId('provider-models-count-mock-ds')).toContainText('已获取 4 个模型');
+    await window.setViewportSize({ width: 1080, height: 800 });
+    await window.getByTestId('route-primary-model-select-writer').scrollIntoViewIfNeeded();
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'factory-routing-1080.png') });
+    await window.setViewportSize({ width: 1360, height: 860 });
 
     // Wire all 5 agent routes via real FactoryView UI buttons and test writer connectivity
     for (const role of ['architect', 'planner', 'writer', 'critic', 'extractor'] as const) {

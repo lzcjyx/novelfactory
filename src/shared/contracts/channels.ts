@@ -68,6 +68,7 @@ export const IPC_CHANNELS = {
   AI_GET_EMBEDDING_BINDING: 'ai:getEmbeddingBinding',
   AI_SAVE_EMBEDDING_BINDING: 'ai:saveEmbeddingBinding',
   AI_TEST_CONNECTION: 'ai:testConnection',
+  AI_LIST_MODELS: 'ai:listModels',
   AI_LIST_PRICING: 'ai:listPricing',
   AI_SAVE_PRICING: 'ai:savePricing',
   AI_GET_USAGE_SUMMARY: 'ai:getUsageSummary',

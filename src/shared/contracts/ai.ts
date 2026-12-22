@@ -88,6 +88,16 @@ export function supportsEmbeddings(providerType: ProviderType): boolean {
   return !NON_EMBEDDING_PROVIDERS.has(providerType);
 }
 
+const EMBEDDING_MODEL_PATTERN =
+  /(?:embed|embedding|text-embedding|(?:^|[-_/])(?:bge|m3e|gte|e5)(?:[-_/]|$))/i;
+const RERANK_MODEL_PATTERN = /rerank/i;
+
+export function isLikelyEmbeddingModel(modelId: string): boolean {
+  return (
+    EMBEDDING_MODEL_PATTERN.test(modelId) && !RERANK_MODEL_PATTERN.test(modelId)
+  );
+}
+
 export interface DefaultPricingEntry {
   providerType: ProviderType;
   modelPattern: string;

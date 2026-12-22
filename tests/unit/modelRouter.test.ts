@@ -618,4 +618,102 @@ describe('ModelRouter', () => {
     expect(truncLogs).toHaveLength(1);
     expect(truncLogs[0]?.usage.totalTokens).toBe(1000);
   });
+
+  it('lists models via router, handles missing/disabled/unsupported providers, and redacts secrets', async () => {
+    const disabledProvider: ProviderRuntimeConfig = {
+      ...PRIMARY_PROVIDER,
+      id: 'disabled-prov',
+      isEnabled: false
+    };
+
+    const adapterWithList: AiProviderAdapterPort = {
+      supports: (t) => t === 'deepseek' || t === 'gemini',
+      async generateText() { throw new Error('unused'); },
+      async *generateStream() { throw new Error('unused'); },
+      async generateStructuredJson() { throw new Error('unused'); },
+      async embedContent() { throw new Error('unused'); },
+      async listModels(provider) {
+        if (provider.id === 'gemini') {
+          throw Object.assign(new Error(`Rejected ${provider.apiKey}`), { status: 401 });
+        }
+        return [{ id: 'deepseek-flash', isEmbedding: false }];
+      }
+    };
+
+    const router = new ModelRouter({
+      providers: [PRIMARY_PROVIDER, FALLBACK_PROVIDER, disabledProvider],
+      adapters: [adapterWithList]
+    });
+
+    const ok = await router.listModels('deepseek');
+    expect(ok.ok).toBe(true);
+    expect(ok.models).toEqual([{ id: 'deepseek-flash', isEmbedding: false }]);
+
+    const missing = await router.listModels('non-existent');
+    expect(missing.ok).toBe(false);
+    expect(missing.errorCode).toBe('NO_PROVIDER');
+
+    const disabled = await router.listModels('disabled-prov');
+    expect(disabled.ok).toBe(false);
+    expect(disabled.errorCode).toBe('NO_PROVIDER');
+
+    const authFail = await router.listModels('gemini');
+    expect(authFail.ok).toBe(false);
+    expect(authFail.errorCode).toBe('AUTH_ERROR');
+    expect(authFail.errorMessage).not.toContain(FALLBACK_PROVIDER.apiKey!);
+
+    const noListRouter = new ModelRouter({
+      providers: [PRIMARY_PROVIDER],
+      adapters: [
+        {
+          supports: () => true,
+          async generateText() { throw new Error('unused'); },
+          async *generateStream() { throw new Error('unused'); },
+          async generateStructuredJson() { throw new Error('unused'); },
+          async embedContent() { throw new Error('unused'); }
+        }
+      ]
+    });
+    const unsupported = await noListRouter.listModels('deepseek');
+    expect(unsupported.ok).toBe(false);
+    expect(unsupported.errorCode).toBe('UNSUPPORTED_OPERATION');
+
+    // Enforces discovery timeout as TIMEOUT (not ABORTED) and respects caller abort as ABORTED
+    const slowProvider: ProviderRuntimeConfig = {
+      ...PRIMARY_PROVIDER,
+      id: 'slow-prov',
+      timeoutMs: 40
+    };
+    const slowRouter = new ModelRouter({
+      providers: [slowProvider],
+      adapters: [
+        {
+          supports: () => true,
+          async generateText() { throw new Error('unused'); },
+          async *generateStream() { throw new Error('unused'); },
+          async generateStructuredJson() { throw new Error('unused'); },
+          async embedContent() { throw new Error('unused'); },
+          async listModels(_provider, abortSignal) {
+            await new Promise<void>((_, reject) => {
+              abortSignal?.addEventListener(
+                'abort',
+                () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+                { once: true }
+              );
+            });
+            return [];
+          }
+        }
+      ]
+    });
+    const timedOutRes = await slowRouter.listModels('slow-prov');
+    expect(timedOutRes.ok).toBe(false);
+    expect(timedOutRes.errorCode).toBe('TIMEOUT');
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const abortedRes = await slowRouter.listModels('slow-prov', preAborted.signal);
+    expect(abortedRes.ok).toBe(false);
+    expect(abortedRes.errorCode).toBe('ABORTED');
+  });
 });

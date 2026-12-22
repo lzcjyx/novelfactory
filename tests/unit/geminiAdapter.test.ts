@@ -497,4 +497,72 @@ describe('GeminiAdapter (@google/genai)', () => {
       );
     }
   });
+
+  it('lists Gemini models with prefix stripping, action filtering, embedding flags, and error redaction', async () => {
+    const adapter = new GeminiAdapter({
+      clientFactory: () => ({
+        models: {
+          async generateContent() { throw new Error('unused'); },
+          async generateContentStream() { throw new Error('unused'); },
+          async embedContent() { throw new Error('unused'); },
+          async list() {
+            async function* gen() {
+              yield {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Gemini 2.5 Flash',
+                supportedActions: ['generateContent', 'countTokens']
+              };
+              yield {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Duplicate',
+                supportedActions: ['generateContent']
+              };
+              yield {
+                name: 'models/gemini-embedding-001',
+                displayName: 'gemini-embedding-001',
+                supportedActions: ['embedContent']
+              };
+              yield {
+                name: 'models/aqa',
+                displayName: 'Attributed QA',
+                supportedActions: ['generateAnswer']
+              };
+              yield {
+                name: 'models/custom-embed-fallback'
+              };
+            }
+            return gen() as never;
+          }
+        }
+      })
+    });
+
+    const models = await adapter.listModels(GEMINI_PROVIDER);
+    expect(models).toEqual([
+      { id: 'custom-embed-fallback', isEmbedding: true },
+      { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', isEmbedding: false },
+      { id: 'gemini-embedding-001', isEmbedding: true }
+    ]);
+
+    const failAdapter = new GeminiAdapter({
+      clientFactory: () => ({
+        models: {
+          async generateContent() { throw new Error('unused'); },
+          async generateContentStream() { throw new Error('unused'); },
+          async embedContent() { throw new Error('unused'); },
+          async list() {
+            throw Object.assign(new Error(`Bad key ${GEMINI_PROVIDER.apiKey}`), { status: 403 });
+          }
+        }
+      })
+    });
+    try {
+      await failAdapter.listModels(GEMINI_PROVIDER);
+      expect.unreachable('Expected AUTH_ERROR');
+    } catch (err) {
+      expect(err).toBeInstanceOf(AiGatewayError);
+      expect((err as AiGatewayError).code).toBe('AUTH_ERROR');
+      expect((err as AiGatewayError).message).not.toContain(GEMINI_PROVIDER.apiKey!);
+    }
+  });
 });

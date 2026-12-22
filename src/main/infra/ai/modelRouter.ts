@@ -17,6 +17,7 @@ import type {
   AgentRole,
   AgentRouteConfig,
   ModelBinding,
+  ModelListSummary,
   ProviderType,
   TokenUsage
 } from '@shared/types/domain';
@@ -56,6 +57,8 @@ export interface ConnectionTestResult {
   errorMessage?: string;
   errorCode?: string;
 }
+
+const LIST_MODELS_TIMEOUT_MS = 30_000;
 
 export class ModelRouter {
   private readonly staticProviders = new Map<string, ProviderRuntimeConfig>();
@@ -475,6 +478,104 @@ export class ModelRouter {
         errorCode: classified.code,
         errorMessage: classified.message
       };
+    }
+  }
+
+  async listModels(
+    providerId: string,
+    abortSignal?: AbortSignal
+  ): Promise<ModelListSummary> {
+    const startedAt = this.clock.nowMs();
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let onCallerAbort: (() => void) | undefined;
+    let timedOut = false;
+    let effectiveTimeoutMs = LIST_MODELS_TIMEOUT_MS;
+
+    try {
+      const provider = this.resolveEnabledProvider(providerId);
+      const adapter = this.resolveAdapter(provider.providerType, '');
+      if (!adapter.listModels) {
+        const latencyMs = Math.max(0, this.clock.nowMs() - startedAt);
+        return {
+          ok: false,
+          providerId,
+          models: [],
+          latencyMs,
+          errorCode: 'UNSUPPORTED_OPERATION',
+          errorMessage: `当前适配器（${provider.providerType}）不支持获取模型列表。`
+        };
+      }
+
+      if (abortSignal?.aborted) {
+        throw new AiGatewayError('AI model listing aborted by caller.', {
+          code: 'ABORTED',
+          retryable: false,
+          providerId
+        });
+      }
+
+      effectiveTimeoutMs =
+        provider.timeoutMs > 0
+          ? Math.min(provider.timeoutMs, LIST_MODELS_TIMEOUT_MS)
+          : LIST_MODELS_TIMEOUT_MS;
+      const controller = new AbortController();
+      if (abortSignal) {
+        onCallerAbort = () => controller.abort();
+        abortSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+      timeoutHandle = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, effectiveTimeoutMs);
+
+      const models = await adapter.listModels(
+        { ...provider, timeoutMs: effectiveTimeoutMs },
+        controller.signal
+      );
+      const latencyMs = Math.max(0, this.clock.nowMs() - startedAt);
+      return {
+        ok: true,
+        providerId,
+        models,
+        latencyMs
+      };
+    } catch (err) {
+      const provider = this.lookupProviderRaw(providerId);
+      const effectiveError =
+        timedOut && !abortSignal?.aborted
+          ? new AiGatewayError(
+              `获取模型列表超时（已超过 ${effectiveTimeoutMs}ms）。`,
+              {
+                code: 'TIMEOUT',
+                retryable: true,
+                providerId,
+                cause: err,
+                secretsToRedact: [provider?.apiKey]
+              }
+            )
+          : err;
+      const classified = classifyAiError(effectiveError, {
+        providerId,
+        abortSignal,
+        treatUnabortedAbortAsTimeout: true,
+        secretsToRedact: [provider?.apiKey]
+      });
+      const latencyMs = Math.max(0, this.clock.nowMs() - startedAt);
+      return {
+        ok: false,
+        providerId,
+        models: [],
+        latencyMs,
+        errorCode: classified.code,
+        errorMessage: classified.message
+      };
+    } finally {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
+      if (abortSignal && onCallerAbort) {
+        abortSignal.removeEventListener('abort', onCallerAbort);
+      }
     }
   }
 
