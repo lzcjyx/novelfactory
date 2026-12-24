@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '@shared/contracts/channels';
 import {
+  AiRuntimeSettingsSchema,
+  DEFAULT_AI_RUNTIME_SETTINGS,
+  resolveAiRuntimeSettings
+} from '@shared/contracts/ai';
+import {
   CreateBookInputSchema,
   CreateChapterInputSchema,
   CreateVolumeInputSchema,
   ExportManuscriptInputSchema,
   ListModelsInputSchema,
   PartialRewriteInputSchema,
+  PipelineRuntimeOptionsSchema,
   PipelineStreamEventSchema,
   ResumePipelineInputSchema,
   SaveEmbeddingBindingInputSchema,
@@ -119,6 +125,80 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
     expect(() => ListModelsInputSchema.parse({ providerId: '' })).toThrow();
     expect(() => ListModelsInputSchema.parse({ providerId: '   ' })).toThrow();
     expect(ListModelsInputSchema.parse({ providerId: '  proxy-1  ' }).providerId).toBe('proxy-1');
+
+    // Runtime throttle / cooldown settings contract bounds
+    expect(AiRuntimeSettingsSchema.parse({})).toEqual(DEFAULT_AI_RUNTIME_SETTINGS);
+    expect(() =>
+      AiRuntimeSettingsSchema.parse({ sessionLimitCooldownMs: -1, interStageDelayMs: 0 })
+    ).toThrow();
+    expect(() =>
+      AiRuntimeSettingsSchema.parse({ sessionLimitCooldownMs: 120_001, interStageDelayMs: 0 })
+    ).toThrow();
+    expect(() =>
+      AiRuntimeSettingsSchema.parse({ sessionLimitCooldownMs: 1000, interStageDelayMs: 60_001 })
+    ).toThrow();
+    expect(() =>
+      AiRuntimeSettingsSchema.parse({ sessionLimitCooldownMs: 1000.5, interStageDelayMs: 0 })
+    ).toThrow();
+    expect(resolveAiRuntimeSettings({ sessionLimitCooldownMs: -50, interStageDelayMs: 99_999 })).toEqual({
+      sessionLimitCooldownMs: 0,
+      interStageDelayMs: 60_000
+    });
+    expect(resolveAiRuntimeSettings({ sessionLimitCooldownMs: null, interStageDelayMs: '' })).toEqual(
+      DEFAULT_AI_RUNTIME_SETTINGS
+    );
+    expect(resolveAiRuntimeSettings({ sessionLimitCooldownMs: false, interStageDelayMs: [] })).toEqual(
+      DEFAULT_AI_RUNTIME_SETTINGS
+    );
+    expect(resolveAiRuntimeSettings({ sessionLimitCooldownMs: ' 7500 ', interStageDelayMs: '2500' })).toEqual({
+      sessionLimitCooldownMs: 7500,
+      interStageDelayMs: 2500
+    });
+    expect(PipelineRuntimeOptionsSchema.parse({ interStageDelayMs: 3500 }).interStageDelayMs).toBe(3500);
+    expect(() => PipelineRuntimeOptionsSchema.parse({ interStageDelayMs: -10 })).toThrow();
+  });
+
+  it('supports ai:getRuntimeSettings and ai:saveRuntimeSettings with validation', async () => {
+    registeredHandlers.clear();
+    const settings = new Map<string, unknown>();
+    const fakeGlobalRepo = {
+      listProviders: () => [],
+      getDecryptedProvider: () => null,
+      getSetting: (k: string) => settings.get(k) ?? null,
+      setSetting: (k: string, v: unknown) => {
+        settings.set(k, v);
+      }
+    };
+    registerIpcHandlers({
+      healthService: new HealthService({
+        clock: { nowMs: () => 123 },
+        runtime: {
+          getVersions: () => ({ electronVersion: '45.0.0', nodeVersion: '24.0.0', platform: 'win32' }),
+          getAppMeta: () => ({ name: 'AI Novel Factory', version: '0.1.0', isPackaged: false })
+        }
+      }),
+      globalRepo: fakeGlobalRepo as never
+    });
+
+    const getSettings = registeredHandlers.get(IPC_CHANNELS.AI_GET_RUNTIME_SETTINGS)!;
+    const saveSettings = registeredHandlers.get(IPC_CHANNELS.AI_SAVE_RUNTIME_SETTINGS)!;
+    expect(await getSettings({}, undefined)).toEqual({
+      sessionLimitCooldownMs: 5000,
+      interStageDelayMs: 0
+    });
+    expect(
+      await saveSettings({}, { sessionLimitCooldownMs: 8000, interStageDelayMs: 4000 })
+    ).toEqual({
+      sessionLimitCooldownMs: 8000,
+      interStageDelayMs: 4000
+    });
+    expect(await getSettings({}, undefined)).toEqual({
+      sessionLimitCooldownMs: 8000,
+      interStageDelayMs: 4000
+    });
+    await expect(
+      saveSettings({}, { sessionLimitCooldownMs: -1, interStageDelayMs: 0 })
+    ).rejects.toThrow();
   });
 
   it('supports ai:getEmbeddingBinding and ai:saveEmbeddingBinding fallback path cleanly', async () => {

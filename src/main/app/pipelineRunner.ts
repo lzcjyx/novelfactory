@@ -7,8 +7,11 @@ import type {
   MemoryRetrieverPort
 } from '@main/domain/ports';
 import {
+  abortableSleep,
   ChapterPipeline,
-  type ChapterPipelineOptions
+  normalizeDelayMs,
+  type ChapterPipelineOptions,
+  type SleepFn
 } from '@main/domain/pipeline';
 import { CharacterStateService } from '@main/domain/state/characterStateService';
 import { isAbortError } from '@main/infra/ai/errors';
@@ -38,6 +41,8 @@ export interface PipelineRunnerDeps {
   chunkBuilder?: MemoryChunkBuilderPort | null;
   characterStateService?: CharacterStateService;
   clock?: ClockPort;
+  getInterStageDelayMs?: () => number;
+  sleep?: SleepFn;
   onEvent?: (event: PipelineStreamEvent) => void;
   secretsToRedact?: () => readonly (string | null | undefined)[];
 }
@@ -114,12 +119,14 @@ export class PipelineRunner {
   private readonly activeBooks = new Map<string, ActiveExecution>();
   private readonly gateService: BookGateService;
   private readonly clock: ClockPort;
+  private readonly sleepFn: SleepFn;
   private readonly deps: PipelineRunnerDeps;
 
   constructor(deps: PipelineRunnerDeps) {
     this.deps = deps;
     this.gateService = deps.gateService ?? new BookGateService(deps.llm);
     this.clock = deps.clock ?? { nowMs: () => Date.now() };
+    this.sleepFn = deps.sleep ?? abortableSleep;
   }
 
   isBookLocked(bookId: string): boolean {
@@ -462,6 +469,7 @@ export class PipelineRunner {
       });
 
       const pipeline = this.createChapterPipeline();
+      const effectiveOptions = this.resolvePipelineOptions(input.options);
       try {
         const result = await pipeline.runChapter({
           repo: input.repo,
@@ -471,7 +479,7 @@ export class PipelineRunner {
           runId,
           startStage,
           humanFeedback: input.humanFeedback,
-          options: input.options,
+          options: effectiveOptions,
           abortSignal: controller.signal,
           budgetCheck: () => this.checkBudget(input.repo, volume.id, currentRun),
           onCostAccrued: (delta) => {
@@ -612,6 +620,9 @@ export class PipelineRunner {
     options?: ChapterPipelineOptions;
   }): Promise<PipelineRunRecord> {
     const pipeline = this.createChapterPipeline();
+    const effectiveOptions = this.resolvePipelineOptions(params.options);
+    const interStageDelayMs = effectiveOptions?.interStageDelayMs ?? 0;
+    let completedChapterInLoop = false;
     let currentRun = params.run;
     let pendingHumanFeedback = params.humanFeedback;
     let pendingWriteSource = params.initialWriteSource;
@@ -674,6 +685,19 @@ export class PipelineRunner {
       const nextChapterIndex = isFinalChapterInRun ? chapterIdx : chapterIdx + 1;
 
       try {
+        if (completedChapterInLoop && interStageDelayMs > 0) {
+          await this.sleepFn(interStageDelayMs, params.execution.controller.signal);
+          if (params.execution.pauseRequested || params.execution.controller.signal.aborted) {
+            currentRun = params.repo.upsertPipelineRun({
+              ...currentRun,
+              status: 'paused_user',
+              pauseReason: '用户手动暂停流水线。'
+            });
+            this.emitRunStatus(params.bookId, currentRun);
+            return currentRun;
+          }
+        }
+
         const result = await pipeline.runChapter({
           repo: params.repo,
           book,
@@ -684,7 +708,7 @@ export class PipelineRunner {
           initialRetryCount: currentRun.retryCount,
           writeSource: pendingWriteSource,
           humanFeedback: pendingHumanFeedback,
-          options: params.options,
+          options: effectiveOptions,
           abortSignal: params.execution.controller.signal,
           budgetCheck: () => this.checkBudget(params.repo, volume.id, currentRun),
           onCostAccrued: (delta) => {
@@ -756,6 +780,7 @@ export class PipelineRunner {
           return currentRun;
         }
 
+        completedChapterInLoop = true;
         this.emitRunStatus(params.bookId, currentRun);
         if (currentRun.status === 'completed') {
           return currentRun;
@@ -809,12 +834,30 @@ export class PipelineRunner {
     return currentRun;
   }
 
+  private resolvePipelineOptions(
+    options?: ChapterPipelineOptions
+  ): ChapterPipelineOptions | undefined {
+    const rawDelay =
+      options?.interStageDelayMs !== undefined
+        ? options.interStageDelayMs
+        : this.deps.getInterStageDelayMs?.() ?? 0;
+    const interStageDelayMs = normalizeDelayMs(rawDelay);
+    if (options === undefined && interStageDelayMs === 0) {
+      return undefined;
+    }
+    return {
+      ...options,
+      interStageDelayMs
+    };
+  }
+
   private createChapterPipeline(): ChapterPipeline {
     return new ChapterPipeline(this.deps.llm, {
       retriever: this.deps.retriever,
       chunkBuilder: this.deps.chunkBuilder,
       characterStateService: this.deps.characterStateService,
-      clock: this.clock
+      clock: this.clock,
+      sleep: this.sleepFn
     });
   }
 

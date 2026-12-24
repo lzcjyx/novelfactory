@@ -104,6 +104,9 @@ const api: NovelFactoryApi = {
   getEmbeddingBinding: () => ipcRenderer.invoke(IPC_CHANNELS.AI_GET_EMBEDDING_BINDING),
   saveEmbeddingBinding: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_EMBEDDING_BINDING, input),
+  getRuntimeSettings: () => ipcRenderer.invoke(IPC_CHANNELS.AI_GET_RUNTIME_SETTINGS),
+  saveRuntimeSettings: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_RUNTIME_SETTINGS, input),
   testConnection: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_TEST_CONNECTION, input),
   listModels: (input) => ipcRenderer.invoke(IPC_CHANNELS.AI_LIST_MODELS, input),
   listPricing: () => ipcRenderer.invoke(IPC_CHANNELS.AI_LIST_PRICING),

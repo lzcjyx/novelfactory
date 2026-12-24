@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BookPlus, FolderOpen, X } from 'lucide-react';
-import { GENRE_PRESETS } from '@shared/presets/genres';
+import { DEFAULT_TARGET_CHAPTER_WORDS, GENRE_PRESETS } from '@shared/presets/genres';
 import type { GenrePresetId, PovMode } from '@shared/types/domain';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
@@ -20,7 +20,7 @@ export function BookManagerModal() {
   const [genrePreset, setGenrePreset] = useState<GenrePresetId>('cn_xuanhuan');
   const [povMode, setPovMode] = useState<PovMode>('third_limited');
   const [targetTotalWords, setTargetTotalWords] = useState(500000);
-  const [targetChapterWords, setTargetChapterWords] = useState(3000);
+  const [targetChapterWords, setTargetChapterWords] = useState(DEFAULT_TARGET_CHAPTER_WORDS);
   const [isCreating, setIsCreating] = useState(false);
 
   if (!showBookModal) {
@@ -205,9 +205,10 @@ export function BookManagerModal() {
                 type="number"
                 min={300}
                 max={20000}
+                data-testid="new-book-target-chapter-words"
                 className="nf-input font-mono-data w-full px-3 py-2 text-sm"
                 value={targetChapterWords}
-                onChange={(e) => setTargetChapterWords(Number(e.target.value) || 3000)}
+                onChange={(e) => setTargetChapterWords(Number(e.target.value) || DEFAULT_TARGET_CHAPTER_WORDS)}
               />
             </div>
           </div>

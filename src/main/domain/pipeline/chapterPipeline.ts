@@ -22,6 +22,7 @@ import type {
   TokenUsage,
   VolumeRecord
 } from '@shared/types/domain';
+import { abortableSleep, normalizeDelayMs, type SleepFn } from './abortableSleep';
 import { BeatPlanner } from './beatPlanner';
 import { CriticGate, type EvaluatedCriticReport } from './criticGate';
 import { SceneWriter } from './sceneWriter';
@@ -33,8 +34,12 @@ export interface ChapterPipelineOptions {
   inputBudgetTokens?: number;
   segmentedThresholdWords?: number;
   wordToleranceRatio?: number;
+  autoExpandUnderLength?: boolean;
+  enforceMinWords?: boolean;
+  minChapterWords?: number;
   arcChunkSize?: number;
   enableVolumeSummary?: boolean;
+  interStageDelayMs?: number;
 }
 
 export interface ChapterPipelineCheckpoint {
@@ -175,6 +180,7 @@ export class ChapterPipeline {
   private readonly stateService: CharacterStateService;
   private readonly retriever?: MemoryRetrieverPort | null;
   private readonly clock: ClockPort;
+  private readonly sleepFn: SleepFn;
 
   constructor(
     llm: LlmClientPort,
@@ -183,17 +189,20 @@ export class ChapterPipeline {
       chunkBuilder?: MemoryChunkBuilderPort | null;
       characterStateService?: CharacterStateService;
       clock?: ClockPort;
+      sleep?: SleepFn;
     } = {}
   ) {
     this.stateService = deps.characterStateService ?? new CharacterStateService();
     this.retriever = deps.retriever;
     this.clock = deps.clock ?? { nowMs: () => Date.now() };
+    this.sleepFn = deps.sleep ?? abortableSleep;
     this.beatPlanner = new BeatPlanner(llm);
-    this.sceneWriter = new SceneWriter(llm);
+    this.sceneWriter = new SceneWriter(llm, { sleep: this.sleepFn });
     this.criticGate = new CriticGate(llm);
     this.stateExtractor = new StateExtractor(llm, {
       characterStateService: this.stateService,
-      chunkBuilder: deps.chunkBuilder
+      chunkBuilder: deps.chunkBuilder,
+      sleep: this.sleepFn
     });
   }
 
@@ -202,6 +211,8 @@ export class ChapterPipeline {
     const maxCriticRetries = input.options?.maxCriticRetries ?? 1;
     const inputBudgetTokens = input.options?.inputBudgetTokens ?? 16_000;
     const wordToleranceRatio = input.options?.wordToleranceRatio ?? 0.25;
+    const interStageDelayMs = normalizeDelayMs(input.options?.interStageDelayMs);
+    let hasCalledLlm = false;
 
     let stage: PipelineStage = input.startStage ?? 'beat';
     let retryCount = input.initialRetryCount ?? 0;
@@ -266,6 +277,14 @@ export class ChapterPipeline {
         const err = new Error('Pipeline run aborted.');
         err.name = 'AbortError';
         throw err;
+      }
+    };
+
+    const waitInterStageCooldown = async (): Promise<void> => {
+      checkAbort();
+      if (hasCalledLlm && interStageDelayMs > 0) {
+        await this.sleepFn(interStageDelayMs, input.abortSignal);
+        checkAbort();
       }
     };
 
@@ -334,6 +353,7 @@ export class ChapterPipeline {
       });
 
       beats = beatOut.result.beats;
+      hasCalledLlm = true;
       recordCost(beatOut.costUsd);
       input.repo.transaction(() => {
         chapter = input.repo.updateChapter(chapter.id, {
@@ -385,6 +405,7 @@ export class ChapterPipeline {
         return budgetPause;
       }
 
+      await waitInterStageCooldown();
       emitStage('write', retryCount + 1);
       input.repo.updateChapterStatus(chapter.id, 'generating');
       chapter = input.repo.getChapter(chapter.id) ?? chapter;
@@ -415,6 +436,9 @@ export class ChapterPipeline {
         customBannedPhrases,
         wordToleranceRatio,
         segmentedThresholdWords: input.options?.segmentedThresholdWords,
+        autoExpandUnderLength: input.options?.autoExpandUnderLength,
+        minChapterWords: input.options?.minChapterWords,
+        interCallDelayMs: interStageDelayMs,
         humanFeedback: input.humanFeedback,
         runId: input.runId,
         abortSignal: input.abortSignal,
@@ -454,6 +478,7 @@ export class ChapterPipeline {
       });
 
       recordCost(writeOut.costUsd);
+      hasCalledLlm = true;
       const versionId = randomUUID();
       activeVersion = input.repo.transaction(() => {
         const saved = input.repo.createChapterVersion({
@@ -524,6 +549,7 @@ export class ChapterPipeline {
           return budgetPause;
         }
 
+        await waitInterStageCooldown();
         emitStage('critic', retryCount + 1);
         const criticOut = await this.criticGate.evaluate({
           book: input.book,
@@ -539,11 +565,14 @@ export class ChapterPipeline {
           customBannedPhrases,
           passThreshold,
           wordToleranceRatio,
+          enforceMinWords: input.options?.enforceMinWords,
+          minWordCount: input.options?.minChapterWords,
           runId: input.runId,
           abortSignal: input.abortSignal
         });
 
         latestCriticReport = criticOut.report;
+        hasCalledLlm = true;
         input.repo.updateChapterVersionCriticReport(
           activeVersion.id,
           JSON.stringify(criticOut.report)
@@ -598,6 +627,7 @@ export class ChapterPipeline {
         }
 
         checkAbort();
+        await waitInterStageCooldown();
         input.repo.updateChapterStatus(chapter.id, 'generating');
         chapter = input.repo.getChapter(chapter.id) ?? chapter;
         emitStage('write', retryCount + 2);
@@ -614,6 +644,9 @@ export class ChapterPipeline {
           nonPovCharacterNames,
           customBannedPhrases,
           wordToleranceRatio,
+          autoExpandUnderLength: input.options?.autoExpandUnderLength,
+          minChapterWords: input.options?.minChapterWords,
+          interCallDelayMs: interStageDelayMs,
           humanFeedback: input.humanFeedback,
           runId: input.runId,
           abortSignal: input.abortSignal,
@@ -653,6 +686,7 @@ export class ChapterPipeline {
         });
 
         recordCost(repaired.costUsd);
+        hasCalledLlm = true;
         const nextRetry = retryCount + 1;
         const rewrittenId = randomUUID();
         activeVersion = input.repo.transaction(() => {
@@ -689,6 +723,7 @@ export class ChapterPipeline {
       return extractBudgetPause;
     }
 
+    await waitInterStageCooldown();
     emitStage('extract', 1);
     const extraction = await this.stateExtractor.extractAndCommit({
       repo: input.repo,
@@ -701,6 +736,7 @@ export class ChapterPipeline {
       abortSignal: input.abortSignal,
       arcChunkSize: input.options?.arcChunkSize,
       enableVolumeSummary: input.options?.enableVolumeSummary,
+      interCallDelayMs: interStageDelayMs,
       onCostAccrued: recordCost,
       onCommitInTransaction: input.onCommitInTransaction
     });

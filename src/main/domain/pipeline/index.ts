@@ -1,5 +1,11 @@
 export {
+  abortableSleep,
+  normalizeDelayMs,
+  type SleepFn
+} from './abortableSleep';
+export {
   BeatPlanner,
+  rebalanceBeatTargetWords,
   type BeatPlannerInput,
   type BeatPlannerOutput
 } from './beatPlanner';

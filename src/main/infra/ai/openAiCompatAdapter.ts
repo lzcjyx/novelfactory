@@ -148,33 +148,54 @@ function isDeepSeekReasoner(
 }
 
 /**
- * Maps provider-agnostic ThinkingOptions onto DeepSeek's OpenAI-compatible request fields:
- * - `enabled: false` -> `thinking: { type: 'disabled' }`
- * - `level` -> `reasoning_effort` (minimal/low/medium/high/xhigh)
- * Legacy `deepseek-reasoner` always runs thinking mode and ignores `thinking: disabled`.
+ * Maps provider-agnostic ThinkingOptions onto OpenAI-compatible request fields:
+ * - For DeepSeek (`deepseek`):
+ *   - `enabled: false` -> `thinking: { type: 'disabled' }`
+ *   - `enabled: true` -> `thinking: { type: 'enabled' }`
+ *   - `level` -> `reasoning_effort` (minimal/low/medium/high/xhigh)
+ *   Legacy `deepseek-reasoner` always runs thinking mode and ignores `thinking: disabled`.
+ * - For generic OpenAI-compatible endpoints (`openai_compatible`):
+ *   - `enabled: false` -> `reasoning_effort: 'none'` (never emits DeepSeek-only `thinking`)
+ *   - `level` -> `reasoning_effort` (minimal/low/medium/high/xhigh)
+ *   - `enabled: true` without `level` -> omitted so upstream uses its default
  */
-function buildDeepSeekThinkingParams(
+function buildThinkingParams(
   provider: ProviderRuntimeConfig,
   model: string,
   options?: ThinkingOptions
 ): Record<string, unknown> {
-  if (provider.providerType !== 'deepseek' || !options) {
+  if (!options) {
     return {};
   }
-  if (isDeepSeekReasoner(provider, model)) {
+
+  if (provider.providerType === 'deepseek') {
+    if (isDeepSeekReasoner(provider, model)) {
+      return {};
+    }
+    if (options.enabled === false) {
+      return { thinking: { type: 'disabled' } };
+    }
+    const params: Record<string, unknown> = {};
+    if (options.enabled === true) {
+      params.thinking = { type: 'enabled' };
+    }
+    if (options.level) {
+      params.reasoning_effort = options.level;
+    }
+    return params;
+  }
+
+  if (provider.providerType === 'openai_compatible') {
+    if (options.enabled === false) {
+      return { reasoning_effort: 'none' };
+    }
+    if (options.level) {
+      return { reasoning_effort: options.level };
+    }
     return {};
   }
-  if (options.enabled === false) {
-    return { thinking: { type: 'disabled' } };
-  }
-  const params: Record<string, unknown> = {};
-  if (options.enabled === true) {
-    params.thinking = { type: 'enabled' };
-  }
-  if (options.level) {
-    params.reasoning_effort = options.level;
-  }
-  return params;
+
+  return {};
 }
 
 function buildMessages(
@@ -277,7 +298,7 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
-    const thinkingParams = buildDeepSeekThinkingParams(
+    const thinkingParams = buildThinkingParams(
       provider,
       binding.model,
       request.thinking ?? binding.thinking
@@ -344,7 +365,7 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
-    const thinkingParams = buildDeepSeekThinkingParams(
+    const thinkingParams = buildThinkingParams(
       provider,
       binding.model,
       request.thinking ?? binding.thinking
@@ -464,7 +485,7 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
-    const thinkingParams = buildDeepSeekThinkingParams(
+    const thinkingParams = buildThinkingParams(
       provider,
       binding.model,
       request.thinking ?? binding.thinking

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   AgentRouteConfig,
+  AiRuntimeSettings,
   BookIndexRecord,
   BookWorkspaceState,
   ChapterRecord,
@@ -80,6 +81,7 @@ interface WorkspaceState {
     pricing: ModelPricing;
   }>;
   embeddingStatus: EmbeddingBindingStatus | null;
+  runtimeSettings: AiRuntimeSettings;
   todayUsage: { totalCalls: number; totalTokens: number; totalCostUsd: number };
   totalUsage: { totalCalls: number; totalTokens: number; totalCostUsd: number };
   usageLogs: UsageLogRecord[];
@@ -136,6 +138,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   routes: [],
   pricing: [],
   embeddingStatus: null,
+  runtimeSettings: { sessionLimitCooldownMs: 5000, interStageDelayMs: 0 },
   todayUsage: { totalCalls: 0, totalTokens: 0, totalCostUsd: 0 },
   totalUsage: { totalCalls: 0, totalTokens: 0, totalCostUsd: 0 },
   usageLogs: [],
@@ -316,13 +319,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!bridge) {
       return;
     }
-    const [providers, routes, pricing, embeddingStatus] = await Promise.all([
-      bridge.listProviders(),
-      bridge.listRoutes(),
-      bridge.listPricing(),
-      bridge.getEmbeddingBinding()
-    ]);
-    set({ providers, routes, pricing, embeddingStatus });
+    const [providers, routes, pricing, embeddingStatus, runtimeSettings] =
+      await Promise.all([
+        bridge.listProviders(),
+        bridge.listRoutes(),
+        bridge.listPricing(),
+        bridge.getEmbeddingBinding(),
+        bridge.getRuntimeSettings()
+      ]);
+    set({ providers, routes, pricing, embeddingStatus, runtimeSettings });
   },
 
   fetchProviderModels: async (providerId) => {

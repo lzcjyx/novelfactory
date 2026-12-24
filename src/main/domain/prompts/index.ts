@@ -4,6 +4,7 @@ export {
 } from './templateRenderer';
 export {
   buildArchitectBlueprintPrompt,
+  buildBeatExpansionPrompt,
   buildBeatPlannerPrompt,
   buildCriticPrompt,
   buildCriticRepairPrompt,
@@ -14,6 +15,7 @@ export {
   formatPovLabel,
   formatSceneBeats,
   type ArchitectBlueprintPromptVars,
+  type BeatExpansionPromptVars,
   type BeatPlannerPromptVars,
   type CriticPromptVars,
   type CriticRepairPromptVars,

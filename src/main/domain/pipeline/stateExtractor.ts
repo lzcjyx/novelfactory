@@ -25,6 +25,7 @@ import type {
   TokenUsage,
   VolumeRecord
 } from '@shared/types/domain';
+import { abortableSleep, normalizeDelayMs, type SleepFn } from './abortableSleep';
 
 export interface StateExtractorInput {
   repo: BookRepositoryPort;
@@ -37,6 +38,7 @@ export interface StateExtractorInput {
   abortSignal?: AbortSignal;
   arcChunkSize?: number;
   enableVolumeSummary?: boolean;
+  interCallDelayMs?: number;
   onCostAccrued?: (costUsd: number) => void;
   onCommitInTransaction?: (committed: { wordCount: number; versionId: string }) => void;
 }
@@ -71,13 +73,18 @@ function normalizeTitleKey(title: string): string {
 }
 
 export class StateExtractor {
+  private readonly sleepFn: SleepFn;
+
   constructor(
     private readonly llm: LlmClientPort,
     private readonly options: {
       characterStateService?: CharacterStateService;
       chunkBuilder?: MemoryChunkBuilderPort | null;
+      sleep?: SleepFn;
     } = {}
-  ) {}
+  ) {
+    this.sleepFn = options.sleep ?? abortableSleep;
+  }
 
   async extractAndCommit(input: StateExtractorInput): Promise<StateExtractorOutput> {
     const stateService =
@@ -201,6 +208,15 @@ export class StateExtractor {
       );
 
       if (!alreadyExists) {
+        const delayMs = normalizeDelayMs(input.interCallDelayMs);
+        if (delayMs > 0) {
+          await this.sleepFn(delayMs, input.abortSignal);
+          if (input.abortSignal?.aborted) {
+            const err = new Error('Pipeline run aborted.');
+            err.name = 'AbortError';
+            throw err;
+          }
+        }
         const summariesBlock = block
           .map((ch) => {
             const text =
@@ -285,6 +301,15 @@ export class StateExtractor {
         volumeParts.push(`第${ch.chapterIndex}章《${ch.title}》：${text || '（无摘要）'}`);
       }
 
+      const delayMs = normalizeDelayMs(input.interCallDelayMs);
+      if (delayMs > 0) {
+        await this.sleepFn(delayMs, input.abortSignal);
+        if (input.abortSignal?.aborted) {
+          const err = new Error('Pipeline run aborted.');
+          err.name = 'AbortError';
+          throw err;
+        }
+      }
       const volPrompt = buildHierarchicalSummarizerPrompt({
         mode: 'volume',
         volumeIndex: input.volume.volumeIndex,

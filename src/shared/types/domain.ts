@@ -547,6 +547,11 @@ export interface EmbeddingBindingStatus {
   notice: string;
 }
 
+export interface AiRuntimeSettings {
+  sessionLimitCooldownMs: number;
+  interStageDelayMs: number;
+}
+
 export interface ManuscriptExportResult {
   fileName: string;
   mimeType: string;
@@ -740,6 +745,10 @@ export type NovelFactoryApi = {
       inputBudgetTokens?: number;
       segmentedThresholdWords?: number;
       wordToleranceRatio?: number;
+      autoExpandUnderLength?: boolean;
+      enforceMinWords?: boolean;
+      minChapterWords?: number;
+      interStageDelayMs?: number;
     };
   }) => Promise<{
     runId: string;
@@ -847,6 +856,10 @@ export type NovelFactoryApi = {
       inputBudgetTokens?: number;
       segmentedThresholdWords?: number;
       wordToleranceRatio?: number;
+      autoExpandUnderLength?: boolean;
+      enforceMinWords?: boolean;
+      minChapterWords?: number;
+      interStageDelayMs?: number;
     };
   }) => Promise<PipelineRunRecord>;
   pausePipeline: (input: {
@@ -865,6 +878,10 @@ export type NovelFactoryApi = {
       inputBudgetTokens?: number;
       segmentedThresholdWords?: number;
       wordToleranceRatio?: number;
+      autoExpandUnderLength?: boolean;
+      enforceMinWords?: boolean;
+      minChapterWords?: number;
+      interStageDelayMs?: number;
     };
   }) => Promise<PipelineRunRecord>;
   getPipelineRun: (input: {
@@ -896,6 +913,8 @@ export type NovelFactoryApi = {
   saveEmbeddingBinding: (input: {
     binding: ModelBinding | null;
   }) => Promise<EmbeddingBindingStatus>;
+  getRuntimeSettings: () => Promise<AiRuntimeSettings>;
+  saveRuntimeSettings: (input: AiRuntimeSettings) => Promise<AiRuntimeSettings>;
   testConnection: (input: {
     binding: ModelBinding;
   }) => Promise<ConnectionTestSummary>;

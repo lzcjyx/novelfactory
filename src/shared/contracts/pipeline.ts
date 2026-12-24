@@ -485,7 +485,7 @@ export const CreateBookInputSchema = z.object({
   genrePreset: GenrePresetIdSchema.default('cn_xuanhuan'),
   povMode: PovModeSchema.default('third_limited'),
   targetTotalWords: z.number().int().min(1000).max(50_000_000).default(500_000),
-  targetChapterWords: z.number().int().min(300).max(20_000).default(3000),
+  targetChapterWords: z.number().int().min(300).max(20_000).default(5500),
   styleProfile: StyleProfileInputSchema.optional()
 });
 
@@ -637,7 +637,11 @@ export const PipelineRuntimeOptionsSchema = z.object({
   maxCriticRetries: z.number().int().min(0).max(5).optional(),
   inputBudgetTokens: z.number().int().min(1000).max(200_000).optional(),
   segmentedThresholdWords: z.number().int().min(1000).max(30_000).optional(),
-  wordToleranceRatio: z.number().min(0.05).max(1).optional()
+  wordToleranceRatio: z.number().min(0.05).max(1).optional(),
+  autoExpandUnderLength: z.boolean().optional(),
+  enforceMinWords: z.boolean().optional(),
+  minChapterWords: z.number().int().min(100).max(30_000).optional(),
+  interStageDelayMs: z.number().int().min(0).max(60_000).optional()
 });
 
 export const RunSingleChapterInputSchema = z.object({

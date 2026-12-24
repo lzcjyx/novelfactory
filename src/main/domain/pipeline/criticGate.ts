@@ -4,9 +4,11 @@ import {
   formatSceneBeats
 } from '@main/domain/prompts';
 import { analyzeStyle } from '@main/domain/style/styleGuard';
+import { LONG_CHAPTER_WORD_THRESHOLD } from '@shared/presets/genres';
 import {
   CriticReportSchema,
   normalizeCriticReportPayload,
+  type CriticIssue,
   type CriticReport,
   type SceneBeat
 } from '@shared/contracts/pipeline';
@@ -30,6 +32,8 @@ export interface CriticGateInput {
   customBannedPhrases?: readonly string[];
   passThreshold?: number;
   wordToleranceRatio?: number;
+  enforceMinWords?: boolean;
+  minWordCount?: number;
   runId?: string;
   abortSignal?: AbortSignal;
 }
@@ -49,11 +53,30 @@ export interface CriticGateOutput {
   repaired: boolean;
 }
 
+function resolveEffectiveMinWordCount(input: CriticGateInput): number | undefined {
+  if (input.minWordCount !== undefined && input.minWordCount > 0) {
+    return Math.round(input.minWordCount);
+  }
+  const shouldEnforce =
+    input.enforceMinWords === true ||
+    (input.enforceMinWords !== false &&
+      input.book.targetChapterWords >= LONG_CHAPTER_WORD_THRESHOLD);
+  if (!shouldEnforce) {
+    return undefined;
+  }
+  const tolerance = input.wordToleranceRatio ?? 0.25;
+  const ratioMin = Math.max(100, Math.floor(input.book.targetChapterWords * (1 - tolerance)));
+  return input.book.targetChapterWords >= LONG_CHAPTER_WORD_THRESHOLD
+    ? Math.max(LONG_CHAPTER_WORD_THRESHOLD, ratioMin)
+    : ratioMin;
+}
+
 export class CriticGate {
   constructor(private readonly llm: LlmClientPort) {}
 
   async evaluate(input: CriticGateInput): Promise<CriticGateOutput> {
     const passThreshold = input.passThreshold ?? 75;
+    const effectiveMinWordCount = resolveEffectiveMinWordCount(input);
 
     // Step 4a: Deterministic local style & rule pre-check (zero LLM tokens)
     const localRuleReport = analyzeStyle({
@@ -63,7 +86,8 @@ export class CriticGate {
       nonPovCharacterNames: input.nonPovCharacterNames,
       customBannedPhrases: input.customBannedPhrases,
       targetChapterWords: input.book.targetChapterWords,
-      wordToleranceRatio: input.wordToleranceRatio ?? 0.25
+      wordToleranceRatio: input.wordToleranceRatio ?? 0.25,
+      ...(effectiveMinWordCount !== undefined ? { minWordCount: effectiveMinWordCount } : {})
     });
 
     const localWarningsText =
@@ -101,8 +125,30 @@ export class CriticGate {
       }
     });
 
+    const enforcedIssues: CriticIssue[] = [...response.data.issues];
+    let overallRepairPrompt = response.data.overall_repair_prompt;
+
+    // Deterministically block chapters falling below the enforced minimum word count.
+    if (
+      effectiveMinWordCount !== undefined &&
+      localRuleReport.wordCount < effectiveMinWordCount
+    ) {
+      const shortfall = effectiveMinWordCount - localRuleReport.wordCount;
+      enforcedIssues.unshift({
+        severity: 'critical',
+        category: 'transition_jump',
+        quote: `（全章实际字数 ${localRuleReport.wordCount} 字）`,
+        explanation: `正文字数严重不足：实际 ${localRuleReport.wordCount} 字，低于最低硬性要求 ${effectiveMinWordCount} 字（尚缺 ${shortfall} 字）。`,
+        fix_instruction: `严禁删减或概括现有剧情！请完整保留已有场景与伏笔，在既有节拍内深化具体动作细节、多轮带潜台词的对话交锋、环境感官氛围及角色心理推演，净增至少 ${shortfall} 字（严禁堆砌形容词注水）。`
+      });
+      const expandNote = `【硬性篇幅要求】当前正文仅 ${localRuleReport.wordCount} 字，必须扩写至至少 ${effectiveMinWordCount} 字以上，严禁缩写既有情节。`;
+      overallRepairPrompt = overallRepairPrompt?.trim()
+        ? `${expandNote}\n${overallRepairPrompt.trim()}`
+        : expandNote;
+    }
+
     // Deterministically enforce blocking gate regardless of LLM self-reported `passed`.
-    const criticalCount = response.data.issues.filter(
+    const criticalCount = enforcedIssues.filter(
       (issue) => issue.severity === 'critical'
     ).length;
     const enforcedPassed =
@@ -111,6 +157,8 @@ export class CriticGate {
     return {
       report: {
         ...response.data,
+        issues: enforcedIssues,
+        overall_repair_prompt: overallRepairPrompt,
         passed: enforcedPassed,
         passThreshold,
         criticalCount,

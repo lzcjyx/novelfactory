@@ -319,6 +319,7 @@ function pickStructuredJson(
 async function startMockOpenAiServer(): Promise<{
   url: string;
   receivedPrompts: string[];
+  receivedBodies: Array<Record<string, unknown>>;
   setModelsStatus: (status: number) => void;
   setModelsDelayMs: (delayMs: number) => void;
   setModelsPayload: (models: Array<{ id: string; object: string; owned_by: string }>) => void;
@@ -332,6 +333,7 @@ async function startMockOpenAiServer(): Promise<{
   ];
   const mockState = { ch3CriticCalls: 0, modelsStatus: 200, modelsDelayMs: 0, modelsPayload: defaultModels };
   const receivedPrompts: string[] = [];
+  const receivedBodies: Array<Record<string, unknown>> = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method === 'GET' && req.url?.endsWith('/models')) {
       const delayMs = mockState.modelsDelayMs;
@@ -366,6 +368,7 @@ async function startMockOpenAiServer(): Promise<{
     };
     const combinedPrompt = (body.messages ?? []).map((m) => m.content).join('\n');
     receivedPrompts.push(combinedPrompt);
+    receivedBodies.push(body as unknown as Record<string, unknown>);
     const model = body.model ?? 'mock-deepseek';
 
     if (body.stream) {
@@ -446,6 +449,7 @@ async function startMockOpenAiServer(): Promise<{
   return {
     url: `http://127.0.0.1:${port}/v1`,
     receivedPrompts,
+    receivedBodies,
     setModelsStatus: (status: number) => {
       mockState.modelsStatus = status;
     },
@@ -509,9 +513,11 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await expect(window.getByTestId('bottom-status-capsule')).toContainText('已连接');
     await expect(window.getByText('v0.1.0')).toBeVisible();
 
-    // 1. Create a new book via UI modal
+    // 1. Create a new book via UI modal (verify 5500-word default, then use 500 for short mock prose E2E)
     await window.getByTestId('empty-create-book-btn').click();
     await window.getByTestId('new-book-title').fill('烬火问天录');
+    await expect(window.getByTestId('new-book-target-chapter-words')).toHaveValue('5500');
+    await window.getByTestId('new-book-target-chapter-words').fill('500');
     await window.getByTestId('create-book-submit').click();
     await expect(window.getByTestId('open-book-manager-btn')).toContainText('烬火问天录');
 
@@ -622,8 +628,51 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     for (const role of ['architect', 'planner', 'writer', 'critic', 'extractor'] as const) {
       await window.getByTestId(`save-route-${role}`).click();
     }
+    const bodiesBeforeTest = mockServer.receivedBodies.length;
     await window.getByTestId('test-route-writer').click();
     await expect(window.getByTestId('test-route-result-writer')).toContainText('OK');
+    const testBody = mockServer.receivedBodies[bodiesBeforeTest];
+    expect(testBody?.reasoning_effort).toBe('none');
+    expect(testBody && 'thinking' in testBody).toBe(false);
+
+    // Exercise runtime cooldown controls (empty edit, decimal rejection, unsaved preservation, persistence, 1080px screenshot)
+    const cooldownInput = window.getByTestId('runtime-session-limit-cooldown-input');
+    const stageDelayInput = window.getByTestId('runtime-inter-stage-delay-input');
+    await expect(cooldownInput).toHaveValue('5000');
+    await expect(stageDelayInput).toHaveValue('0');
+    await cooldownInput.fill('');
+    await expect(cooldownInput).toHaveValue('');
+    await cooldownInput.fill('1234.5');
+    await window.getByTestId('save-runtime-settings-btn').click();
+    await expect(window.locator('body')).toContainText('0–120000 ms 的整数');
+    await cooldownInput.fill('6000');
+    await stageDelayInput.fill('200');
+    // Unrelated route save triggering refreshAiConfig() must not clobber unsaved cooldown draft
+    await window.getByTestId('save-route-writer').click();
+    await expect(cooldownInput).toHaveValue('6000');
+    await expect(stageDelayInput).toHaveValue('200');
+    await window.getByTestId('save-runtime-settings-btn').click();
+    await expect(window.locator('body')).toContainText('已保存冷却策略：429 会话冷却 6000ms · 阶段间隔 200ms');
+    const persistedRuntime = await window.evaluate(() =>
+      (
+        window as unknown as {
+          novelFactory: {
+            getRuntimeSettings: () => Promise<{
+              sessionLimitCooldownMs: number;
+              interStageDelayMs: number;
+            }>;
+          };
+        }
+      ).novelFactory.getRuntimeSettings()
+    );
+    expect(persistedRuntime).toEqual({ sessionLimitCooldownMs: 6000, interStageDelayMs: 200 });
+    await window.setViewportSize({ width: 1080, height: 800 });
+    await window.getByTestId('save-runtime-settings-btn').scrollIntoViewIfNeeded();
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'factory-cooldown-1080.png') });
+    await window.setViewportSize({ width: 1360, height: 860 });
+    await stageDelayInput.fill('0');
+    await window.getByTestId('save-runtime-settings-btn').click();
+    await expect(window.locator('body')).toContainText('阶段间隔 0ms');
 
     // 3. Import SillyTavern V2 PNG character card in Codex + add second character for relationship graph
     await window.getByTestId('nav-codex').click();

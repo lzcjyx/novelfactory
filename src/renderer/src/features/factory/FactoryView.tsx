@@ -111,6 +111,7 @@ export function FactoryView() {
     routes,
     pricing,
     embeddingStatus,
+    runtimeSettings,
     todayUsage,
     totalUsage,
     usageLogs,
@@ -164,6 +165,11 @@ export function FactoryView() {
   // Embedding binding draft
   const [embProviderId, setEmbProviderId] = useState('');
   const [embModel, setEmbModel] = useState('BAAI/bge-m3');
+
+  // Runtime cooldown / throttling draft
+  const [sessionLimitCooldownDraft, setSessionLimitCooldownDraft] = useState('5000');
+  const [interStageDelayDraft, setInterStageDelayDraft] = useState('0');
+  const [isSavingRuntimeSettings, setIsSavingRuntimeSettings] = useState(false);
 
   // Pricing draft
   const [priceProvType, setPriceProvType] = useState<ProviderType>('deepseek');
@@ -244,6 +250,11 @@ export function FactoryView() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [embeddingStatus, embeddingProviders]);
+
+  useEffect(() => {
+    setSessionLimitCooldownDraft(String(runtimeSettings.sessionLimitCooldownMs));
+    setInterStageDelayDraft(String(runtimeSettings.interStageDelayMs));
+  }, [runtimeSettings.sessionLimitCooldownMs, runtimeSettings.interStageDelayMs]);
 
   const activeVolume = useMemo(
     () => bookState?.volumes.find((v) => v.id === selectedVolId) ?? null,
@@ -480,6 +491,47 @@ export function FactoryView() {
       pushToast(status.effectiveMode === 'hybrid' ? 'ok' : 'info', status.notice);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleSaveRuntimeSettings = async () => {
+    const cooldownText = sessionLimitCooldownDraft.trim();
+    const stageDelayText = interStageDelayDraft.trim();
+    if (!/^\d+$/.test(cooldownText)) {
+      pushToast('warn', '429 并发会话冷却时间需为 0–120000 ms 的整数');
+      return;
+    }
+    if (!/^\d+$/.test(stageDelayText)) {
+      pushToast('warn', '阶段间冷却间隔需为 0–60000 ms 的整数');
+      return;
+    }
+    const parsedCooldown = Number(cooldownText);
+    const parsedStageDelay = Number(stageDelayText);
+    if (!Number.isSafeInteger(parsedCooldown) || parsedCooldown < 0 || parsedCooldown > 120_000) {
+      pushToast('warn', '429 并发会话冷却时间需为 0–120000 ms 的整数');
+      return;
+    }
+    if (!Number.isSafeInteger(parsedStageDelay) || parsedStageDelay < 0 || parsedStageDelay > 60_000) {
+      pushToast('warn', '阶段间冷却间隔需为 0–60000 ms 的整数');
+      return;
+    }
+    setIsSavingRuntimeSettings(true);
+    try {
+      const saved = await getApi().saveRuntimeSettings({
+        sessionLimitCooldownMs: parsedCooldown,
+        interStageDelayMs: parsedStageDelay
+      });
+      setSessionLimitCooldownDraft(String(saved.sessionLimitCooldownMs));
+      setInterStageDelayDraft(String(saved.interStageDelayMs));
+      await refreshAiConfig();
+      pushToast(
+        'ok',
+        `已保存冷却策略：429 会话冷却 ${saved.sessionLimitCooldownMs}ms · 阶段间隔 ${saved.interStageDelayMs}ms`
+      );
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsSavingRuntimeSettings(false);
     }
   };
 
@@ -901,7 +953,7 @@ export function FactoryView() {
                 <div className="max-h-44 space-y-1.5 overflow-y-auto">
                   {reasoningLogs.length === 0 ? (
                     <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      暂无推理思考流（使用 deepseek-flash 开启思考、deepseek-reasoner 或开启思考模式的 Gemini 时自动捕获）。
+                      暂无推理思考流（使用 deepseek-flash 开启思考、deepseek-reasoner、Gemini 思考模式或 OpenAI 兼容推理模型时自动捕获）。
                     </p>
                   ) : (
                     reasoningLogs.map((log) => (
@@ -1357,6 +1409,13 @@ export function FactoryView() {
               !manualFallback[role];
             const primaryInList = primaryModels.some((m) => m.id === draft.primaryModel);
             const fallbackInList = fallbackModels.some((m) => m.id === draft.fallbackModel);
+            const primaryProvider = providers.find((p) => p.id === draft.primaryProviderId);
+            const thinkingTooltip =
+              primaryProvider?.providerType === 'openai_compatible'
+                ? 'OpenAI 兼容透传：关闭→reasoning_effort:"none"，开启→不传 thinking 使用上游默认，minimal..xhigh→reasoning_effort（注意部分模型如 gpt-6.1-sol 不支持 minimal）'
+                : primaryProvider?.providerType === 'deepseek'
+                  ? 'DeepSeek：关闭→thinking:{type:"disabled"}，开启→thinking:{type:"enabled"}，等级→reasoning_effort'
+                  : '思考强度（按供应商适配器映射；openai / ollama / siliconflow 等标准接口默认忽略）';
             return (
               <div
                 key={role}
@@ -1574,6 +1633,7 @@ export function FactoryView() {
                 <div className="flex flex-wrap items-center justify-end gap-1.5 xl:w-36 xl:flex-col xl:items-stretch">
                   <select
                     aria-label={`${role} 思考强度`}
+                    title={thinkingTooltip}
                     data-testid={`route-thinking-${role}`}
                     className="nf-input px-2 py-1 text-xs"
                     value={draft.primaryThinkingMode}
@@ -1629,6 +1689,56 @@ export function FactoryView() {
               </div>
             );
           })}
+        </div>
+
+        {/* Runtime 429 session-limit cooldown & inter-stage delay */}
+        <div
+          className="space-y-2.5 rounded-lg border p-3"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
+        >
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="flex flex-wrap items-end gap-4">
+              <label className="space-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <span className="block">429 并发会话重试冷却 (ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={120000}
+                  step={1000}
+                  data-testid="runtime-session-limit-cooldown-input"
+                  className="nf-input font-mono-data w-32 px-2.5 py-1 text-xs"
+                  value={sessionLimitCooldownDraft}
+                  onChange={(e) => setSessionLimitCooldownDraft(e.target.value)}
+                />
+              </label>
+              <label className="space-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <span className="block">流水线阶段间隔 (ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={60000}
+                  step={500}
+                  data-testid="runtime-inter-stage-delay-input"
+                  className="nf-input font-mono-data w-32 px-2.5 py-1 text-xs"
+                  value={interStageDelayDraft}
+                  onChange={(e) => setInterStageDelayDraft(e.target.value)}
+                />
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={isSavingRuntimeSettings}
+              data-testid="save-runtime-settings-btn"
+              onClick={() => void handleSaveRuntimeSettings()}
+              className="nf-btn-secondary inline-flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Save size={12} />
+              {isSavingRuntimeSettings ? '保存中...' : '保存冷却策略'}
+            </button>
+          </div>
+          <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            命中 <code className="font-mono-data">user_session_limit</code> / 并发会话上限时按 1×/2×/3× 冷却重试（设 0 回退常规退避）。阶段间隔仅在相邻 LLM 调用/阶段之间生效，普通云端 API 保持 0 即可，受限代理建议设 3000–6000ms。
+          </p>
         </div>
       </section>
 

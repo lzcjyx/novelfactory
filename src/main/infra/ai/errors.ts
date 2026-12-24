@@ -26,6 +26,7 @@ export interface AiGatewayErrorOptions {
   costUsd?: number;
   finishReason?: string;
   rawPreview?: string;
+  isSessionLimit?: boolean;
   secretsToRedact?: readonly (string | null | undefined)[];
 }
 
@@ -62,6 +63,7 @@ export class AiGatewayError extends Error {
   readonly costUsd?: number;
   readonly finishReason?: string;
   readonly rawPreview?: string;
+  readonly isSessionLimit?: boolean;
 
   constructor(message: string, options: AiGatewayErrorOptions) {
     const sanitizedCause = sanitizeCause(options.cause, options.secretsToRedact);
@@ -79,6 +81,7 @@ export class AiGatewayError extends Error {
     this.usage = options.usage;
     this.costUsd = options.costUsd;
     this.finishReason = options.finishReason;
+    this.isSessionLimit = options.isSessionLimit;
     this.rawPreview =
       options.rawPreview !== undefined
         ? redactSecrets(options.rawPreview, options.secretsToRedact).slice(0, 400)
@@ -143,6 +146,86 @@ export function isAbortError(
     return true;
   }
   return false;
+}
+
+const SESSION_LIMIT_PATTERN =
+  /user_session_limit|\btoo[\s_]+many[\s_]+concurrent[\s_]+sessions\b/i;
+
+function isUserSessionLimitSignal(error: unknown, rawMessage: string): boolean {
+  if (SESSION_LIMIT_PATTERN.test(rawMessage)) {
+    return true;
+  }
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const obj = error as {
+    code?: unknown;
+    type?: unknown;
+    error?:
+      | string
+      | {
+          code?: unknown;
+          type?: unknown;
+          message?: unknown;
+          error?: {
+            code?: unknown;
+            type?: unknown;
+            message?: unknown;
+          };
+        };
+  };
+  const nestedError =
+    obj.error && typeof obj.error === 'object' ? obj.error : undefined;
+  const candidates = [
+    obj.code,
+    obj.type,
+    typeof obj.error === 'string' ? obj.error : undefined,
+    nestedError?.code,
+    nestedError?.type,
+    nestedError?.message,
+    nestedError?.error?.code,
+    nestedError?.error?.type,
+    nestedError?.error?.message
+  ];
+  return candidates.some(
+    (val) => typeof val === 'string' && SESSION_LIMIT_PATTERN.test(val)
+  );
+}
+
+export function isUserSessionLimitError(error: unknown): boolean {
+  if (error instanceof AiGatewayError) {
+    if (error.isSessionLimit !== undefined) {
+      return error.isSessionLimit;
+    }
+    return (
+      error.code === 'RATE_LIMIT' &&
+      isUserSessionLimitSignal(error, error.message)
+    );
+  }
+  const errObj =
+    error && typeof error === 'object'
+      ? (error as {
+          message?: unknown;
+          status?: unknown;
+          statusCode?: unknown;
+        })
+      : undefined;
+  const statusCode =
+    typeof errObj?.status === 'number'
+      ? errObj.status
+      : typeof errObj?.statusCode === 'number'
+        ? errObj.statusCode
+        : undefined;
+  if (statusCode !== undefined && statusCode !== 429) {
+    return false;
+  }
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : String(error ?? '');
+  return isUserSessionLimitSignal(error, rawMessage);
 }
 
 function parseRetryAfterMs(headersLike: unknown): number | undefined {
@@ -252,11 +335,13 @@ export function classifyAiError(
   }
 
   if (statusCode === 429) {
+    const isSessionLimit = isUserSessionLimitSignal(error, rawMessage);
     return new AiGatewayError(rawMessage, {
       code: 'RATE_LIMIT',
       retryable: true,
       statusCode,
       retryAfterMs,
+      ...(isSessionLimit ? { isSessionLimit: true } : {}),
       providerId: context.providerId,
       model: context.model,
       cause: error,
@@ -295,6 +380,19 @@ export function classifyAiError(
       code: 'INVALID_REQUEST',
       retryable: false,
       statusCode,
+      providerId: context.providerId,
+      model: context.model,
+      cause: error,
+      secretsToRedact: secrets
+    });
+  }
+
+  if (statusCode === undefined && isUserSessionLimitSignal(error, rawMessage)) {
+    return new AiGatewayError(rawMessage, {
+      code: 'RATE_LIMIT',
+      retryable: true,
+      retryAfterMs,
+      isSessionLimit: true,
       providerId: context.providerId,
       model: context.model,
       cause: error,

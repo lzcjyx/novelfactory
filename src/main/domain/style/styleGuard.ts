@@ -9,6 +9,7 @@ export interface StyleGuardInput {
   customBannedPhrases?: readonly string[];
   targetChapterWords?: number;
   wordToleranceRatio?: number;
+  minWordCount?: number;
 }
 
 const QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
@@ -27,7 +28,10 @@ const OVERUSED_MODIFIER_MARKERS = [
   '缓缓',
   '淡淡',
   '一丝',
-  '一抹'
+  '一抹',
+  '死死',
+  '骤然',
+  '猛地'
 ] as const;
 
 const MIND_READ_VERBS =
@@ -326,7 +330,10 @@ function scanRepetitions(
     const matches = prose.match(new RegExp(escapeRegExp(marker), 'g'));
     const count = matches?.length ?? 0;
     const perThousandChars = (count / nonWsLen) * 1000;
-    if (count >= 5 && perThousandChars >= 2.5) {
+    if (
+      (count >= 5 && perThousandChars >= 2.5) ||
+      (nonWsLen >= 4500 && count >= 8)
+    ) {
       issues.push({
         kind: 'repeated_phrase',
         token: marker,
@@ -358,11 +365,23 @@ export function analyzeStyle(input: StyleGuardInput): StyleGuardReport {
     const tolerance = input.wordToleranceRatio ?? 0.25;
     const ratioDelta =
       (wordCount - input.targetChapterWords) / input.targetChapterWords;
+    const belowHardMin =
+      input.minWordCount !== undefined &&
+      input.minWordCount > 0 &&
+      wordCount < input.minWordCount;
     wordCountDeviation = {
       targetWords: input.targetChapterWords,
       actualWords: wordCount,
       ratioDelta: Number(ratioDelta.toFixed(4)),
-      withinTolerance: Math.abs(ratioDelta) <= tolerance
+      withinTolerance: Math.abs(ratioDelta) <= tolerance && !belowHardMin
+    };
+  } else if (input.minWordCount !== undefined && input.minWordCount > 0) {
+    const ratioDelta = (wordCount - input.minWordCount) / input.minWordCount;
+    wordCountDeviation = {
+      targetWords: input.minWordCount,
+      actualWords: wordCount,
+      ratioDelta: Number(ratioDelta.toFixed(4)),
+      withinTolerance: wordCount >= input.minWordCount
     };
   }
 
@@ -376,7 +395,15 @@ export function analyzeStyle(input: StyleGuardInput): StyleGuardReport {
   for (const rep of repetitionIssues) {
     warnings.push(rep.message);
   }
-  if (wordCountDeviation && !wordCountDeviation.withinTolerance) {
+  if (
+    input.minWordCount !== undefined &&
+    input.minWordCount > 0 &&
+    wordCount < input.minWordCount
+  ) {
+    warnings.push(
+      `字数未达硬性下限：实际 ${wordCount} 字，最低要求 ${input.minWordCount} 字（尚缺 ${input.minWordCount - wordCount} 字）`
+    );
+  } else if (wordCountDeviation && !wordCountDeviation.withinTolerance) {
     const pct = Math.round(wordCountDeviation.ratioDelta * 100);
     warnings.push(
       `字数偏差超限：实际 ${wordCountDeviation.actualWords} 字，目标 ${wordCountDeviation.targetWords} 字（偏差 ${pct > 0 ? `+${pct}` : pct}%）`

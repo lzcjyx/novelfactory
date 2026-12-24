@@ -1,7 +1,9 @@
 import type { LlmClientPort } from '@main/domain/ports';
+import { LONG_CHAPTER_WORD_THRESHOLD } from '@shared/presets/genres';
 import {
   BeatPlanResultSchema,
-  type BeatPlanResult
+  type BeatPlanResult,
+  type SceneBeat
 } from '@shared/contracts/pipeline';
 import type {
   BookRecord,
@@ -29,6 +31,68 @@ export interface BeatPlannerOutput {
   repaired: boolean;
 }
 
+/**
+ * Rebalances beat word budgets deterministically when the planner LLM returns
+ * beat quotas whose sum falls short of the chapter target (or wildly exceeds it).
+ * Preserves relative pacing weights across beats.
+ */
+export function rebalanceBeatTargetWords(
+  beats: readonly SceneBeat[],
+  targetChapterWords: number
+): SceneBeat[] {
+  if (beats.length === 0) {
+    return [];
+  }
+  const safeTarget = Math.max(200, Math.round(targetChapterWords));
+  const desiredMinTotal =
+    safeTarget >= LONG_CHAPTER_WORD_THRESHOLD
+      ? Math.max(5100, safeTarget)
+      : safeTarget;
+  const maxAllowedTotal = Math.ceil(desiredMinTotal * 1.15);
+
+  const weights = beats.map((b) => Math.max(100, b.target_words));
+  const currentTotal = weights.reduce((acc, n) => acc + n, 0);
+
+  if (currentTotal >= desiredMinTotal && currentTotal <= maxAllowedTotal) {
+    return beats.map((beat, idx) => ({
+      ...beat,
+      beat_index: idx + 1
+    }));
+  }
+
+  const desiredTotal =
+    currentTotal < desiredMinTotal ? desiredMinTotal : Math.ceil(desiredMinTotal * 1.06);
+  const scale = desiredTotal / currentTotal;
+  const scaled = weights.map((w) => Math.max(100, Math.floor((w * scale) / 10) * 10));
+  let remainder = desiredTotal - scaled.reduce((acc, n) => acc + n, 0);
+
+  // Distribute remainder evenly onto beats (starting from the middle/heavier beats)
+  let cursor = 0;
+  while (remainder > 0) {
+    scaled[cursor % scaled.length]! += Math.min(remainder, 50);
+    remainder -= Math.min(remainder, 50);
+    cursor += 1;
+  }
+  while (remainder < 0) {
+    const idx = cursor % scaled.length;
+    if (scaled[idx]! > 100) {
+      const dec = Math.min(-remainder, scaled[idx]! - 100, 50);
+      scaled[idx]! -= dec;
+      remainder += dec;
+    }
+    cursor += 1;
+    if (cursor > scaled.length * 1000) {
+      break;
+    }
+  }
+
+  return beats.map((beat, idx) => ({
+    ...beat,
+    beat_index: idx + 1,
+    target_words: scaled[idx]!
+  }));
+}
+
 export class BeatPlanner {
   constructor(private readonly llm: LlmClientPort) {}
 
@@ -51,7 +115,7 @@ export class BeatPlanner {
       schema: BeatPlanResultSchema,
       schemaName: 'chapter_beat_plan',
       schemaDescription:
-        '3-5 structured scene beats with continuity warning and spoiler boundaries.',
+        'Structured scene beats with continuity warning, spoiler boundaries, and balanced target_words summing to the chapter target.',
       abortSignal: input.abortSignal,
       metadata: {
         bookId: input.book.id,
@@ -61,10 +125,10 @@ export class BeatPlanner {
       }
     });
 
-    const normalizedBeats = response.data.beats.map((beat, idx) => ({
-      ...beat,
-      beat_index: idx + 1
-    }));
+    const normalizedBeats = rebalanceBeatTargetWords(
+      response.data.beats,
+      input.book.targetChapterWords
+    );
 
     return {
       result: {

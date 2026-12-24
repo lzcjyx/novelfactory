@@ -64,6 +64,66 @@ export const ModelPricingSchema = z.object({
   cachedInputPerMillionUsd: z.number().nonnegative().optional()
 });
 
+export const AI_RUNTIME_SETTINGS_KEY = 'ai_runtime_settings';
+
+export const DEFAULT_AI_RUNTIME_SETTINGS = {
+  sessionLimitCooldownMs: 5000,
+  interStageDelayMs: 0
+} as const;
+
+export const AiRuntimeSettingsSchema = z.object({
+  sessionLimitCooldownMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(120_000)
+    .default(DEFAULT_AI_RUNTIME_SETTINGS.sessionLimitCooldownMs),
+  interStageDelayMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(60_000)
+    .default(DEFAULT_AI_RUNTIME_SETTINGS.interStageDelayMs)
+});
+
+export type AiRuntimeSettings = z.infer<typeof AiRuntimeSettingsSchema>;
+
+function parseFiniteSettingNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+export function resolveAiRuntimeSettings(raw: unknown): AiRuntimeSettings {
+  const parsed = AiRuntimeSettingsSchema.safeParse(raw ?? {});
+  if (parsed.success) {
+    return parsed.data;
+  }
+  const obj =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawCooldown = parseFiniteSettingNumber(obj['sessionLimitCooldownMs']);
+  const rawStageDelay = parseFiniteSettingNumber(obj['interStageDelayMs']);
+  return {
+    sessionLimitCooldownMs:
+      rawCooldown !== undefined
+        ? Math.max(0, Math.min(120_000, Math.round(rawCooldown)))
+        : DEFAULT_AI_RUNTIME_SETTINGS.sessionLimitCooldownMs,
+    interStageDelayMs:
+      rawStageDelay !== undefined
+        ? Math.max(0, Math.min(60_000, Math.round(rawStageDelay)))
+        : DEFAULT_AI_RUNTIME_SETTINGS.interStageDelayMs
+  };
+}
+
 export const TokenUsageSchema = z.object({
   promptTokens: z.number().int().nonnegative(),
   completionTokens: z.number().int().nonnegative(),

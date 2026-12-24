@@ -177,7 +177,7 @@ const P2_USER = `【全书体裁与总纲硬规则】
     {
       "chapter_index": {{start_chapter_index}},
       "title": "章名（贴合网文/体裁风格）",
-      "outline_brief": "120-200字单章细纲：写明起因、核心冲突、出场角色动机与章末钩子",
+      "outline_brief": "{{outline_brief_guidance}}",
       "featured_character_names": ["出场角色1", "出场角色2"],
       "chapter_hook": "章末悬念或自然过渡点",
       "foreshadowing_actions": [
@@ -205,6 +205,11 @@ export interface VolumeChapterArcsPromptVars {
 export function buildVolumeChapterArcsPrompt(
   vars: VolumeChapterArcsPromptVars
 ): RenderedPromptPair {
+  const outlineBriefGuidance =
+    vars.targetChapterWords >= 5000
+      ? '180-320字单章细纲（支撑5000字以上长章容量）：写明起因衔接、2-3个递进的场景转折与博弈冲突、出场角色独立动机、关键情报/道具变更与章末强钩子，严禁单薄一句话事件'
+      : '120-200字单章细纲：写明起因、核心冲突、出场角色动机与章末钩子';
+
   return {
     promptId: 'architect_volume_and_chapter_arcs',
     systemPrompt: P2_SYSTEM,
@@ -218,6 +223,7 @@ export function buildVolumeChapterArcsPrompt(
       start_chapter_index: vars.startChapterIndex,
       chapter_count: vars.chapterCount,
       target_chapter_words: vars.targetChapterWords,
+      outline_brief_guidance: outlineBriefGuidance,
       volume_arc_goal: vars.volumeArcGoal,
       transition_hook: vars.transitionHook || '（暂无预设过渡钩子）',
       active_character_snapshots:
@@ -231,12 +237,13 @@ export function buildVolumeChapterArcsPrompt(
 // Prompt 3: chapter_beat_planner
 // =============================================================================
 
-const P3_SYSTEM = `你是小说工厂的“分镜导演与逻辑守卫”。你的职责是在写手下笔前，把单章细纲拆解为 3 至 5 个可执行的场景节拍（Scene Beats），同时审查前后衔接是否自然。
+const P3_SYSTEM = `你是小说工厂的“分镜导演与逻辑守卫”。你的职责是在写手下笔前，把单章细纲拆解为结构扎实、可直接支撑目标字数的高密度场景节拍（Scene Beats），同时审查前后衔接是否自然。
 
-重点审查三件事：
-1. 【衔接检查】对比上一章末尾最后 1000 字的状态（地点、时间、人物伤势/情绪），若细纲跳步过大，必须在第 1 个 Beat 设计自然过渡桥段，严禁硬切失忆。
+重点审查四件事：
+1. 【衔接检查】对比上一章末尾最后 1000-1500 字的状态（地点、时间、人物伤势/情绪），若细纲跳步过大，必须在第 1 个 Beat 设计自然过渡桥段，严禁硬切失忆。
 2. 【动机检查】每个出场角色在本章的反应与决策，必须符合其静态人设底线与当前章前快照（包括他“知道什么、不知道什么”，严禁信息差穿帮）。
-3. 【节拍配额】合理分配字数配额，禁止在 Beat 1 就把本章核心高潮草率写完（防止后半章注水）。
+3. 【节拍配额与防缩水】所有节拍的 \`target_words\` 之和必须达到或略高于本章目标字数（建议 100%-115%），禁止在 Beat 1 就草率写完本章高潮（防止后半章注水），也禁止拆出字数远低于目标的干瘪节拍。
+4. 【戏剧承载力】每个节拍都必须在 \`goal_and_conflict\` 中写清至少 2-3 个具体的推进层次（如：空间入镜/感官切入 -> 试探对话或博弈动作 -> 阻力升级/线索显现 -> 节拍小转折），让执笔作家能靠真实戏剧张力自然撑满字数，而不是靠空洞形容词注水。
 
 仅输出合法 JSON 对象。`;
 
@@ -248,7 +255,7 @@ const P3_USER = `【体裁与节奏要点】
 
 【本章细纲（第 {{chapter_index}} 章：《{{chapter_title}}》）】
 {{chapter_outline_brief}}
-目标字数：{{target_chapter_words}} 字
+目标字数：{{target_chapter_words}} 字（建议拆解 {{recommended_beat_count}} 个节拍，单节拍约 {{recommended_beat_words}} 字；全部节拍 target_words 之和必须落在 {{min_plan_total_words}}–{{max_plan_total_words}} 字之间）
 
 【本章涉及角色最新快照与未知秘密边界】
 {{featured_character_snapshots}}
@@ -256,7 +263,7 @@ const P3_USER = `【体裁与节奏要点】
 【活跃规则与触发世界书】
 {{triggered_lore_compact}}
 
-请输出 3-5 个场景节拍，严格遵循 JSON 格式：
+请输出 {{recommended_beat_count_range}} 个场景节拍，严格遵循 JSON 格式：
 {
   "continuity_warning": "若发现衔接跳跃或动机隐患则简述并给出第1节拍的缓冲方案，无风险填 null",
   "beats": [
@@ -265,10 +272,10 @@ const P3_USER = `【体裁与节奏要点】
       "scene_location": "场景地点与故事内时间",
       "pov_character": "本节拍核心视角人物",
       "characters_present": ["角色A", "角色B"],
-      "goal_and_conflict": "本节拍核心动作、对话交锋与心理动机",
+      "goal_and_conflict": "写清本节拍内 2-3 个具体推进层次：动作交锋、潜台词对话、阻力升级与心理权衡",
       "information_delta": "读者或角色在本节拍新获得的关键信息",
       "forbidden_spoilers": ["本节拍绝不可提前泄露或越界使用的信息/能力"],
-      "target_words": 700
+      "target_words": {{recommended_beat_words}}
     }
   ]
 }`;
@@ -288,6 +295,20 @@ export interface BeatPlannerPromptVars {
 export function buildBeatPlannerPrompt(
   vars: BeatPlannerPromptVars
 ): RenderedPromptPair {
+  const safeTarget = Math.max(300, vars.targetChapterWords);
+  const recommendedBeatCount =
+    safeTarget >= 4500
+      ? Math.min(7, Math.max(5, Math.ceil(safeTarget / 1150)))
+      : Math.min(5, Math.max(3, Math.ceil(safeTarget / 850)));
+  const minBeats = Math.max(3, recommendedBeatCount - 1);
+  const maxBeats = Math.min(8, recommendedBeatCount + 1);
+  const minPlanTotalWords = safeTarget >= 5000 ? Math.max(5100, safeTarget) : safeTarget;
+  const maxPlanTotalWords = Math.ceil(minPlanTotalWords * 1.1);
+  const recommendedBeatWords = Math.max(
+    200,
+    Math.round((minPlanTotalWords * 1.03) / recommendedBeatCount / 50) * 50
+  );
+
   return {
     promptId: 'chapter_beat_planner',
     systemPrompt: P3_SYSTEM,
@@ -300,6 +321,11 @@ export function buildBeatPlannerPrompt(
       chapter_title: vars.chapterTitle,
       chapter_outline_brief: vars.chapterOutlineBrief,
       target_chapter_words: vars.targetChapterWords,
+      recommended_beat_count: recommendedBeatCount,
+      recommended_beat_count_range: `${minBeats}-${maxBeats}`,
+      recommended_beat_words: recommendedBeatWords,
+      min_plan_total_words: minPlanTotalWords,
+      max_plan_total_words: maxPlanTotalWords,
       featured_character_snapshots:
         vars.featuredCharacterSnapshots || '（暂无指定出场角色快照）',
       triggered_lore_compact:
@@ -321,7 +347,7 @@ const P4_SYSTEM = `你是一位功底深厚的长篇小说执笔作家。现在�
 4. 禁用词汇与高频 AI 套话黑名单（以下表达在本章出现次数必须为 0）：
    {{banned_phrases_list}}
 5. 句式去模板化：避免连续三段使用相同主语开头，避免滥用“仿佛/宛如/不禁/嘴角勾起/眼神微眯/空气凝固”等廉价修饰。
-6. 严守节拍与字数：自然完成所有节拍，总字数控制在 {{min_words}} – {{max_words}} 字之间，直接输出章节正文文本，不要输出“好的”、“以下是正文”等元话语，也不要输出节拍编号。`;
+6. 严守节拍与字数：自然完整地展开所有场景，字数必须落在 {{min_words}} – {{max_words}} 字之间，严禁压缩概括成大纲腔或提前收束。篇幅展开必须依靠真实戏剧内容（多轮带潜台词的人物对话、具体肢体动作与环境交互、战术/线索/情绪的层层博弈、空间光影气味等感官锚点），严禁靠重复抒情、空洞哲理或堆砌形容词注水。直接输出章节正文文本，不要输出“好的”、“以下是正文”等元话语，也不要输出节拍编号或小标题。`;
 
 const P4_USER = `【文风标杆样章（请学习其句式节奏、用词质感与对话颗粒度，切勿照抄内容）】
 {{style_few_shot_samples}}
@@ -340,7 +366,7 @@ const P4_USER = `【文风标杆样章（请学习其句式节奏、用词质感
 【本章活跃伏笔提醒】
 {{p1_open_foreshadowing}}
 
-【上一章最后 1200 字原文（请从情绪、动作和场景上无缝接续）】
+【紧接前文原文（请直接从最后一秒的动作、情绪或台词无缝接续，严禁复述前文已写过的环境灯光、伤势清单或动作台词）】
 {{prev_chapter_tail_prose}}
 
 【第 {{chapter_index}} 章《{{chapter_title}}》场景节拍执行表】
@@ -400,11 +426,74 @@ export function buildProseWriterPrompt(
   };
 }
 
+export interface BeatExpansionPromptVars {
+  povMode: PovMode;
+  bannedPhrasesList: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  beatFormatted: string;
+  currentDraft: string;
+  currentWords: number;
+  minWords: number;
+  maxWords: number;
+  prevContextTail?: string;
+  nextContextHead?: string;
+  chapterRoadmap?: string;
+  worldRulesAndLore?: string;
+  characterSnapshots?: string;
+  humanFeedback?: string;
+}
+
+export function buildBeatExpansionPrompt(
+  vars: BeatExpansionPromptVars
+): RenderedPromptPair {
+  const shortfall = Math.max(0, vars.minWords - vars.currentWords);
+  const userParts = [
+    `请对第 ${vars.chapterIndex} 章《${vars.chapterTitle}》的这一场景片段进行【原地深耕扩写】。`,
+    `当前该片段仅 ${vars.currentWords} 字，严重不足，目标字数区间为 ${vars.minWords} – ${vars.maxWords} 字（至少需净增 ${shortfall} 字）。`,
+    `【硬性扩写准则】\n1. 严格保留原稿中的核心剧情事实、人物位置、道具/伤势状态、已揭露与未揭露的信息差，不得篡改走向，不得提前剧透后续节拍。\n2. 保持开篇与前文衔接自然，保持结尾能顺畅过渡到下一段；严禁重复抄写两遍同一动作或对话。\n3. 必须通过增加有戏份的内容拉长篇幅：拉满场景感官细节（空间陈设、光影声响、气候触感）、细化多轮带潜台词与停顿的对话交锋、展开动作拆解与物理代价、补充符合视角人物认知边界的观察推理与心理博弈。严禁堆砌空洞形容词或总结陈词注水！\n4. 直接输出扩写后的【完整该节拍正文】，不要输出任何解释、标题、节拍编号或“以下是扩写稿”等元话语。`,
+    vars.worldRulesAndLore?.trim()
+      ? `【世界规则与激活设定（事实基准）】\n${vars.worldRulesAndLore.trim()}`
+      : null,
+    vars.characterSnapshots?.trim()
+      ? `【出场角色快照与信息边界（事实基准）】\n${vars.characterSnapshots.trim()}`
+      : null,
+    vars.chapterRoadmap?.trim()
+      ? `【全章节拍路线图】\n${vars.chapterRoadmap.trim()}`
+      : null,
+    vars.prevContextTail?.trim()
+      ? `【本片段之前紧邻的原文尾段（请确保开头无缝承接，不要复述）】\n${vars.prevContextTail.trim()}`
+      : null,
+    `【本节拍执行目标】\n${vars.beatFormatted}`,
+    vars.nextContextHead?.trim()
+      ? `【本片段之后紧邻的原文开头（请确保结尾自然衔接至此，不要抢写其内容）】\n${vars.nextContextHead.trim()}`
+      : null,
+    vars.humanFeedback?.trim()
+      ? `【作者额外指导】\n${vars.humanFeedback.trim()}`
+      : null,
+    `【待原地深耕扩写的原片段（${vars.currentWords} 字）】\n${vars.currentDraft}`,
+    `请直接输出扩写后的完整本片段正文（必须 >= ${vars.minWords} 字）：`
+  ].filter(Boolean);
+
+  return {
+    promptId: 'prose_beat_expand',
+    systemPrompt: renderPromptTemplate(P4_SYSTEM, {
+      pov_mode: formatPovLabel(vars.povMode),
+      banned_phrases_list: vars.bannedPhrasesList || '（无）',
+      min_words: vars.minWords,
+      max_words: vars.maxWords
+    }),
+    userPrompt: userParts.join('\n\n')
+  };
+}
+
 export interface CriticRepairPromptVars {
   povMode: PovMode;
   bannedPhrasesList: string;
   minWords: number;
   maxWords: number;
+  isOverLength?: boolean;
+  targetChapterWords?: number;
   chapterIndex: number;
   chapterTitle: string;
   originalDraft: string;
@@ -420,6 +509,14 @@ export interface CriticRepairPromptVars {
 export function buildCriticRepairPrompt(
   vars: CriticRepairPromptVars
 ): RenderedPromptPair {
+  const originalWords = vars.originalDraft.replace(/\s+/g, '').length;
+  const isOverLength = vars.isOverLength ?? originalWords > vars.maxWords;
+  const lengthDiscipline = isOverLength
+    ? `【篇幅收束纪律】原稿当前 ${originalWords} 字，已超出目标上限 ${vars.maxWords} 字${vars.targetChapterWords ? `（目标约 ${vars.targetChapterWords} 字）` : ''}。请删去跨节拍重复段落、车轱辘话、反复出现的动作/环境复述与冗余过场，将全章收束至 ${vars.minWords} – ${vars.maxWords} 字之间；同时严禁砍掉核心冲突、伏笔或将正文概括成低于 ${vars.minWords} 字的摘要！`
+    : `【篇幅硬性纪律（严禁缩写！）】原稿当前 ${originalWords} 字。返修时严禁把已有场景缩写、删减或概括为摘要！返修后完整正文字数必须 >= ${vars.minWords} 字（建议落在 ${vars.minWords} – ${vars.maxWords} 字之间）。若原稿字数不足，请在既有节拍内补充真实戏剧细节（多轮潜台词对话、动作博弈、感官环境与心理推演），严禁注水。`;
+  const closingInstruction = isOverLength
+    ? `请直接输出返修后的完整正文（收束至 ${vars.minWords} – ${vars.maxWords} 字之间，严禁低于 ${vars.minWords} 字）：`
+    : `请直接输出返修后的完整正文（严禁删减，必须 >= ${vars.minWords} 字）：`;
   const issuesBlock =
     vars.criticIssues.length > 0
       ? vars.criticIssues
@@ -436,7 +533,8 @@ export function buildCriticRepairPrompt(
       : '（本地规则预检无警告）';
 
   const userParts = [
-    `请根据总编审计意见对第 ${vars.chapterIndex} 章《${vars.chapterTitle}》进行定向返修。保留原稿中流畅、合规、有张力的段落，精准修复下方列出的硬伤、OOC、禁词与视角问题，直接输出返修后的完整章节正文（不要输出说明文字）。`,
+    `请根据总编审计意见对第 ${vars.chapterIndex} 章《${vars.chapterTitle}》进行定向返修。保留原稿中流畅、合规、有张力的段落，精准修复下方列出的硬伤、OOC、禁词、字数与视角问题，直接输出返修后的完整章节正文（不要输出说明文字）。`,
+    lengthDiscipline,
     `【世界规则与激活设定（事实基准）】\n${vars.worldRulesAndLore}`,
     `【出场角色快照与信息边界（事实基准）】\n${vars.characterSnapshots}`,
     `【本章节拍执行表】\n${vars.beatsFormatted}`,
@@ -448,8 +546,8 @@ export function buildCriticRepairPrompt(
     vars.humanFeedback?.trim()
       ? `【作者额外返修指示】\n${vars.humanFeedback.trim()}`
       : null,
-    `【待返修原稿】\n${vars.originalDraft}`,
-    '请直接输出返修后的完整正文：'
+    `【待返修原稿（${originalWords} 字）】\n${vars.originalDraft}`,
+    closingInstruction
   ].filter(Boolean);
 
   return {
@@ -472,9 +570,9 @@ const P5_SYSTEM = `你是一位冷酷、毒舌、对细节极其敏感的资深�
 你的职责不是夸奖 AI，而是竭尽全力找出待审章节正文中的逻辑硬伤、吃书错误、人物 OOC（人设崩塌/信息差穿帮）、强行推进问题以及廉价“AI味”套话。
 
 评分维度（满分 100 分）：
-- 维度1：世界观与数值/境界/道具一致性（0-30分）
+- 维度1：世界观与数值/境界/道具/体貌特征一致性（0-30分；重点核查伤势位置、左右手/断指、旧疤等持久体貌与道具去向是否前后矛盾）
 - 维度2：角色人设、声线与信息差合理性（0-25分）
-- 维度3：与上一章衔接及节拍推进自然度（0-25分）
+- 维度3：与上一章衔接、节拍饱满度与反注水节奏（0-25分，若章节严重缩水、严重超长冗余(>30%)或跨节拍重复复述/靠车轱辘话注水必须重扣）
 - 维度4：文风质感、视角严密性与去AI腔表现（0-20分）
 
 触发阻塞条件：只要存在任意 \`severity === "critical"\` 的设定硬伤/穿帮，或总分 < {{pass_threshold}} 分，passed 必须为 false。
@@ -567,7 +665,8 @@ const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读�
 1. 绝对忠实于原文：只抽取正文中明确发生或确认的变动，严禁臆测脑补未写入正文的后续发展。
 2. 增量原则：角色没有变化的字段不要胡乱覆盖，只记录本章节出现变动的属性或新状态。
 3. 信息差追踪：如果某个角色在本章听闻或目睹了某个关键秘密，必须记入 \`newly_learned_secrets\`。
-4. 仅输出合法 JSON 对象。`;
+4. 持久体貌与伤残特征追踪：若正文中通过目击、线索或对白首次揭示或确认了某角色（含未出场或失踪角色）的断指、左右手、旧疤、胎记等持久体貌特征，必须精确写入该角色的 \`physical_mental_status\`，防止后续章节写反。
+5. 仅输出合法 JSON 对象。`;
 
 const P6_USER = `【已知角色ID与姓名映射】
 {{character_id_name_map}}
@@ -595,7 +694,7 @@ const P6_USER = `【已知角色ID与姓名映射】
       "character_id": "char_id_1",
       "location": "最新位置（无变化传 null）",
       "power_realm": "最新境界（无变化传 null）",
-      "physical_mental_status": "最新伤势或情绪状态（无变化传 null）",
+      "physical_mental_status": "最新伤势、持久体貌特征（如断指左右手/旧疤）或情绪状态（无变化传 null）",
       "is_alive": true,
       "inventory_add": ["新获得物品"],
       "inventory_remove": ["消耗或失去的物品"],

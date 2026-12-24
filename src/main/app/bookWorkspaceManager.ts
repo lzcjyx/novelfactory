@@ -33,7 +33,11 @@ import type {
   ManuscriptExportResult,
   ModelBinding
 } from '@shared/types/domain';
-import { supportsEmbeddings } from '@shared/contracts/ai';
+import {
+  AI_RUNTIME_SETTINGS_KEY,
+  resolveAiRuntimeSettings,
+  supportsEmbeddings
+} from '@shared/contracts/ai';
 import type {
   CreateBookInput,
   PipelineStreamEvent,
@@ -604,6 +608,10 @@ export class BookWorkspaceManager {
       retriever,
       chunkBuilder: retriever,
       clock: this.clock,
+      getInterStageDelayMs: () =>
+        resolveAiRuntimeSettings(
+          this.deps.globalRepo.getSetting(AI_RUNTIME_SETTINGS_KEY)
+        ).interStageDelayMs,
       onEvent: (event) => {
         if (event.type === 'chapter_committed') {
           this.syncBookIndex(bookId);

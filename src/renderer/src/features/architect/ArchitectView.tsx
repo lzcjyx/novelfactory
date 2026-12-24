@@ -9,7 +9,11 @@ import {
   Sparkles,
   Wand2
 } from 'lucide-react';
-import { DEFAULT_BANNED_AI_PHRASES, GENRE_PRESETS } from '@shared/presets/genres';
+import {
+  DEFAULT_BANNED_AI_PHRASES,
+  DEFAULT_TARGET_CHAPTER_WORDS,
+  GENRE_PRESETS
+} from '@shared/presets/genres';
 import type {
   GenrePresetId,
   PovMode
@@ -73,7 +77,7 @@ export function ArchitectView() {
   const [genrePreset, setGenrePreset] = useState<GenrePresetId>('cn_xuanhuan');
   const [povMode, setPovMode] = useState<PovMode>('third_limited');
   const [targetTotalWords, setTargetTotalWords] = useState(500000);
-  const [targetChapterWords, setTargetChapterWords] = useState(3000);
+  const [targetChapterWords, setTargetChapterWords] = useState(DEFAULT_TARGET_CHAPTER_WORDS);
   const [toneDescription, setToneDescription] = useState('');
   const [bannedText, setBannedText] = useState('');
   const [fewShotText, setFewShotText] = useState('');
@@ -493,7 +497,7 @@ export function ArchitectView() {
                 type="number"
                 className="nf-input font-mono-data w-full px-2 py-1.5 text-sm"
                 value={targetChapterWords}
-                onChange={(e) => setTargetChapterWords(Number(e.target.value) || 3000)}
+                onChange={(e) => setTargetChapterWords(Number(e.target.value) || DEFAULT_TARGET_CHAPTER_WORDS)}
               />
             </div>
             <div className="space-y-1">

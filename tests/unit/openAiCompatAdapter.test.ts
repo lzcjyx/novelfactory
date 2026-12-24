@@ -479,6 +479,145 @@ describe('OpenAICompatAdapter (DeepSeek / OpenAI / Ollama)', () => {
     }
   });
 
+  it('forwards reasoning_effort for openai_compatible without leaking DeepSeek thinking object and leaves standard types unchanged', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const mockClient: OpenAICompatClientLike = {
+      chat: {
+        completions: {
+          create: (async (body: object) => {
+            capturedBodies.push(body as Record<string, unknown>);
+            if ((body as { stream?: boolean }).stream) {
+              async function* gen() {
+                yield {
+                  id: 's1',
+                  model: 'gpt-6.1-sol',
+                  object: 'chat.completion.chunk',
+                  created: 1,
+                  choices: [
+                    { index: 0, finish_reason: 'stop', delta: { content: '正文' } }
+                  ]
+                };
+              }
+              return gen();
+            }
+            return {
+              id: 'chat-compat',
+              model: 'gpt-6.1-sol',
+              object: 'chat.completion',
+              created: 1,
+              choices: [
+                {
+                  index: 0,
+                  finish_reason: 'stop',
+                  message: { role: 'assistant', content: '{"ok":true}' }
+                }
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+            };
+          }) as unknown as OpenAICompatClientLike['chat']['completions']['create']
+        }
+      },
+      embeddings: {
+        async create() {
+          throw new Error('unused');
+        }
+      }
+    };
+
+    const compatProvider: ProviderRuntimeConfig = {
+      ...OPENAI_PROVIDER,
+      id: 'easycliproxyapi',
+      name: 'EasyCLIProxyAPI',
+      providerType: 'openai_compatible',
+      baseUrl: 'http://127.0.0.1:8317/v1'
+    };
+
+    const adapter = new OpenAICompatAdapter({ clientFactory: () => mockClient });
+
+    // 1. enabled: false -> reasoning_effort: 'none' (no `thinking` key)
+    await adapter.generateText(
+      compatProvider,
+      {
+        providerId: compatProvider.id,
+        model: 'gpt-6.1-sol',
+        thinking: { enabled: false }
+      },
+      { userPrompt: 'ping' }
+    );
+    expect(capturedBodies[0]?.reasoning_effort).toBe('none');
+    expect('thinking' in capturedBodies[0]!).toBe(false);
+
+    // 2. enabled: true + level -> reasoning_effort across generateStream
+    for await (const _ev of adapter.generateStream(
+      compatProvider,
+      {
+        providerId: compatProvider.id,
+        model: 'gpt-6.1-sol',
+        thinking: { enabled: true, level: 'low' }
+      },
+      { userPrompt: 'stream prose' }
+    )) {
+      // consume
+    }
+    expect(capturedBodies[1]?.reasoning_effort).toBe('low');
+    expect('thinking' in capturedBodies[1]!).toBe(false);
+
+    // 3. level without enabled on generateStructuredJson
+    await adapter.generateStructuredJson(
+      compatProvider,
+      {
+        providerId: compatProvider.id,
+        model: 'gpt-6.1-sol',
+        thinking: { level: 'high' }
+      },
+      { userPrompt: 'json', schema: z.object({ ok: z.boolean() }) }
+    );
+    expect(capturedBodies[2]?.reasoning_effort).toBe('high');
+    expect('thinking' in capturedBodies[2]!).toBe(false);
+
+    // 4. enabled: false overrides level -> 'none'
+    await adapter.generateText(
+      compatProvider,
+      {
+        providerId: compatProvider.id,
+        model: 'gpt-6.1-sol',
+        thinking: { enabled: false, level: 'high' }
+      },
+      { userPrompt: 'ping' }
+    );
+    expect(capturedBodies[3]?.reasoning_effort).toBe('none');
+    expect('thinking' in capturedBodies[3]!).toBe(false);
+
+    // 5. enabled: true with no level -> neither reasoning_effort nor thinking leaked
+    await adapter.generateText(
+      compatProvider,
+      {
+        providerId: compatProvider.id,
+        model: 'gpt-6.1-sol',
+        thinking: { enabled: true }
+      },
+      { userPrompt: 'ping' }
+    );
+    expect('reasoning_effort' in capturedBodies[4]!).toBe(false);
+    expect('thinking' in capturedBodies[4]!).toBe(false);
+
+    // 6. Other provider types remain untouched
+    for (const providerType of ['openai', 'ollama', 'siliconflow'] as const) {
+      await adapter.generateText(
+        { ...OPENAI_PROVIDER, providerType },
+        {
+          providerId: OPENAI_PROVIDER.id,
+          model: 'some-model',
+          thinking: { enabled: true, level: 'medium' }
+        },
+        { userPrompt: 'ping' }
+      );
+      const body = capturedBodies[capturedBodies.length - 1]!;
+      expect('reasoning_effort' in body).toBe(false);
+      expect('thinking' in body).toBe(false);
+    }
+  });
+
   it('lists, deduplicates, sorts, and classifies models over real HTTP and handles errors/fallbacks', async () => {
     let authHeaderSeen = '';
     const server = createServer((req, res) => {

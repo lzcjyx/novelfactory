@@ -1,4 +1,9 @@
-import { AiGatewayError, classifyAiError } from './errors';
+import { DEFAULT_AI_RUNTIME_SETTINGS } from '@shared/contracts/ai';
+import {
+  AiGatewayError,
+  classifyAiError,
+  isUserSessionLimitError
+} from './errors';
 
 export interface RetryPolicyConfig {
   maxRetries: number;
@@ -6,6 +11,7 @@ export interface RetryPolicyConfig {
   baseDelayMs: number;
   maxDelayMs: number;
   jitterRatio: number;
+  sessionLimitCooldownMs: number;
 }
 
 export interface RetryEventInfo {
@@ -18,6 +24,7 @@ export interface RetryEventInfo {
 export interface RetryDependencies {
   sleep?: (ms: number, abortSignal?: AbortSignal) => Promise<void>;
   random?: () => number;
+  getSessionLimitCooldownMs?: () => number;
 }
 
 export const DEFAULT_RETRY_POLICY_CONFIG: RetryPolicyConfig = {
@@ -25,7 +32,8 @@ export const DEFAULT_RETRY_POLICY_CONFIG: RetryPolicyConfig = {
   maxTimeoutRetries: 0,
   baseDelayMs: 600,
   maxDelayMs: 15_000,
-  jitterRatio: 0.25
+  jitterRatio: 0.25,
+  sessionLimitCooldownMs: DEFAULT_AI_RUNTIME_SETTINGS.sessionLimitCooldownMs
 };
 
 export function defaultAbortableSleep(
@@ -68,6 +76,7 @@ export class RetryPolicy {
   private readonly config: RetryPolicyConfig;
   private readonly sleepFn: (ms: number, abortSignal?: AbortSignal) => Promise<void>;
   private readonly randomFn: () => number;
+  private readonly getSessionLimitCooldownMsFn?: () => number;
 
   constructor(
     config: Partial<RetryPolicyConfig> = {},
@@ -76,9 +85,37 @@ export class RetryPolicy {
     this.config = { ...DEFAULT_RETRY_POLICY_CONFIG, ...config };
     this.sleepFn = deps.sleep ?? defaultAbortableSleep;
     this.randomFn = deps.random ?? Math.random;
+    this.getSessionLimitCooldownMsFn = deps.getSessionLimitCooldownMs;
   }
 
-  computeBackoffDelayMs(attempt: number, retryAfterMs?: number): number {
+  private resolveSessionLimitCooldownMs(): number {
+    const raw = this.getSessionLimitCooldownMsFn
+      ? this.getSessionLimitCooldownMsFn()
+      : this.config.sessionLimitCooldownMs;
+    return Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : 0;
+  }
+
+  computeBackoffDelayMs(
+    attempt: number,
+    retryAfterMs?: number,
+    options: { isSessionLimit?: boolean } = {}
+  ): number {
+    if (options.isSessionLimit) {
+      const sessionCooldownMs = this.resolveSessionLimitCooldownMs();
+      if (sessionCooldownMs > 0) {
+        const scaledCooldownMs =
+          sessionCooldownMs * Math.min(Math.max(1, attempt), 3);
+        if (
+          retryAfterMs !== undefined &&
+          Number.isFinite(retryAfterMs) &&
+          retryAfterMs >= 0
+        ) {
+          return Math.max(scaledCooldownMs, retryAfterMs);
+        }
+        return scaledCooldownMs;
+      }
+    }
+
     if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
       return Math.min(Math.max(0, retryAfterMs), Math.max(this.config.maxDelayMs, retryAfterMs));
     }
@@ -137,7 +174,8 @@ export class RetryPolicy {
 
         const delayMs = this.computeBackoffDelayMs(
           attempt,
-          classified.retryAfterMs
+          classified.retryAfterMs,
+          { isSessionLimit: isUserSessionLimitError(classified) }
         );
         options.onRetry?.({
           attempt,

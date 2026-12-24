@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { ipcMain, type WebContents } from 'electron';
-import { supportsEmbeddings } from '@shared/contracts/ai';
+import {
+  AI_RUNTIME_SETTINGS_KEY,
+  AiRuntimeSettingsSchema,
+  resolveAiRuntimeSettings,
+  supportsEmbeddings
+} from '@shared/contracts/ai';
 import { IPC_CHANNELS } from '@shared/contracts/channels';
 import {
   AgentRouteConfigSchema,
@@ -685,6 +690,15 @@ export function registerIpcHandlers(services: IpcServices): void {
       effectiveMode: 'hybrid' as const,
       notice: `已启用 Mode A 混合检索：${enabledProviderName} / ${input.binding.model}`
     };
+  });
+  handleSafe(IPC_CHANNELS.AI_GET_RUNTIME_SETTINGS, () => {
+    const repo = requireGlobalRepo();
+    return resolveAiRuntimeSettings(repo.getSetting(AI_RUNTIME_SETTINGS_KEY));
+  });
+  handleSafe(IPC_CHANNELS.AI_SAVE_RUNTIME_SETTINGS, (payload) => {
+    const settings = AiRuntimeSettingsSchema.parse(payload);
+    requireGlobalRepo().setSetting(AI_RUNTIME_SETTINGS_KEY, settings);
+    return settings;
   });
   handleSafe(IPC_CHANNELS.AI_TEST_CONNECTION, async (payload) => {
     const input = TestConnectionInputSchema.parse(payload);

@@ -21,6 +21,10 @@ import type {
   ProviderType,
   TokenUsage
 } from '@shared/types/domain';
+import {
+  AI_RUNTIME_SETTINGS_KEY,
+  resolveAiRuntimeSettings
+} from '@shared/contracts/ai';
 import { AiGatewayError, classifyAiError } from './errors';
 import { GeminiAdapter } from './geminiAdapter';
 import { OpenAICompatAdapter } from './openAiCompatAdapter';
@@ -103,8 +107,19 @@ export class ModelRouter {
       'providerResolver' | 'routeResolver' | 'pricingLookup' | 'usageRecorder'
     > = {}
   ): ModelRouter {
+    const retryPolicy =
+      options.retryPolicy ??
+      new RetryPolicy(
+        {},
+        {
+          getSessionLimitCooldownMs: () =>
+            resolveAiRuntimeSettings(repo.getSetting(AI_RUNTIME_SETTINGS_KEY))
+              .sessionLimitCooldownMs
+        }
+      );
     return new ModelRouter({
       ...options,
+      retryPolicy,
       providerResolver: repo,
       routeResolver: repo,
       pricingLookup: repo,

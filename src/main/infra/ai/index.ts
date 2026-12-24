@@ -2,6 +2,7 @@ export {
   AiGatewayError,
   classifyAiError,
   isAbortError,
+  isUserSessionLimitError,
   type AiErrorCode,
   type AiGatewayErrorOptions
 } from './errors';

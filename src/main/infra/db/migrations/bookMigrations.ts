@@ -17,7 +17,7 @@ export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
           genre_preset TEXT NOT NULL,
           pov_mode TEXT NOT NULL,
           target_total_words INTEGER NOT NULL,
-          target_chapter_words INTEGER NOT NULL DEFAULT 3000,
+          target_chapter_words INTEGER NOT NULL DEFAULT 5500,
           world_rules_json TEXT NOT NULL,
           master_outline_json TEXT NOT NULL,
           master_outline_status TEXT NOT NULL,
