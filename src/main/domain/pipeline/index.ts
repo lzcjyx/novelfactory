@@ -28,6 +28,13 @@ export {
   type StateExtractorOutput
 } from './stateExtractor';
 export {
+  RollingReplanner,
+  type GenerateReplanOptions,
+  type GenerateReplanOutput,
+  type ResolveReplanDecision,
+  type ResolveReplanOutput
+} from './rollingReplanner';
+export {
   ChapterPipeline,
   type BudgetCheckResult,
   type ChapterPipelineCheckpoint,

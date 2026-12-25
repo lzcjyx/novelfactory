@@ -666,7 +666,9 @@ const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读�
 2. 增量原则：角色没有变化的字段不要胡乱覆盖，只记录本章节出现变动的属性或新状态。
 3. 信息差追踪：如果某个角色在本章听闻或目睹了某个关键秘密，必须记入 \`newly_learned_secrets\`。
 4. 持久体貌与伤残特征追踪：若正文中通过目击、线索或对白首次揭示或确认了某角色（含未出场或失踪角色）的断指、左右手、旧疤、胎记等持久体貌特征，必须精确写入该角色的 \`physical_mental_status\`，防止后续章节写反。
-5. 仅输出合法 JSON 对象。`;
+5. 新角色草稿提取：若本章新登场了【有名有姓且后续可能再次出现或推动剧情】的角色（且不在已知角色映射中），请填入 \`new_characters\`（自动生成草稿卡待作者审核）；路人甲、店小二、无名黑衣人等一次性龙套严禁提取！
+6. 仅提取持久重要世界设定到 \`new_lore_candidates\`（将进入待审确认区，由作者拍板入库），不要填入临时性场景描写。动笔前必须逐项核对【已有正式世界书与待审/已驳回词条】，凡已有同义、近似或仅标题措辞不同的词条（例如换一种说法概括同一条律法/地点/器物），严禁改写标题重复提交！
+7. 仅输出合法 JSON 对象。`;
 
 const P6_USER = `【已知角色ID与姓名映射】
 {{character_id_name_map}}
@@ -676,6 +678,9 @@ const P6_USER = `【已知角色ID与姓名映射】
 
 【各角色进入本章前的快照摘要】
 {{pre_chapter_snapshots_summary}}
+
+【已有正式世界书与待审/已驳回词条（严禁改写标题重复提取）】
+{{existing_lore_summary}}
 
 【第 {{chapter_index}} 章已定稿正文】
 {{final_chapter_prose}}
@@ -689,6 +694,26 @@ const P6_USER = `【已知角色ID与姓名映射】
     "event_summary": "一句话史实记录",
     "participant_character_ids": ["char_id_1"]
   },
+  "new_characters": [
+    {
+      "temp_id": "new_char_1",
+      "name": "新角色全名（不含已有角色）",
+      "aliases": ["称呼/外号"],
+      "role_tier": "major | supporting | antagonist",
+      "description": "身份背景与本章表现简述",
+      "personality": "展现出的性格特点",
+      "speech_style": "对白风格示例",
+      "initial_location": "登场地点",
+      "initial_power_realm": "境界/实力（未知传空串）",
+      "physical_mental_status": "伤势/体貌/情绪特征（无则传空串）",
+      "inventory": ["随身关键物品"],
+      "known_secrets": ["已知情报"],
+      "is_alive": true,
+      "relationships": [
+        { "target_character_id": "已有char_id或temp_id", "attitude_delta": 10, "new_label": "关系标签", "reason": "建立原因" }
+      ]
+    }
+  ],
   "character_deltas": [
     {
       "character_id": "char_id_1",
@@ -718,6 +743,7 @@ export interface StateExtractorPromptVars {
   characterIdNameMap: string;
   openForeshadowingIdMap: string;
   preChapterSnapshotsSummary: string;
+  existingLoreSummary?: string;
   finalChapterProse: string;
 }
 
@@ -735,6 +761,8 @@ export function buildStateExtractorPrompt(
         vars.openForeshadowingIdMap || '（暂无活跃伏笔）',
       pre_chapter_snapshots_summary:
         vars.preChapterSnapshotsSummary || '（暂无前期快照）',
+      existing_lore_summary:
+        vars.existingLoreSummary || '（暂无已有词条）',
       chapter_index: vars.chapterIndex,
       final_chapter_prose: vars.finalChapterProse
     })
@@ -797,6 +825,123 @@ export function buildHierarchicalSummarizerPrompt(
       start_chapter: vars.startChapter,
       end_chapter: vars.endChapter,
       chapter_summaries_block: vars.chapterSummariesBlock
+    })
+  };
+}
+
+// =============================================================================
+// Prompt 8: rolling_outline_replanner (Revise unwritten chapter outlines)
+// =============================================================================
+
+const P8_SYSTEM = `你是长篇小说的连载统筹编辑与动态大纲重规划师。
+你的任务是在前序章节已经定稿落库后，严格依据【最新角色快照（含生死/位置/伤势/道具/关系/已知秘密）、近期剧情摘要、中观阶段摘要、时间线、伏笔状态与正式世界书】，审视后续尚未动笔的章节细纲，并生成供作者人工审批的【修订建议】。
+
+核心纪律：
+1. 忠于已定稿事实：绝不能推翻或修改已经定稿的前序剧情；如果某个角色已经死亡、重伤、离开某地或失去某道具，后续细纲必须顺势修正。
+2. 最小必要修订：如果某一章现有细纲与最新状态完全契合、毫无冲突且节奏合理，不要为了改而改，直接跳过该章（不要出现在 revisions 中）。
+3. 尊重作者引导：若提供了“作者补充重规划指示”，在不违背世界硬规则的前提下优先体现。
+4. 仅允许修订【待评估未写章节清单】中列出的 chapter_index；绝不可杜撰新章号。
+5. 若所有待评估章节都无需修改，revisions 返回空数组 []，并在 rationale 中说明原因。
+6. 严格以合法 JSON 对象输出，不要输出 Markdown 围栏之外的解释文字。`;
+
+const P8_USER = `【体裁与世界观硬规则】
+- 体裁预设：{{genre_preset}}
+{{world_rules_compact}}
+
+【当前卷信息】
+- 卷号：第 {{volume_index}} 卷《{{volume_title}}》（单章目标约 {{target_chapter_words}} 字）
+- 本卷核心目标：{{volume_arc_goal}}
+- 下一卷过渡钩子：{{transition_hook}}
+- 触发锚点：截至第 {{trigger_chapter_index}} 章（已定稿）
+
+【前期中观摘要】
+{{arc_summaries_block}}
+
+【近期已定稿章节摘要与时间线】
+{{recent_summaries_and_timeline}}
+
+【截至第 {{trigger_chapter_index}} 章的角色最新快照（含新提取草稿角色）】
+{{latest_character_snapshots}}
+
+【伏笔账本（活跃 / 近期已回收）】
+{{foreshadowing_ledger_block}}
+
+【已解锁正式世界书设定摘要】
+{{unlocked_lore_block}}
+
+【作者补充重规划指示（可选）】
+{{user_instruction}}
+
+【待评估的后续未写章节现有细纲】
+{{upcoming_chapters_block}}
+
+请输出修订建议，严格遵循如下 JSON 结构：
+{
+  "rationale": "总体评估说明：最新剧情带来了哪些状态偏移，为什么需要（或不需要）修订以下章节",
+  "revisions": [
+    {
+      "chapter_index": 4,
+      "title": "修订后的章名（无需改名则保留原名）",
+      "outline_brief": "{{outline_brief_guidance}}",
+      "change_reason": "明确指出因前文哪项状态/伏笔/剧情变化而修订",
+      "featured_character_names": ["出场角色1", "出场角色2"],
+      "chapter_hook": "章末悬念或自然过渡点",
+      "foreshadowing_actions": [
+        { "action": "plant | hint | resolve", "title": "伏笔标题", "note": "本章处理方式" }
+      ]
+    }
+  ]
+}`;
+
+export interface RollingReplanPromptVars {
+  genrePreset: GenrePresetId;
+  worldRulesCompact: string;
+  volumeIndex: number;
+  volumeTitle: string;
+  targetChapterWords: number;
+  volumeArcGoal: string;
+  transitionHook: string;
+  triggerChapterIndex: number;
+  arcSummariesBlock: string;
+  recentSummariesAndTimeline: string;
+  latestCharacterSnapshots: string;
+  foreshadowingLedgerBlock: string;
+  unlockedLoreBlock: string;
+  userInstruction: string;
+  upcomingChaptersBlock: string;
+}
+
+export function buildRollingReplanPrompt(
+  vars: RollingReplanPromptVars
+): RenderedPromptPair {
+  const outlineBriefGuidance =
+    vars.targetChapterWords >= 5000
+      ? '180-320字完整单章细纲（支撑5000字以上长章容量）：写明承接前文状态、2-3个递进转折与冲突、角色动机、关键道具/情报变更与章末钩子'
+      : '120-200字完整单章细纲：写明承接、核心冲突、角色动机与章末钩子';
+
+  return {
+    promptId: 'rolling_outline_replanner',
+    systemPrompt: P8_SYSTEM,
+    userPrompt: renderPromptTemplate(P8_USER, {
+      genre_preset: formatGenreLabel(vars.genrePreset),
+      world_rules_compact: vars.worldRulesCompact || '（暂无额外硬规则）',
+      volume_index: vars.volumeIndex,
+      volume_title: vars.volumeTitle,
+      target_chapter_words: vars.targetChapterWords,
+      volume_arc_goal: vars.volumeArcGoal,
+      transition_hook: vars.transitionHook || '（暂无预设过渡钩子）',
+      trigger_chapter_index: vars.triggerChapterIndex,
+      arc_summaries_block: vars.arcSummariesBlock || '（暂无中观块摘要）',
+      recent_summaries_and_timeline:
+        vars.recentSummariesAndTimeline || '（暂无近期摘要）',
+      latest_character_snapshots:
+        vars.latestCharacterSnapshots || '（暂无角色快照）',
+      foreshadowing_ledger_block:
+        vars.foreshadowingLedgerBlock || '（暂无伏笔记录）',
+      unlocked_lore_block: vars.unlockedLoreBlock || '（暂无已解锁世界书词条）',
+      user_instruction: vars.userInstruction.trim() || '（无额外指定，请自行基于连贯性评估）',
+      upcoming_chapters_block: vars.upcomingChaptersBlock,
+      outline_brief_guidance: outlineBriefGuidance
     })
   };
 }

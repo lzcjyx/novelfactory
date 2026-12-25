@@ -54,6 +54,12 @@ export type LoreCategory =
   | 'history'
   | 'rule';
 
+export type LoreCandidateStatus = 'pending' | 'approved' | 'rejected';
+
+export type ReplanProposalStatus = 'pending' | 'partial' | 'applied' | 'rejected';
+
+export type ReplanItemDecision = 'pending' | 'applied' | 'rejected';
+
 export type ForeshadowingImportance = 'main_arc' | 'sub_plot' | 'flavor';
 
 export type ForeshadowingStatus = 'open' | 'hinted' | 'resolved' | 'abandoned';
@@ -221,6 +227,8 @@ export interface CharacterRecord {
   avatarPng: Uint8Array | null;
   arcPlanJson: string;
   isActive: boolean;
+  isDraft?: boolean;
+  sourceChapterIndex?: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -255,6 +263,55 @@ export interface LoreEntryRecord {
   enabled: boolean;
   ownerCharacterId?: string | null;
   v2MetaJson?: string;
+}
+
+export interface LoreCandidateRecord {
+  id: string;
+  category: LoreCategory;
+  title: string;
+  keysJson: string;
+  secondaryKeysJson: string;
+  content: string;
+  sourceChapterId: string | null;
+  sourceChapterIndex: number;
+  status: LoreCandidateStatus;
+  resolvedLoreId: string | null;
+  reviewNote: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ReplanProposalForeshadowingAction {
+  action: 'plant' | 'hint' | 'resolve';
+  title: string;
+  note: string;
+}
+
+export interface ReplanProposalItem {
+  chapterId: string;
+  chapterIndex: number;
+  originalTitle: string;
+  proposedTitle: string;
+  originalOutlineBrief: string;
+  proposedOutlineBrief: string;
+  changeReason: string;
+  featuredCharacterNames: string[];
+  chapterHook: string;
+  foreshadowingActions: ReplanProposalForeshadowingAction[];
+  decision: ReplanItemDecision;
+}
+
+export interface ReplanProposalRecord {
+  id: string;
+  volumeId: string;
+  triggerChapterIndex: number;
+  startChapterIndex: number;
+  endChapterIndex: number;
+  rationale: string;
+  itemsJson: string;
+  status: ReplanProposalStatus;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface ForeshadowingRecord {
@@ -368,6 +425,9 @@ export interface RollbackReport {
   resetChapters: number;
   deletedChapterVersions: number;
   resetVolumes: number;
+  deletedDraftCharacters?: number;
+  deletedLoreCandidates?: number;
+  deletedReplanProposals?: number;
 }
 
 export type RetrievalMode = 'hybrid' | 'fts_fallback';
@@ -486,9 +546,11 @@ export interface BookWorkspaceState {
   chapters: ChapterRecord[];
   characters: CharacterRecord[];
   loreEntries: LoreEntryRecord[];
+  loreCandidates: LoreCandidateRecord[];
   foreshadowing: ForeshadowingRecord[];
   timelineEvents: TimelineEventRecord[];
   arcChunkSummaries: ArcChunkSummaryRecord[];
+  replanProposals: ReplanProposalRecord[];
   pipelineRuns: PipelineRunRecord[];
 }
 
@@ -790,7 +852,17 @@ export type NovelFactoryApi = {
     coreCardV2Json: string;
     arcPlanJson?: string;
     isActive?: boolean;
+    isDraft?: boolean;
+    sourceChapterIndex?: number | null;
   }) => Promise<CharacterRecord>;
+  promoteCharacterDraft: (input: {
+    bookId: string;
+    characterId: string;
+  }) => Promise<CharacterRecord>;
+  deleteCharacterDraft: (input: {
+    bookId: string;
+    characterId: string;
+  }) => Promise<{ ok: true; deletedCharacterId: string }>;
   getCharacterSnapshots: (input: {
     bookId: string;
     characterId: string;
@@ -845,6 +917,69 @@ export type NovelFactoryApi = {
     seedText: string;
     currentChapterIndex: number;
   }) => Promise<LoreTestMatchResult>;
+  listLoreCandidates: (input: {
+    bookId: string;
+    status?: LoreCandidateStatus;
+  }) => Promise<LoreCandidateRecord[]>;
+  reviewLoreCandidate: (input: {
+    bookId: string;
+    candidateId: string;
+    action: 'approve' | 'reject';
+    title?: string;
+    category?: LoreCategory;
+    keysJson?: string;
+    secondaryKeysJson?: string;
+    content?: string;
+    constant?: boolean;
+    selective?: boolean;
+    insertionOrder?: number;
+    unlockedChapterIndex?: number;
+    reviewNote?: string;
+  }) => Promise<{
+    candidate: LoreCandidateRecord;
+    loreEntry: LoreEntryRecord | null;
+  }>;
+  batchReviewLoreCandidates: (input: {
+    bookId: string;
+    candidateIds: string[];
+    action: 'approve' | 'reject';
+    reviewNote?: string;
+  }) => Promise<{
+    reviewedCount: number;
+    createdLoreCount: number;
+    skipped: Array<{ candidateId: string; reason: string }>;
+  }>;
+  generateReplanProposal: (input: {
+    bookId: string;
+    volumeId: string;
+    triggerChapterIndex?: number;
+    maxChapters?: number;
+    userInstruction?: string;
+  }) => Promise<{
+    proposal: ReplanProposalRecord | null;
+    rationale: string;
+    skippedChapterIndices: number[];
+    costUsd: number;
+  }>;
+  listReplanProposals: (input: {
+    bookId: string;
+    volumeId?: string;
+    status?: ReplanProposalStatus;
+  }) => Promise<ReplanProposalRecord[]>;
+  resolveReplanProposal: (input: {
+    bookId: string;
+    proposalId: string;
+    decisions: Array<{
+      chapterId: string;
+      action: 'apply' | 'reject';
+      title?: string;
+      outlineBrief?: string;
+      forceOverwrite?: boolean;
+    }>;
+  }) => Promise<{
+    proposal: ReplanProposalRecord;
+    updatedChapters: ChapterRecord[];
+  }>;
   listForeshadowing: (input: { bookId: string }) => Promise<ForeshadowingRecord[]>;
   upsertForeshadowing: (input: {
     bookId: string;

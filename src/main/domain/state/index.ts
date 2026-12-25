@@ -9,3 +9,7 @@ export {
   RollbackService,
   type RestoredWorldState
 } from './rollbackService';
+export {
+  buildDraftCharaCardV2Object,
+  type DraftCharaCardInput
+} from './characterCardBuilder';

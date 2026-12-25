@@ -210,5 +210,49 @@ export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
         CREATE INDEX idx_lore_owner_character ON lore_entries(owner_character_id);
       `);
     }
+  },
+  {
+    version: 3,
+    name: '003_add_draft_characters_lore_candidates_and_replans',
+    up(db) {
+      db.exec(`
+        ALTER TABLE characters ADD COLUMN is_draft INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE characters ADD COLUMN source_chapter_index INTEGER;
+
+        CREATE TABLE lore_candidates (
+          id TEXT PRIMARY KEY,
+          category TEXT NOT NULL,
+          title TEXT NOT NULL,
+          keys_json TEXT NOT NULL DEFAULT '[]',
+          secondary_keys_json TEXT NOT NULL DEFAULT '[]',
+          content TEXT NOT NULL,
+          source_chapter_id TEXT REFERENCES chapters(id) ON DELETE SET NULL,
+          source_chapter_index INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'pending',
+          resolved_lore_id TEXT REFERENCES lore_entries(id) ON DELETE SET NULL,
+          review_note TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_lore_candidates_status ON lore_candidates(status, source_chapter_index DESC);
+        CREATE INDEX idx_lore_candidates_chapter ON lore_candidates(source_chapter_index);
+
+        CREATE TABLE outline_replan_proposals (
+          id TEXT PRIMARY KEY,
+          volume_id TEXT NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+          trigger_chapter_index INTEGER NOT NULL,
+          start_chapter_index INTEGER NOT NULL,
+          end_chapter_index INTEGER NOT NULL,
+          rationale TEXT NOT NULL DEFAULT '',
+          items_json TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_replan_proposals_volume_status ON outline_replan_proposals(volume_id, status, created_at DESC);
+      `);
+    }
   }
 ];

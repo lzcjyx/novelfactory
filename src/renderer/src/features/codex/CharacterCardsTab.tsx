@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Clock,
   Download,
   Heart,
@@ -7,6 +8,7 @@ import {
   Plus,
   Save,
   Shield,
+  Trash2,
   Upload,
   UserCircle2
 } from 'lucide-react';
@@ -67,6 +69,8 @@ export function CharacterCardsTab() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [subTab, setSubTab] = useState<'static' | 'timeline'>('static');
+  const [listFilter, setListFilter] = useState<'all' | 'draft'>('all');
+  const [confirmDeleteDraft, setConfirmDeleteDraft] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
   const [editId, setEditId] = useState<string | undefined>(undefined);
@@ -86,6 +90,24 @@ export function CharacterCardsTab() {
     () => characters.find((c) => c.id === selectedCharacterId) ?? null,
     [characters, selectedCharacterId]
   );
+
+  const draftCount = useMemo(
+    () => characters.filter((c) => c.isDraft).length,
+    [characters]
+  );
+
+  useEffect(() => {
+    if (draftCount === 0 && listFilter === 'draft') {
+      setListFilter('all');
+    }
+  }, [draftCount, listFilter]);
+
+  const visibleCharacters = useMemo(() => {
+    if (listFilter === 'draft' && draftCount > 0) {
+      return characters.filter((c) => c.isDraft);
+    }
+    return characters;
+  }, [characters, listFilter, draftCount]);
 
   const maxChapter = useMemo(() => {
     const chMax = chapters.length > 0 ? Math.max(...chapters.map((c) => c.chapterIndex)) : 1;
@@ -110,6 +132,7 @@ export function CharacterCardsTab() {
       return;
     }
     setEditId(activeChar.id);
+    setConfirmDeleteDraft(false);
     setName(activeChar.name);
     setAliasesText(parseJsonArray<string>(activeChar.aliasesJson).join(', '));
     setRoleTier(activeChar.roleTier);
@@ -206,11 +229,52 @@ export function CharacterCardsTab() {
         roleTier,
         coreCardV2Json: JSON.stringify(nextCard),
         arcPlanJson: activeChar?.arcPlanJson ?? '{}',
-        isActive: true
+        isActive: true,
+        isDraft: activeChar?.isDraft ?? false,
+        sourceChapterIndex: activeChar?.sourceChapterIndex ?? null
       });
       await refreshActiveBook();
       selectCharacter(saved.id);
       pushToast('ok', `已保存角色卡「${saved.name}」`);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePromoteDraft = async () => {
+    if (!activeChar || !activeChar.isDraft) return;
+    setIsBusy(true);
+    try {
+      const promoted = await getApi().promoteCharacterDraft({
+        bookId,
+        characterId: activeChar.id
+      });
+      await refreshActiveBook();
+      selectCharacter(promoted.id);
+      pushToast('ok', `角色「${promoted.name}」已确认为正式角色卡`);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleDeleteDraft = async () => {
+    if (!activeChar || !activeChar.isDraft) return;
+    setIsBusy(true);
+    try {
+      const deletedName = activeChar.name;
+      await getApi().deleteCharacterDraft({
+        bookId,
+        characterId: activeChar.id
+      });
+      setConfirmDeleteDraft(false);
+      setSubTab('static');
+      selectCharacter(null);
+      await refreshActiveBook();
+      pushToast('ok', `已删除草稿角色卡「${deletedName}」`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -350,13 +414,41 @@ export function CharacterCardsTab() {
           新建空白角色卡
         </button>
 
+        {draftCount > 0 && (
+          <div className="flex items-center gap-1 rounded-md p-0.5" style={{ background: 'var(--bg-rail)' }}>
+            <button
+              type="button"
+              onClick={() => setListFilter('all')}
+              className="flex-1 rounded-[5px] px-2 py-1 text-[11px] font-medium transition-colors"
+              style={{
+                background: listFilter === 'all' ? 'var(--bg-surface-elevated)' : 'transparent',
+                color: listFilter === 'all' ? 'var(--text-primary)' : 'var(--text-muted)'
+              }}
+            >
+              全部 ({characters.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setListFilter('draft')}
+              data-testid="filter-draft-chars-btn"
+              className="flex-1 rounded-[5px] px-2 py-1 text-[11px] font-medium transition-colors"
+              style={{
+                background: listFilter === 'draft' ? 'var(--bg-surface-elevated)' : 'transparent',
+                color: listFilter === 'draft' ? 'var(--status-warn)' : 'var(--text-muted)'
+              }}
+            >
+              草稿 ({draftCount})
+            </button>
+          </div>
+        )}
+
         <div className="flex-1 space-y-0.5 overflow-y-auto">
-          {characters.length === 0 ? (
+          {visibleCharacters.length === 0 ? (
             <p className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              暂无角色，可导入 V2 卡或新建
+              {listFilter === 'draft' ? '暂无待确认草稿角色' : '暂无角色，可导入 V2 卡或新建'}
             </p>
           ) : (
-            characters.map((ch) => {
+            visibleCharacters.map((ch) => {
               const active = ch.id === selectedCharacterId;
               return (
                 <button
@@ -377,7 +469,10 @@ export function CharacterCardsTab() {
                     />
                     <span className="truncate text-[12.5px] font-medium">{ch.name}</span>
                   </div>
-                  <RoleTierBadge tier={ch.roleTier} />
+                  <div className="flex shrink-0 items-center gap-1">
+                    {ch.isDraft && <Badge tone="warn">草稿</Badge>}
+                    <RoleTierBadge tier={ch.roleTier} />
+                  </div>
                 </button>
               );
             })
@@ -447,6 +542,72 @@ export function CharacterCardsTab() {
             </div>
           )}
         </div>
+
+        {activeChar?.isDraft && (
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-xs"
+            style={{
+              borderColor: 'color-mix(in srgb, var(--status-warn) 34%, transparent)',
+              background: 'var(--status-warn-soft)'
+            }}
+            data-testid="draft-char-banner"
+          >
+            <div style={{ color: 'var(--text-primary)' }}>
+              <span className="font-semibold" style={{ color: 'var(--status-warn)' }}>
+                自动提取草稿卡
+              </span>
+              <span className="ml-2" style={{ color: 'var(--text-secondary)' }}>
+                {activeChar.sourceChapterIndex
+                  ? `源自第 ${activeChar.sourceChapterIndex} 章定稿抽取，可补充人设后转正或删除。`
+                  : '由章节抽取生成，可补充人设后转正或删除。'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {confirmDeleteDraft ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleDeleteDraft()}
+                    data-testid="confirm-delete-draft-char-btn"
+                    className="nf-btn-danger px-2.5 py-1 text-[11px]"
+                  >
+                    确认删除
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setConfirmDeleteDraft(false)}
+                    className="nf-btn-ghost px-2 py-1 text-[11px]"
+                  >
+                    取消
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setConfirmDeleteDraft(true)}
+                  data-testid="delete-draft-char-btn"
+                  className="nf-btn-danger inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                >
+                  <Trash2 size={11} />
+                  删除草稿
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handlePromoteDraft()}
+                data-testid="promote-draft-char-btn"
+                className="nf-btn-ok inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+              >
+                <CheckCircle2 size={11} />
+                确认转正
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto">
           {subTab === 'static' ? (

@@ -11,6 +11,8 @@ import type {
   CharacterRecord,
   CharacterSnapshotRecord,
   ForeshadowingRecord,
+  LoreCandidateRecord,
+  LoreCandidateStatus,
   LoreEntryRecord,
   MemoryChunkRecord,
   MemoryChunkSourceType,
@@ -20,6 +22,8 @@ import type {
   ProviderModelInfo,
   ProviderProfileMeta,
   ProviderType,
+  ReplanProposalRecord,
+  ReplanProposalStatus,
   RetrievalMode,
   RollbackReport,
   ThinkingOptions,
@@ -307,6 +311,7 @@ export interface BookRepositoryPort {
   ): CharacterRecord;
   getCharacter(characterId: string): CharacterRecord | null;
   listCharacters(): CharacterRecord[];
+  deleteCharacter(characterId: string): number;
 
   upsertCharacterSnapshot(
     snapshot: Omit<CharacterSnapshotRecord, 'createdAt'>
@@ -328,6 +333,25 @@ export interface BookRepositoryPort {
   listLoreEntries(): LoreEntryRecord[];
   listLoreEntriesByCharacter(characterId: string): LoreEntryRecord[];
   deleteLoreEntriesByCharacter(characterId: string): number;
+
+  upsertLoreCandidate(
+    candidate: Omit<LoreCandidateRecord, 'createdAt' | 'updatedAt'>
+  ): LoreCandidateRecord;
+  getLoreCandidate(candidateId: string): LoreCandidateRecord | null;
+  listLoreCandidates(status?: LoreCandidateStatus): LoreCandidateRecord[];
+  deletePendingLoreCandidatesByChapter(
+    chapterIndex: number,
+    sourceChapterId?: string
+  ): number;
+
+  upsertReplanProposal(
+    proposal: Omit<ReplanProposalRecord, 'createdAt' | 'updatedAt'>
+  ): ReplanProposalRecord;
+  getReplanProposal(proposalId: string): ReplanProposalRecord | null;
+  listReplanProposals(filter?: {
+    volumeId?: string;
+    status?: ReplanProposalStatus;
+  }): ReplanProposalRecord[];
 
   upsertForeshadowing(entry: ForeshadowingRecord): ForeshadowingRecord;
   listForeshadowing(): ForeshadowingRecord[];

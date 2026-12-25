@@ -5,7 +5,16 @@ import {
   buildVolumeChapterArcsPrompt
 } from '@main/domain/prompts';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
-import { CharacterStateService } from '@main/domain/state/characterStateService';
+import {
+  RollingReplanner,
+  type GenerateReplanOutput,
+  type ResolveReplanDecision,
+  type ResolveReplanOutput
+} from '@main/domain/pipeline/rollingReplanner';
+import {
+  buildDraftCharaCardV2Object,
+  CharacterStateService
+} from '@main/domain/state';
 import {
   ArchitectBlueprintSchema,
   MasterOutlineSchema,
@@ -59,10 +68,14 @@ function formatWorldRulesSummary(worldRulesJson: string): string {
 }
 
 export class BookGateService {
+  private readonly replanner: RollingReplanner;
+
   constructor(
     private readonly llm: LlmClientPort,
     private readonly stateService: CharacterStateService = new CharacterStateService()
-  ) {}
+  ) {
+    this.replanner = new RollingReplanner(llm, stateService);
+  }
 
   async generateWorldAndMasterOutline(
     repo: BookRepositoryPort,
@@ -178,35 +191,16 @@ export class BookGateService {
         }
         existingCharNames.add(normalized);
         const charId = randomUUID();
-        const v2Card = {
-          spec: 'chara_card_v2',
-          spec_version: '2.0',
-          data: {
-            name: draft.name,
-            description: draft.core_motivation
-              ? `核心动机：${draft.core_motivation}`
-              : '',
-            personality: draft.personality,
-            scenario: '',
-            first_mes: '',
-            mes_example: draft.speech_style,
-            creator_notes: draft.arc_goal,
-            system_prompt: '',
-            post_history_instructions: '',
-            alternate_greetings: [],
-            tags: [draft.role_tier],
-            creator: 'AI Novel Factory',
-            character_version: '1.0',
-            extensions: {
-              novelFactory: {
-                aliases: draft.aliases,
-                roleTier: draft.role_tier,
-                secret: draft.secret,
-                arcGoal: draft.arc_goal
-              }
-            }
-          }
-        };
+        const v2Card = buildDraftCharaCardV2Object({
+          name: draft.name,
+          aliases: draft.aliases,
+          roleTier: draft.role_tier,
+          personality: draft.personality,
+          speechStyle: draft.speech_style,
+          coreMotivation: draft.core_motivation,
+          secret: draft.secret,
+          arcGoal: draft.arc_goal
+        });
 
         repo.upsertCharacter({
           id: charId,
@@ -682,6 +676,47 @@ export class BookGateService {
       ...(patch.outlineBrief !== undefined ? { outlineBrief: patch.outlineBrief } : {}),
       ...(patch.beatsJson !== undefined ? { beatsJson: patch.beatsJson } : {})
     });
+  }
+
+  async generateReplanProposal(
+    repo: BookRepositoryPort,
+    options: {
+      bookId: string;
+      volumeId: string;
+      triggerChapterIndex?: number;
+      maxChapters?: number;
+      userInstruction?: string;
+      abortSignal?: AbortSignal;
+    }
+  ): Promise<GenerateReplanOutput> {
+    try {
+      return await this.replanner.generateProposal(repo, options);
+    } catch (err) {
+      if (err instanceof PipelineGateError || err instanceof PipelineStateError) {
+        throw err;
+      }
+      throw new PipelineStateError(
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
+  resolveReplanProposal(
+    repo: BookRepositoryPort,
+    bookId: string,
+    proposalId: string,
+    decisions: readonly ResolveReplanDecision[]
+  ): ResolveReplanOutput {
+    try {
+      return this.replanner.resolveProposal(repo, bookId, proposalId, decisions);
+    } catch (err) {
+      if (err instanceof PipelineGateError || err instanceof PipelineStateError) {
+        throw err;
+      }
+      throw new PipelineStateError(
+        err instanceof Error ? err.message : String(err)
+      );
+    }
   }
 
   assertVolumeReadyForBatch(

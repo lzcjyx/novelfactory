@@ -68,6 +68,10 @@ const api: NovelFactoryApi = {
   // Codex, dual-layer character cards & ledgers
   listCharacters: (input) => ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_LIST, input),
   upsertCharacter: (input) => ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_UPSERT, input),
+  promoteCharacterDraft: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_PROMOTE_DRAFT, input),
+  deleteCharacterDraft: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_DELETE_DRAFT, input),
   getCharacterSnapshots: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_GET_SNAPSHOTS, input),
   importCharacterV2Json: (input) =>
@@ -81,6 +85,18 @@ const api: NovelFactoryApi = {
   listLoreEntries: (input) => ipcRenderer.invoke(IPC_CHANNELS.LORE_LIST, input),
   upsertLoreEntry: (input) => ipcRenderer.invoke(IPC_CHANNELS.LORE_UPSERT, input),
   testLoreMatch: (input) => ipcRenderer.invoke(IPC_CHANNELS.LORE_TEST_MATCH, input),
+  listLoreCandidates: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LORE_CANDIDATE_LIST, input),
+  reviewLoreCandidate: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LORE_CANDIDATE_REVIEW, input),
+  batchReviewLoreCandidates: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LORE_CANDIDATE_BATCH_REVIEW, input),
+  generateReplanProposal: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REPLAN_GENERATE, input),
+  listReplanProposals: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REPLAN_LIST, input),
+  resolveReplanProposal: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REPLAN_RESOLVE, input),
   listForeshadowing: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.FORESHADOWING_LIST, input),
   upsertForeshadowing: (input) =>

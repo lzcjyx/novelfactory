@@ -10,6 +10,7 @@ export {
   buildCriticRepairPrompt,
   buildHierarchicalSummarizerPrompt,
   buildProseWriterPrompt,
+  buildRollingReplanPrompt,
   buildStateExtractorPrompt,
   buildVolumeChapterArcsPrompt,
   formatPovLabel,
@@ -21,6 +22,7 @@ export {
   type CriticRepairPromptVars,
   type HierarchicalSummarizerPromptVars,
   type ProseWriterPromptVars,
+  type RollingReplanPromptVars,
   type StateExtractorPromptVars,
   type VolumeChapterArcsPromptVars
 } from './novelPrompts';

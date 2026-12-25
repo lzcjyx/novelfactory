@@ -11,30 +11,38 @@ import {
   AgentRouteConfigSchema,
   ApproveMasterOutlineInputSchema,
   ApproveVolumeInputSchema,
+  BatchReviewLoreCandidatesInputSchema,
   ChapterIdInputSchema,
   CharacterIdInputSchema,
   CreateBookInputSchema,
   CreateChapterInputSchema,
   CreateVolumeInputSchema,
+  DeleteCharacterDraftInputSchema,
   DeleteProviderInputSchema,
   ExportManuscriptInputSchema,
   ExportV2InputSchema,
   ForceApproveChapterInputSchema,
   GenerateBlueprintInputSchema,
+  GenerateReplanInputSchema,
   GenerateVolumeChaptersInputSchema,
   ImportV2JsonInputSchema,
   ImportV2PngInputSchema,
   ListChaptersByVolumeInputSchema,
+  ListLoreCandidatesInputSchema,
   ListModelsInputSchema,
+  ListReplanProposalsInputSchema,
   OpenBookInputSchema,
   OpenExistingBookInputSchema,
   PartialRewriteInputSchema,
   PausePipelineInputSchema,
   PipelineListRunsSchema,
   PipelineRunLookupSchema,
+  PromoteCharacterDraftInputSchema,
   ProviderConfigInputSchema,
+  ResolveReplanProposalInputSchema,
   ResumePipelineInputSchema,
   RevealPathInputSchema,
+  ReviewLoreCandidateInputSchema,
   RollbackChapterInputSchema,
   RunSingleChapterInputSchema,
   SaveEmbeddingBindingInputSchema,
@@ -553,6 +561,16 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.CHARACTER_UPSERT, (payload) =>
     requireWorkspace().upsertCharacter(UpsertCharacterInputSchema.parse(payload))
   );
+  handleSafe(IPC_CHANNELS.CHARACTER_PROMOTE_DRAFT, (payload) =>
+    requireWorkspace().promoteCharacterDraft(
+      PromoteCharacterDraftInputSchema.parse(payload)
+    )
+  );
+  handleSafe(IPC_CHANNELS.CHARACTER_DELETE_DRAFT, (payload) =>
+    requireWorkspace().deleteCharacterDraft(
+      DeleteCharacterDraftInputSchema.parse(payload)
+    )
+  );
   handleSafe(IPC_CHANNELS.CHARACTER_GET_SNAPSHOTS, (payload) => {
     const input = CharacterIdInputSchema.parse(payload);
     return requireWorkspace()
@@ -580,6 +598,36 @@ export function registerIpcHandlers(services: IpcServices): void {
   );
   handleSafe(IPC_CHANNELS.LORE_TEST_MATCH, (payload) =>
     requireWorkspace().testLoreMatch(TestLoreMatchInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.LORE_CANDIDATE_LIST, (payload) =>
+    requireWorkspace().listLoreCandidates(
+      ListLoreCandidatesInputSchema.parse(payload)
+    )
+  );
+  handleSafe(IPC_CHANNELS.LORE_CANDIDATE_REVIEW, (payload) =>
+    requireWorkspace().reviewLoreCandidate(
+      ReviewLoreCandidateInputSchema.parse(payload)
+    )
+  );
+  handleSafe(IPC_CHANNELS.LORE_CANDIDATE_BATCH_REVIEW, (payload) =>
+    requireWorkspace().batchReviewLoreCandidates(
+      BatchReviewLoreCandidatesInputSchema.parse(payload)
+    )
+  );
+  handleSafe(IPC_CHANNELS.REPLAN_GENERATE, (payload) =>
+    requireWorkspace().generateReplanProposal(
+      GenerateReplanInputSchema.parse(payload)
+    )
+  );
+  handleSafe(IPC_CHANNELS.REPLAN_LIST, (payload) =>
+    requireWorkspace().listReplanProposals(
+      ListReplanProposalsInputSchema.parse(payload)
+    )
+  );
+  handleSafe(IPC_CHANNELS.REPLAN_RESOLVE, (payload) =>
+    requireWorkspace().resolveReplanProposal(
+      ResolveReplanProposalInputSchema.parse(payload)
+    )
   );
   handleSafe(IPC_CHANNELS.FORESHADOWING_LIST, (payload) => {
     const input = OpenBookInputSchema.parse(payload);

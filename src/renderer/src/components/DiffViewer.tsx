@@ -112,7 +112,7 @@ export function DiffViewer({
 
   return (
     <div
-      className="flex h-full flex-col overflow-hidden rounded-lg border"
+      className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border"
       style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
     >
       <div
@@ -130,7 +130,7 @@ export function DiffViewer({
         </div>
       </div>
 
-      <div className="pane-scroll flex-1 overflow-auto p-1.5">
+      <div className="pane-scroll min-h-0 flex-1 overflow-auto p-1.5">
         {ops.length === 0 ? (
           <p className="p-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
             两版本内容均为空

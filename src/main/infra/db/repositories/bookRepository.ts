@@ -13,6 +13,8 @@ import type {
   ForeshadowingRecord,
   ForeshadowingStatus,
   GenrePresetId,
+  LoreCandidateRecord,
+  LoreCandidateStatus,
   LoreCategory,
   LoreEntryRecord,
   MemoryChunkRecord,
@@ -21,6 +23,8 @@ import type {
   PipelineRunStatus,
   PipelineStage,
   PovMode,
+  ReplanProposalRecord,
+  ReplanProposalStatus,
   RoleTier,
   RollbackReport,
   TimelineEventRecord,
@@ -92,6 +96,8 @@ interface CharacterRow {
   avatar_png: Buffer | null;
   arc_plan_json: string;
   is_active: number;
+  is_draft: number;
+  source_chapter_index: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -126,6 +132,35 @@ interface LoreRow {
   enabled: number;
   owner_character_id: string | null;
   v2_meta_json: string;
+}
+
+interface LoreCandidateRow {
+  id: string;
+  category: string;
+  title: string;
+  keys_json: string;
+  secondary_keys_json: string;
+  content: string;
+  source_chapter_id: string | null;
+  source_chapter_index: number;
+  status: string;
+  resolved_lore_id: string | null;
+  review_note: string;
+  created_at: number;
+  updated_at: number;
+}
+
+interface ReplanProposalRow {
+  id: string;
+  volume_id: string;
+  trigger_chapter_index: number;
+  start_chapter_index: number;
+  end_chapter_index: number;
+  rationale: string;
+  items_json: string;
+  status: string;
+  created_at: number;
+  updated_at: number;
 }
 
 interface ForeshadowingRow {
@@ -680,6 +715,11 @@ export class BookRepository implements BookRepositoryPort {
       const now = this.clock.nowMs();
       const existing = this.getCharacter(character.id);
       const createdAt = existing?.createdAt ?? now;
+      const isDraft = character.isDraft ?? existing?.isDraft ?? false;
+      const sourceChapterIndex =
+        character.sourceChapterIndex !== undefined
+          ? character.sourceChapterIndex
+          : existing?.sourceChapterIndex ?? null;
 
       this.db
         .prepare<
@@ -693,13 +733,16 @@ export class BookRepository implements BookRepositoryPort {
             string,
             number,
             number,
+            number | null,
+            number,
             number
           ]
         >(
           `INSERT INTO characters (
             id, name, aliases_json, role_tier, core_card_v2_json,
-            avatar_png, arc_plan_json, is_active, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            avatar_png, arc_plan_json, is_active, is_draft, source_chapter_index,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             aliases_json = excluded.aliases_json,
@@ -708,6 +751,8 @@ export class BookRepository implements BookRepositoryPort {
             avatar_png = excluded.avatar_png,
             arc_plan_json = excluded.arc_plan_json,
             is_active = excluded.is_active,
+            is_draft = excluded.is_draft,
+            source_chapter_index = excluded.source_chapter_index,
             updated_at = excluded.updated_at`
         )
         .run(
@@ -719,12 +764,16 @@ export class BookRepository implements BookRepositoryPort {
           character.avatarPng ? Buffer.from(character.avatarPng) : null,
           character.arcPlanJson,
           character.isActive ? 1 : 0,
+          isDraft ? 1 : 0,
+          sourceChapterIndex,
           createdAt,
           now
         );
 
       return {
         ...character,
+        isDraft,
+        sourceChapterIndex,
         createdAt,
         updatedAt: now
       };
@@ -743,6 +792,89 @@ export class BookRepository implements BookRepositoryPort {
       .prepare<[], CharacterRow>('SELECT * FROM characters ORDER BY created_at ASC')
       .all();
     return rows.map((row) => this.mapCharacter(row));
+  }
+
+  private purgeCharacterReferences(characterId: string): void {
+    const snapshots = this.db
+      .prepare<[string], { id: string; relationships_json: string }>(
+        `SELECT id, relationships_json FROM character_snapshots
+         WHERE instr(relationships_json, ?) > 0`
+      )
+      .all(characterId);
+    const updateSnap = this.db.prepare<[string, string]>(
+      'UPDATE character_snapshots SET relationships_json = ? WHERE id = ?'
+    );
+    for (const row of snapshots) {
+      try {
+        const parsed = JSON.parse(row.relationships_json);
+        if (!Array.isArray(parsed)) continue;
+        const filtered = parsed.filter(
+          (rel) =>
+            !(rel && typeof rel === 'object' && (rel as { targetId?: unknown }).targetId === characterId)
+        );
+        if (filtered.length !== parsed.length) {
+          updateSnap.run(JSON.stringify(filtered), row.id);
+        }
+      } catch {
+        // leave malformed JSON untouched
+      }
+    }
+
+    const events = this.db
+      .prepare<[string], { id: string; participants_json: string }>(
+        `SELECT id, participants_json FROM timeline_events
+         WHERE instr(participants_json, ?) > 0`
+      )
+      .all(characterId);
+    const updateEvent = this.db.prepare<[string, string]>(
+      'UPDATE timeline_events SET participants_json = ? WHERE id = ?'
+    );
+    for (const row of events) {
+      try {
+        const parsed = JSON.parse(row.participants_json);
+        if (!Array.isArray(parsed)) continue;
+        const filtered = parsed.filter((id) => id !== characterId);
+        if (filtered.length !== parsed.length) {
+          updateEvent.run(JSON.stringify(filtered), row.id);
+        }
+      } catch {
+        // leave malformed JSON untouched
+      }
+    }
+
+    const foreshadowRows = this.db
+      .prepare<[string], { id: string; related_character_ids_json: string }>(
+        `SELECT id, related_character_ids_json FROM foreshadowing_ledger
+         WHERE instr(related_character_ids_json, ?) > 0`
+      )
+      .all(characterId);
+    const updateForeshadow = this.db.prepare<[string, string]>(
+      'UPDATE foreshadowing_ledger SET related_character_ids_json = ? WHERE id = ?'
+    );
+    for (const row of foreshadowRows) {
+      try {
+        const parsed = JSON.parse(row.related_character_ids_json);
+        if (!Array.isArray(parsed)) continue;
+        const filtered = parsed.filter((id) => id !== characterId);
+        if (filtered.length !== parsed.length) {
+          updateForeshadow.run(JSON.stringify(filtered), row.id);
+        }
+      } catch {
+        // leave malformed JSON untouched
+      }
+    }
+  }
+
+  deleteCharacter(characterId: string): number {
+    return this.transaction(() => {
+      const changes = this.db
+        .prepare<[string]>('DELETE FROM characters WHERE id = ?')
+        .run(characterId).changes;
+      if (changes > 0) {
+        this.purgeCharacterReferences(characterId);
+      }
+      return changes;
+    });
   }
 
   upsertCharacterSnapshot(
@@ -967,6 +1099,209 @@ export class BookRepository implements BookRepositoryPort {
       .prepare<[string]>('DELETE FROM lore_entries WHERE owner_character_id = ?')
       .run(characterId);
     return res.changes;
+  }
+
+  upsertLoreCandidate(
+    candidate: Omit<LoreCandidateRecord, 'createdAt' | 'updatedAt'>
+  ): LoreCandidateRecord {
+    return this.transaction(() => {
+      const now = this.clock.nowMs();
+      const existing = this.getLoreCandidate(candidate.id);
+      const createdAt = existing?.createdAt ?? now;
+      this.db
+        .prepare<
+          [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string | null,
+            number,
+            string,
+            string | null,
+            string,
+            number,
+            number
+          ]
+        >(
+          `INSERT INTO lore_candidates (
+            id, category, title, keys_json, secondary_keys_json, content,
+            source_chapter_id, source_chapter_index, status, resolved_lore_id,
+            review_note, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            category = excluded.category,
+            title = excluded.title,
+            keys_json = excluded.keys_json,
+            secondary_keys_json = excluded.secondary_keys_json,
+            content = excluded.content,
+            source_chapter_id = excluded.source_chapter_id,
+            source_chapter_index = excluded.source_chapter_index,
+            status = excluded.status,
+            resolved_lore_id = excluded.resolved_lore_id,
+            review_note = excluded.review_note,
+            updated_at = excluded.updated_at`
+        )
+        .run(
+          candidate.id,
+          candidate.category,
+          candidate.title,
+          candidate.keysJson,
+          candidate.secondaryKeysJson,
+          candidate.content,
+          candidate.sourceChapterId,
+          candidate.sourceChapterIndex,
+          candidate.status,
+          candidate.resolvedLoreId,
+          candidate.reviewNote,
+          createdAt,
+          now
+        );
+
+      return {
+        ...candidate,
+        createdAt,
+        updatedAt: now
+      };
+    });
+  }
+
+  getLoreCandidate(candidateId: string): LoreCandidateRecord | null {
+    const row = this.db
+      .prepare<[string], LoreCandidateRow>(
+        'SELECT * FROM lore_candidates WHERE id = ?'
+      )
+      .get(candidateId);
+    return row ? this.mapLoreCandidateRow(row) : null;
+  }
+
+  listLoreCandidates(status?: LoreCandidateStatus): LoreCandidateRecord[] {
+    const rows = status
+      ? this.db
+          .prepare<[string], LoreCandidateRow>(
+            `SELECT * FROM lore_candidates
+             WHERE status = ?
+             ORDER BY source_chapter_index DESC, created_at DESC`
+          )
+          .all(status)
+      : this.db
+          .prepare<[], LoreCandidateRow>(
+            `SELECT * FROM lore_candidates
+             ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END,
+                      source_chapter_index DESC,
+                      created_at DESC`
+          )
+          .all();
+    return rows.map((row) => this.mapLoreCandidateRow(row));
+  }
+
+  deletePendingLoreCandidatesByChapter(
+    chapterIndex: number,
+    sourceChapterId?: string
+  ): number {
+    if (sourceChapterId !== undefined) {
+      return this.db
+        .prepare<[number, string]>(
+          `DELETE FROM lore_candidates
+           WHERE source_chapter_index = ? AND source_chapter_id = ? AND status = 'pending'`
+        )
+        .run(chapterIndex, sourceChapterId).changes;
+    }
+    return this.db
+      .prepare<[number]>(
+        `DELETE FROM lore_candidates
+         WHERE source_chapter_index = ? AND status = 'pending'`
+      )
+      .run(chapterIndex).changes;
+  }
+
+  upsertReplanProposal(
+    proposal: Omit<ReplanProposalRecord, 'createdAt' | 'updatedAt'>
+  ): ReplanProposalRecord {
+    return this.transaction(() => {
+      const now = this.clock.nowMs();
+      const existing = this.getReplanProposal(proposal.id);
+      const createdAt = existing?.createdAt ?? now;
+      this.db
+        .prepare<
+          [
+            string,
+            string,
+            number,
+            number,
+            number,
+            string,
+            string,
+            string,
+            number,
+            number
+          ]
+        >(
+          `INSERT INTO outline_replan_proposals (
+            id, volume_id, trigger_chapter_index, start_chapter_index, end_chapter_index,
+            rationale, items_json, status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            rationale = excluded.rationale,
+            items_json = excluded.items_json,
+            status = excluded.status,
+            updated_at = excluded.updated_at`
+        )
+        .run(
+          proposal.id,
+          proposal.volumeId,
+          proposal.triggerChapterIndex,
+          proposal.startChapterIndex,
+          proposal.endChapterIndex,
+          proposal.rationale,
+          proposal.itemsJson,
+          proposal.status,
+          createdAt,
+          now
+        );
+
+      return {
+        ...proposal,
+        createdAt,
+        updatedAt: now
+      };
+    });
+  }
+
+  getReplanProposal(proposalId: string): ReplanProposalRecord | null {
+    const row = this.db
+      .prepare<[string], ReplanProposalRow>(
+        'SELECT * FROM outline_replan_proposals WHERE id = ?'
+      )
+      .get(proposalId);
+    return row ? this.mapReplanProposalRow(row) : null;
+  }
+
+  listReplanProposals(filter?: {
+    volumeId?: string;
+    status?: ReplanProposalStatus;
+  }): ReplanProposalRecord[] {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.volumeId) {
+      clauses.push('volume_id = ?');
+      params.push(filter.volumeId);
+    }
+    if (filter?.status) {
+      clauses.push('status = ?');
+      params.push(filter.status);
+    }
+    const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare<unknown[], ReplanProposalRow>(
+        `SELECT * FROM outline_replan_proposals ${whereClause}
+         ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END,
+                  created_at DESC`
+      )
+      .all(...params);
+    return rows.map((row) => this.mapReplanProposalRow(row));
   }
 
   upsertForeshadowing(entry: ForeshadowingRecord): ForeshadowingRecord {
@@ -1334,6 +1669,37 @@ export class BookRepository implements BookRepositoryPort {
         .prepare<[number]>('DELETE FROM arc_chunk_summaries WHERE end_chapter >= ?')
         .run(chapterIndex).changes;
 
+      const draftCharIdsToDelete = this.db
+        .prepare<[number], { id: string }>(
+          `SELECT id FROM characters
+           WHERE is_draft = 1 AND source_chapter_index IS NOT NULL AND source_chapter_index >= ?`
+        )
+        .all(chapterIndex)
+        .map((row) => row.id);
+
+      const deletedDraftCharacters = this.db
+        .prepare<[number]>(
+          `DELETE FROM characters
+           WHERE is_draft = 1 AND source_chapter_index IS NOT NULL AND source_chapter_index >= ?`
+        )
+        .run(chapterIndex).changes;
+
+      for (const draftId of draftCharIdsToDelete) {
+        this.purgeCharacterReferences(draftId);
+      }
+
+      const deletedLoreCandidates = this.db
+        .prepare<[number]>(
+          'DELETE FROM lore_candidates WHERE source_chapter_index >= ?'
+        )
+        .run(chapterIndex).changes;
+
+      const deletedReplanProposals = this.db
+        .prepare<[number]>(
+          'DELETE FROM outline_replan_proposals WHERE trigger_chapter_index >= ?'
+        )
+        .run(chapterIndex).changes;
+
       let resetChapters = 0;
       let deletedChapterVersions = 0;
       let resetVolumes = 0;
@@ -1427,7 +1793,10 @@ export class BookRepository implements BookRepositoryPort {
         deletedArcSummaries,
         resetChapters,
         deletedChapterVersions,
-        resetVolumes
+        resetVolumes,
+        deletedDraftCharacters,
+        deletedLoreCandidates,
+        deletedReplanProposals
       };
     });
   }
@@ -1775,6 +2144,8 @@ export class BookRepository implements BookRepositoryPort {
       avatarPng: row.avatar_png ? new Uint8Array(row.avatar_png) : null,
       arcPlanJson: row.arc_plan_json,
       isActive: row.is_active === 1,
+      isDraft: row.is_draft === 1,
+      sourceChapterIndex: row.source_chapter_index,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -1813,6 +2184,39 @@ export class BookRepository implements BookRepositoryPort {
       enabled: row.enabled === 1,
       ownerCharacterId: row.owner_character_id,
       v2MetaJson: row.v2_meta_json
+    };
+  }
+
+  private mapLoreCandidateRow(row: LoreCandidateRow): LoreCandidateRecord {
+    return {
+      id: row.id,
+      category: row.category as LoreCategory,
+      title: row.title,
+      keysJson: row.keys_json,
+      secondaryKeysJson: row.secondary_keys_json,
+      content: row.content,
+      sourceChapterId: row.source_chapter_id,
+      sourceChapterIndex: row.source_chapter_index,
+      status: row.status as LoreCandidateStatus,
+      resolvedLoreId: row.resolved_lore_id,
+      reviewNote: row.review_note,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  private mapReplanProposalRow(row: ReplanProposalRow): ReplanProposalRecord {
+    return {
+      id: row.id,
+      volumeId: row.volume_id,
+      triggerChapterIndex: row.trigger_chapter_index,
+      startChapterIndex: row.start_chapter_index,
+      endChapterIndex: row.end_chapter_index,
+      rationale: row.rationale,
+      itemsJson: row.items_json,
+      status: row.status as ReplanProposalStatus,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
     };
   }
 

@@ -20,6 +20,7 @@ import { ApprovalBadge, Badge, ChapterStatusBadge } from '@renderer/components/B
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+import { RollingReplanPanel } from './RollingReplanPanel';
 
 interface ParsedStyleProfile {
   toneDescription: string;
@@ -952,6 +953,8 @@ export function ArchitectView() {
                     </span>
                   )}
                 </div>
+
+                <RollingReplanPanel bookId={book.id} volumeId={activeVolume.id} />
 
                 <div>
                   {volumeChapters.map((ch, idx) => (

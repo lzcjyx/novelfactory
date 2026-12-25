@@ -671,7 +671,10 @@ describe('Phase 3 Prompt Suite, Pipeline Stages & BookGateService', () => {
 
     expect(ok.chapter.status).toBe('finalized');
     expect(ok.plantedForeshadowingCount).toBe(1);
-    expect(ok.createdLoreCount).toBe(1);
+    expect(ok.createdLoreCount).toBe(0);
+    expect(ok.createdLoreCandidateCount).toBe(1);
+    expect(repo.listLoreEntries()).toHaveLength(0);
+    expect(repo.listLoreCandidates('pending')).toHaveLength(1);
     expect(ok.skippedReferences.length).toBe(3);
     expect(ok.indexedChunkCount).toBeGreaterThanOrEqual(2);
     expect(repo.listCharacterSnapshots('char-hero')).toHaveLength(2);

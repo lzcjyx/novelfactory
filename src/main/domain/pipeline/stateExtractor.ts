@@ -8,11 +8,14 @@ import {
   buildHierarchicalSummarizerPrompt,
   buildStateExtractorPrompt
 } from '@main/domain/prompts';
-import { CharacterStateService } from '@main/domain/state/characterStateService';
-import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
+import {
+  buildDraftCharaCardV2Object,
+  CharacterStateService
+} from '@main/domain/state';
 import { countProseWords } from '@main/domain/style/styleGuard';
 import {
   StateExtractionSchema,
+  type NewCharacterDraftOutput,
   type StateExtraction
 } from '@shared/contracts/pipeline';
 import type {
@@ -47,9 +50,11 @@ export interface StateExtractorOutput {
   extraction: StateExtraction;
   chapter: ChapterRecord;
   updatedSnapshotCount: number;
+  createdDraftCharacterCount: number;
   plantedForeshadowingCount: number;
   updatedForeshadowingCount: number;
   createdLoreCount: number;
+  createdLoreCandidateCount: number;
   indexedChunkCount: number;
   arcSummaryCreated: ArcChunkSummaryRecord | null;
   volumeSummaryCreated: boolean;
@@ -70,6 +75,106 @@ function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
 
 function normalizeTitleKey(title: string): string {
   return title.trim().toLowerCase();
+}
+
+function normalizeLoreTitleKey(title: string): string {
+  return title
+    .trim()
+    .replace(/[《》「」『』“”"'【】\[\]\s]+/g, '')
+    .toLowerCase();
+}
+
+function parseStringArraySafe(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((s): s is string => typeof s === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatExistingLoreSummary(
+  repo: BookRepositoryPort,
+  chapterIndex: number,
+  chapterId: string,
+  finalProse: string
+): string {
+  const proseLower = finalProse.toLowerCase();
+  const matchesProse = (title: string, keys: readonly string[]): boolean => {
+    const cleanTitle = normalizeLoreTitleKey(title);
+    if (cleanTitle && proseLower.includes(cleanTitle)) {
+      return true;
+    }
+    return keys.some((k) => {
+      const normalized = k.trim().toLowerCase();
+      return normalized.length >= 2 && proseLower.includes(normalized);
+    });
+  };
+
+  const formalEntries = repo.listLoreEntries().map((entry) => {
+    const keys = parseStringArraySafe(entry.keysJson);
+    return {
+      entry,
+      keys,
+      hit: matchesProse(entry.title, keys)
+    };
+  });
+  formalEntries.sort((a, b) => {
+    if (a.hit !== b.hit) return a.hit ? -1 : 1;
+    if (a.entry.constant !== b.entry.constant) return a.entry.constant ? -1 : 1;
+    return b.entry.unlockedChapterIndex - a.entry.unlockedChapterIndex;
+  });
+
+  const seenFormalKeys = new Set<string>();
+  const lines: string[] = [];
+  for (const { entry, keys } of formalEntries.slice(0, 60)) {
+    const key = normalizeLoreTitleKey(entry.title);
+    if (key) {
+      seenFormalKeys.add(key);
+    }
+    const keyHint = keys.length > 0 ? `（关键词：${keys.slice(0, 4).join('/')}）` : '';
+    lines.push(`- [正式/${entry.category}] ${entry.title}${keyHint}`);
+  }
+
+  const candidateEntries = repo
+    .listLoreCandidates()
+    .filter((c) => {
+      const sameChapter =
+        c.sourceChapterIndex === chapterIndex && c.sourceChapterId === chapterId;
+      if (c.status === 'pending' && !sameChapter) return true;
+      if (c.status === 'rejected' && sameChapter) return true;
+      if (c.status === 'approved') {
+        return !seenFormalKeys.has(normalizeLoreTitleKey(c.title));
+      }
+      return false;
+    })
+    .map((candidate) => {
+      const keys = parseStringArraySafe(candidate.keysJson);
+      return {
+        candidate,
+        keys,
+        hit: matchesProse(candidate.title, keys)
+      };
+    });
+  candidateEntries.sort((a, b) => {
+    if (a.hit !== b.hit) return a.hit ? -1 : 1;
+    return b.candidate.sourceChapterIndex - a.candidate.sourceChapterIndex;
+  });
+
+  for (const { candidate, keys } of candidateEntries.slice(0, 40)) {
+    const tag =
+      candidate.status === 'rejected'
+        ? '本章已驳回'
+        : candidate.status === 'approved'
+          ? '已批准'
+          : '待审';
+    const keyHint = keys.length > 0 ? `（关键词：${keys.slice(0, 4).join('/')}）` : '';
+    lines.push(`- [${tag}/${candidate.category}] ${candidate.title}${keyHint}`);
+  }
+
+  return lines.join('\n');
 }
 
 export class StateExtractor {
@@ -120,11 +225,19 @@ export class StateExtractor {
       })
       .join('\n');
 
+    const existingLoreSummary = formatExistingLoreSummary(
+      input.repo,
+      input.chapter.chapterIndex,
+      input.chapter.id,
+      input.finalProse
+    );
+
     const extractPrompt = buildStateExtractorPrompt({
       chapterIndex: input.chapter.chapterIndex,
       characterIdNameMap: charMapText,
       openForeshadowingIdMap: foreshadowMapText,
       preChapterSnapshotsSummary: snapshotSummaryText,
+      existingLoreSummary,
       finalChapterProse: input.finalProse
     });
 
@@ -340,18 +453,21 @@ export class StateExtractor {
     }
 
     // 4. Prepare retrieval chunks asynchronously (embeddings run before TX)
-    const entityTerms = characters
-      .filter((c) => c.isActive)
-      .flatMap((c) => {
-        try {
-          const parsed = JSON.parse(c.aliasesJson);
-          return Array.isArray(parsed)
-            ? [c.name, ...parsed.filter((a): a is string => typeof a === 'string')]
-            : [c.name];
-        } catch {
-          return [c.name];
-        }
-      });
+    const entityTerms = [
+      ...characters
+        .filter((c) => c.isActive)
+        .flatMap((c) => {
+          try {
+            const parsed = JSON.parse(c.aliasesJson);
+            return Array.isArray(parsed)
+              ? [c.name, ...parsed.filter((a): a is string => typeof a === 'string')]
+              : [c.name];
+          } catch {
+            return [c.name];
+          }
+        }),
+      ...extraction.new_characters.flatMap((c) => [c.name.trim(), ...c.aliases.map((a) => a.trim())])
+    ].filter(Boolean);
 
     let proseChunks: MemoryChunkRecord[] = [];
     let summaryChunks: MemoryChunkRecord[] = [];
@@ -376,44 +492,40 @@ export class StateExtractor {
       });
     }
 
-    // Pre-filter new lore candidates and prepare optional lore chunks before TX
-    const existingLoreTitles = new Set(
-      input.repo.listLoreEntries().map((l) => normalizeTitleKey(l.title))
-    );
-    const pendingLoreItems: Array<{
+    // Normalize and de-duplicate new lore candidates within this batch.
+    // Final collision checks against formal lore and reviewed candidates run inside
+    // the commit transaction below so concurrent approve/reject actions cannot race.
+    const seenBatchLoreKeys = new Set<string>();
+    const pendingLoreCandidates: Array<{
       id: string;
+      titleKey: string;
       category: LoreCategory;
       title: string;
       keys: string[];
       content: string;
-      chunks: MemoryChunkRecord[];
     }> = [];
 
     for (const candidate of extraction.new_lore_candidates) {
-      const key = normalizeTitleKey(candidate.title);
-      if (!key || existingLoreTitles.has(key)) {
+      const key = normalizeLoreTitleKey(candidate.title);
+      if (!key || seenBatchLoreKeys.has(key)) {
         continue;
       }
-      existingLoreTitles.add(key);
-      const loreId = randomUUID();
-      const chunks = this.options.chunkBuilder
-        ? await this.options.chunkBuilder.prepareTextChunks({
-            sourceType: 'lore',
-            sourceId: loreId,
-            chapterIndex: input.chapter.chapterIndex,
-            text: `${candidate.title}\n${candidate.content}`,
-            extraTerms: candidate.keys,
-            bestEffortEmbedding: true,
-            abortSignal: input.abortSignal
-          })
-        : [];
-      pendingLoreItems.push({
-        id: loreId,
+      seenBatchLoreKeys.add(key);
+      const trimmedTitle = candidate.title.trim();
+      const trimmedKeys = Array.from(
+        new Set(
+          (candidate.keys.length > 0 ? candidate.keys : [trimmedTitle])
+            .map((k) => k.trim())
+            .filter(Boolean)
+        )
+      );
+      pendingLoreCandidates.push({
+        id: randomUUID(),
+        titleKey: key,
         category: candidate.category as LoreCategory,
-        title: candidate.title.trim(),
-        keys: candidate.keys.length > 0 ? candidate.keys : [candidate.title.trim()],
-        content: candidate.content.trim(),
-        chunks
+        title: trimmedTitle,
+        keys: trimmedKeys.length > 0 ? trimmedKeys : [trimmedTitle],
+        content: candidate.content.trim()
       });
     }
 
@@ -436,42 +548,247 @@ export class StateExtractor {
       );
       input.repo.deleteTimelineEventsByChapter(input.chapter.chapterIndex);
 
-      const validDeltas: ChapterCharacterDelta[] = [];
+      // 5a. Auto-extract newly introduced named characters as draft cards
+      const existingCharIdByName = new Map<string, string>();
+      const existingCharById = new Map(
+        input.repo.listCharacters().map((existingChar) => [existingChar.id, existingChar])
+      );
+      for (const existingChar of existingCharById.values()) {
+        const mainKey = normalizeTitleKey(existingChar.name);
+        if (mainKey && !existingCharIdByName.has(mainKey)) {
+          existingCharIdByName.set(mainKey, existingChar.id);
+        }
+        for (const alias of parseStringArraySafe(existingChar.aliasesJson)) {
+          const aliasKey = normalizeTitleKey(alias);
+          if (aliasKey && !existingCharIdByName.has(aliasKey)) {
+            existingCharIdByName.set(aliasKey, existingChar.id);
+          }
+        }
+      }
+
+      const tempIdToRealId = new Map<string, string>();
+      const newDraftPlans: Array<{ id: string; draft: NewCharacterDraftOutput }> = [];
+      const reappliedSameChapterDraftIds = new Set<string>();
+      let createdDraftCharacterCount = 0;
+
+      for (const draft of extraction.new_characters) {
+        const trimmedName = draft.name.trim();
+        const nameKey = normalizeTitleKey(trimmedName);
+        if (!nameKey) {
+          continue;
+        }
+        const existingId = existingCharIdByName.get(nameKey);
+        if (existingId) {
+          if (draft.temp_id) {
+            tempIdToRealId.set(draft.temp_id, existingId);
+          }
+          // Idempotent re-extraction of the same chapter: re-apply initial state
+          // for an unpromoted draft character created in this chapter so its
+          // deleted chapter snapshot is restored.
+          const existingChar = existingCharById.get(existingId);
+          if (
+            existingChar?.isDraft &&
+            existingChar.sourceChapterIndex === input.chapter.chapterIndex &&
+            !reappliedSameChapterDraftIds.has(existingId)
+          ) {
+            reappliedSameChapterDraftIds.add(existingId);
+            newDraftPlans.push({ id: existingId, draft });
+          }
+          continue;
+        }
+
+        const charId = randomUUID();
+        const cleanAliases = Array.from(
+          new Set(
+            draft.aliases
+              .map((a) => a.trim())
+              .filter((a) => a && normalizeTitleKey(a) !== nameKey)
+          )
+        );
+        const v2Card = buildDraftCharaCardV2Object({
+          name: trimmedName,
+          aliases: cleanAliases,
+          roleTier: draft.role_tier,
+          description: draft.description,
+          personality: draft.personality,
+          speechStyle: draft.speech_style,
+          sourceChapterIndex: input.chapter.chapterIndex,
+          autoExtracted: true
+        });
+
+        input.repo.upsertCharacter({
+          id: charId,
+          name: trimmedName,
+          aliasesJson: JSON.stringify(cleanAliases),
+          roleTier: draft.role_tier,
+          coreCardV2Json: JSON.stringify(v2Card),
+          avatarPng: null,
+          arcPlanJson: JSON.stringify({
+            extractedFromChapter: input.chapter.chapterIndex,
+            extractedFromChapterId: input.chapter.id
+          }),
+          isActive: true,
+          isDraft: true,
+          sourceChapterIndex: input.chapter.chapterIndex
+        });
+
+        charIdSet.add(charId);
+        existingCharIdByName.set(nameKey, charId);
+        for (const alias of cleanAliases) {
+          const aliasKey = normalizeTitleKey(alias);
+          if (aliasKey && !existingCharIdByName.has(aliasKey)) {
+            existingCharIdByName.set(aliasKey, charId);
+          }
+        }
+        if (draft.temp_id) {
+          tempIdToRealId.set(draft.temp_id, charId);
+        }
+        newDraftPlans.push({ id: charId, draft });
+        createdDraftCharacterCount += 1;
+      }
+
+      const resolveCharId = (rawId: string): string | null => {
+        if (charIdSet.has(rawId)) {
+          return rawId;
+        }
+        return tempIdToRealId.get(rawId) ?? null;
+      };
+
+      const validDeltaByCharId = new Map<string, ChapterCharacterDelta>();
+      const deltaOrder: string[] = [];
+
+      const queueDelta = (delta: ChapterCharacterDelta): void => {
+        const prev = validDeltaByCharId.get(delta.characterId);
+        if (!prev) {
+          validDeltaByCharId.set(delta.characterId, delta);
+          deltaOrder.push(delta.characterId);
+          return;
+        }
+        const nextRemoveSet = new Set(
+          (delta.inventoryRemove ?? []).map((item) => item.trim()).filter(Boolean)
+        );
+        const nextAddSet = new Set(
+          (delta.inventoryAdd ?? []).map((item) => item.trim()).filter(Boolean)
+        );
+        validDeltaByCharId.set(delta.characterId, {
+          characterId: delta.characterId,
+          location: delta.location ?? prev.location,
+          powerRealm: delta.powerRealm ?? prev.powerRealm,
+          physicalMentalStatus:
+            delta.physicalMentalStatus ?? prev.physicalMentalStatus,
+          isAlive: delta.isAlive ?? prev.isAlive,
+          inventoryAdd: [
+            ...(prev.inventoryAdd ?? []).filter(
+              (item) => !nextRemoveSet.has(item.trim())
+            ),
+            ...(delta.inventoryAdd ?? [])
+          ],
+          inventoryRemove: [
+            ...(prev.inventoryRemove ?? []).filter(
+              (item) => !nextAddSet.has(item.trim())
+            ),
+            ...(delta.inventoryRemove ?? [])
+          ],
+          relationshipChanges: [
+            ...(prev.relationshipChanges ?? []),
+            ...(delta.relationshipChanges ?? [])
+          ],
+          newlyLearnedSecrets: [
+            ...(prev.newlyLearnedSecrets ?? []),
+            ...(delta.newlyLearnedSecrets ?? [])
+          ]
+        });
+      };
+
+      for (const { id: charId, draft } of newDraftPlans) {
+        const validRels = draft.relationships.flatMap((rel) => {
+          const targetId = resolveCharId(rel.target_character_id);
+          if (!targetId) {
+            skippedReferences.push(
+              `忽略新角色 "${draft.name}" 指向未知角色ID "${rel.target_character_id}" 的关系变动`
+            );
+            return [];
+          }
+          if (targetId === charId) {
+            return [];
+          }
+          return [
+            {
+              targetCharacterId: targetId,
+              attitudeDelta: rel.attitude_delta,
+              newLabel: rel.new_label,
+              reason: rel.reason
+            }
+          ];
+        });
+
+        const hasMeaningfulInitialState =
+          Boolean(draft.initial_location.trim()) ||
+          Boolean(draft.initial_power_realm.trim()) ||
+          Boolean(draft.physical_mental_status.trim()) ||
+          draft.inventory.length > 0 ||
+          draft.known_secrets.length > 0 ||
+          validRels.length > 0 ||
+          draft.is_alive === false;
+
+        if (hasMeaningfulInitialState) {
+          queueDelta({
+            characterId: charId,
+            location: draft.initial_location.trim() || null,
+            powerRealm: draft.initial_power_realm.trim() || null,
+            physicalMentalStatus: draft.physical_mental_status.trim() || null,
+            isAlive: draft.is_alive,
+            inventoryAdd: draft.inventory,
+            inventoryRemove: [],
+            relationshipChanges: validRels,
+            newlyLearnedSecrets: draft.known_secrets
+          });
+        }
+      }
+
       for (const delta of extraction.character_deltas) {
-        if (!charIdSet.has(delta.character_id)) {
+        const resolvedId = resolveCharId(delta.character_id);
+        if (!resolvedId) {
           skippedReferences.push(
             `忽略未知角色ID "${delta.character_id}" 的状态增量`
           );
           continue;
         }
-        const validRelChanges = delta.relationship_changes.filter((rel) => {
-          if (!charIdSet.has(rel.target_character_id)) {
+        const validRelChanges = delta.relationship_changes.flatMap((rel) => {
+          const targetId = resolveCharId(rel.target_character_id);
+          if (!targetId) {
             skippedReferences.push(
               `忽略角色 "${delta.character_id}" 指向未知角色ID "${rel.target_character_id}" 的关系变动`
             );
-            return false;
+            return [];
           }
-          return true;
+          if (targetId === resolvedId) {
+            return [];
+          }
+          return [
+            {
+              targetCharacterId: targetId,
+              attitudeDelta: rel.attitude_delta,
+              newLabel: rel.new_label,
+              reason: rel.reason
+            }
+          ];
         });
 
-        validDeltas.push({
-          characterId: delta.character_id,
+        queueDelta({
+          characterId: resolvedId,
           location: delta.location,
           powerRealm: delta.power_realm,
           physicalMentalStatus: delta.physical_mental_status,
           isAlive: delta.is_alive,
           inventoryAdd: delta.inventory_add,
           inventoryRemove: delta.inventory_remove,
-          relationshipChanges: validRelChanges.map((rel) => ({
-            targetCharacterId: rel.target_character_id,
-            attitudeDelta: rel.attitude_delta,
-            newLabel: rel.new_label,
-            reason: rel.reason
-          })),
+          relationshipChanges: validRelChanges,
           newlyLearnedSecrets: delta.newly_learned_secrets
         });
       }
 
+      const validDeltas = deltaOrder.map((id) => validDeltaByCharId.get(id)!);
       const deltaResult = stateService.applyChapterCharacterDeltas(
         input.repo,
         input.chapter.chapterIndex,
@@ -480,10 +797,13 @@ export class StateExtractor {
       );
 
       // Timeline event
-      const validParticipants =
-        extraction.timeline_event.participant_character_ids.filter((id) =>
-          charIdSet.has(id)
-        );
+      const validParticipants = Array.from(
+        new Set(
+          extraction.timeline_event.participant_character_ids
+            .map((id) => resolveCharId(id))
+            .filter((id): id is string => id !== null)
+        )
+      );
       input.repo.createTimelineEvent({
         id: randomUUID(),
         chapterIndex: input.chapter.chapterIndex,
@@ -512,8 +832,12 @@ export class StateExtractor {
             continue;
           }
           plantedAtChapterKeys.add(titleKey);
-          const validRelated = update.related_character_ids.filter((id) =>
-            charIdSet.has(id)
+          const validRelated = Array.from(
+            new Set(
+              update.related_character_ids
+                .map((id) => resolveCharId(id))
+                .filter((id): id is string => id !== null)
+            )
           );
           input.repo.upsertForeshadowing({
             id: randomUUID(),
@@ -561,35 +885,53 @@ export class StateExtractor {
         }
       }
 
-      // New lore entries
-      let createdLoreCount = 0;
-      let indexedChunkCount = 0;
-      for (const lore of pendingLoreItems) {
-        input.repo.upsertLoreEntry({
-          id: lore.id,
-          category: lore.category,
-          title: lore.title,
-          keysJson: JSON.stringify(lore.keys),
-          secondaryKeysJson: '[]',
-          content: lore.content,
-          constant: false,
-          selective: true,
-          insertionOrder: 100,
-          tokenEstimate: estimateTokenCount(lore.content),
-          unlockedChapterIndex: input.chapter.chapterIndex,
-          enabled: true
-        });
-        createdLoreCount += 1;
-        if (lore.chunks.length > 0) {
-          input.repo.deleteMemoryChunksBySource('lore', lore.id);
-          for (const chunk of lore.chunks) {
-            input.repo.upsertMemoryChunk(chunk);
-            indexedChunkCount += 1;
-          }
+      // Queue new lore candidates into the human review zone (never auto-write formal lorebook).
+      // Re-check formal lore and reviewed candidates INSIDE this transaction so approve/reject
+      // actions taken while the async LLM call was in flight are strictly respected.
+      input.repo.deletePendingLoreCandidatesByChapter(
+        input.chapter.chapterIndex,
+        input.chapter.id
+      );
+      const reservedLoreTitlesInTx = new Set(
+        input.repo.listLoreEntries().map((l) => normalizeLoreTitleKey(l.title))
+      );
+      for (const existingCandidate of input.repo.listLoreCandidates()) {
+        const sameChapter =
+          existingCandidate.sourceChapterIndex === input.chapter.chapterIndex &&
+          existingCandidate.sourceChapterId === input.chapter.id;
+        if (
+          existingCandidate.status === 'approved' ||
+          (existingCandidate.status === 'pending' && !sameChapter) ||
+          (existingCandidate.status === 'rejected' && sameChapter)
+        ) {
+          reservedLoreTitlesInTx.add(normalizeLoreTitleKey(existingCandidate.title));
         }
       }
 
+      let createdLoreCandidateCount = 0;
+      for (const candidate of pendingLoreCandidates) {
+        if (reservedLoreTitlesInTx.has(candidate.titleKey)) {
+          continue;
+        }
+        reservedLoreTitlesInTx.add(candidate.titleKey);
+        input.repo.upsertLoreCandidate({
+          id: candidate.id,
+          category: candidate.category,
+          title: candidate.title,
+          keysJson: JSON.stringify(candidate.keys),
+          secondaryKeysJson: '[]',
+          content: candidate.content,
+          sourceChapterId: input.chapter.id,
+          sourceChapterIndex: input.chapter.chapterIndex,
+          status: 'pending',
+          resolvedLoreId: null,
+          reviewNote: ''
+        });
+        createdLoreCandidateCount += 1;
+      }
+
       // Memory chunks for chapter prose & summary
+      let indexedChunkCount = 0;
       if (this.options.chunkBuilder) {
         input.repo.deleteMemoryChunksBySource('chapter_prose', input.chapter.id);
         for (const chunk of proseChunks) {
@@ -648,9 +990,11 @@ export class StateExtractor {
       return {
         chapter: updatedChapter,
         updatedSnapshotCount: deltaResult.updatedSnapshots.length,
+        createdDraftCharacterCount,
         plantedForeshadowingCount,
         updatedForeshadowingCount,
-        createdLoreCount,
+        createdLoreCount: 0,
+        createdLoreCandidateCount,
         indexedChunkCount,
         arcSummaryCreated,
         volumeSummaryCreated

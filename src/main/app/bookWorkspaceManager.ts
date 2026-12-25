@@ -29,9 +29,13 @@ import type {
   BookIndexRecord,
   BookWorkspaceState,
   EmbeddingBindingStatus,
+  LoreCandidateRecord,
+  LoreCandidateStatus,
+  LoreEntryRecord,
   LoreTestMatchResult,
   ManuscriptExportResult,
   ModelBinding,
+  ReplanProposalStatus,
   StorageInfo
 } from '@shared/types/domain';
 import {
@@ -40,8 +44,12 @@ import {
   supportsEmbeddings
 } from '@shared/contracts/ai';
 import type {
+  BatchReviewLoreCandidatesInput,
   CreateBookInput,
+  GenerateReplanInput,
   PipelineStreamEvent,
+  ResolveReplanProposalInput,
+  ReviewLoreCandidateInput,
   UpsertCharacterInput,
   UpsertForeshadowingInput,
   UpsertLoreInput
@@ -437,8 +445,82 @@ export class BookWorkspaceManager {
       coreCardV2Json: input.coreCardV2Json,
       avatarPng: existing?.avatarPng ?? null,
       arcPlanJson: input.arcPlanJson,
-      isActive: input.isActive
+      isActive: input.isActive,
+      isDraft: input.isDraft ?? existing?.isDraft ?? false,
+      sourceChapterIndex:
+        input.sourceChapterIndex !== undefined
+          ? input.sourceChapterIndex
+          : existing?.sourceChapterIndex ?? null
     });
+  }
+
+  promoteCharacterDraft(input: { bookId: string; characterId: string }) {
+    const ctx = this.ensureOpened(input.bookId);
+    const existing = ctx.repo.getCharacter(input.characterId);
+    if (!existing) {
+      throw new PipelineStateError(`Character "${input.characterId}" not found.`);
+    }
+    let nextCoreCardJson = existing.coreCardV2Json;
+    try {
+      const parsed = JSON.parse(existing.coreCardV2Json) as {
+        data?: {
+          tags?: unknown;
+          extensions?: { novelFactory?: Record<string, unknown> };
+        };
+      };
+      if (parsed && typeof parsed === 'object' && parsed.data) {
+        if (Array.isArray(parsed.data.tags)) {
+          parsed.data.tags = parsed.data.tags.filter((t) => t !== 'auto_draft');
+        }
+        if (parsed.data.extensions?.novelFactory) {
+          parsed.data.extensions.novelFactory.isDraft = false;
+        }
+        nextCoreCardJson = JSON.stringify(parsed);
+      }
+    } catch {
+      // keep existing JSON as-is
+    }
+    return ctx.repo.upsertCharacter({
+      id: existing.id,
+      name: existing.name,
+      aliasesJson: existing.aliasesJson,
+      roleTier: existing.roleTier,
+      coreCardV2Json: nextCoreCardJson,
+      avatarPng: existing.avatarPng,
+      arcPlanJson: existing.arcPlanJson,
+      isActive: true,
+      isDraft: false,
+      sourceChapterIndex: existing.sourceChapterIndex ?? null
+    });
+  }
+
+  deleteCharacterDraft(input: {
+    bookId: string;
+    characterId: string;
+  }): { ok: true; deletedCharacterId: string } {
+    const ctx = this.ensureOpened(input.bookId);
+    if (ctx.pipelineRunner.isBookLocked(input.bookId)) {
+      throw new PipelineLockError(
+        '当前有运行中的流水线任务，请先暂停或等待完成后再删除草稿角色卡。'
+      );
+    }
+    const existing = ctx.repo.getCharacter(input.characterId);
+    if (!existing) {
+      throw new PipelineStateError(`Character "${input.characterId}" not found.`);
+    }
+    if (!existing.isDraft) {
+      throw new PipelineStateError(
+        `角色「${existing.name}」已是正式角色卡，仅允许直接删除自动提取的草稿卡。`
+      );
+    }
+    ctx.repo.transaction(() => {
+      const ownedLore = ctx.repo.listLoreEntriesByCharacter(existing.id);
+      for (const lore of ownedLore) {
+        ctx.repo.deleteMemoryChunksBySource('lore', lore.id);
+      }
+      ctx.repo.deleteCharacter(existing.id);
+    });
+    return { ok: true, deletedCharacterId: existing.id };
   }
 
   importCharacterV2Json(input: {
@@ -624,6 +706,231 @@ export class BookWorkspaceManager {
         matchedTerms: m.matchedTerms
       }))
     };
+  }
+
+  listLoreCandidates(input: {
+    bookId: string;
+    status?: LoreCandidateStatus;
+  }): LoreCandidateRecord[] {
+    const ctx = this.ensureOpened(input.bookId);
+    return ctx.repo.listLoreCandidates(input.status);
+  }
+
+  async reviewLoreCandidate(input: ReviewLoreCandidateInput): Promise<{
+    candidate: LoreCandidateRecord;
+    loreEntry: LoreEntryRecord | null;
+  }> {
+    const ctx = this.ensureOpened(input.bookId);
+    const existing = ctx.repo.getLoreCandidate(input.candidateId);
+    if (!existing) {
+      throw new PipelineStateError(
+        `Lore candidate "${input.candidateId}" not found.`
+      );
+    }
+    if (existing.status !== 'pending') {
+      throw new PipelineStateError(
+        `词条候选「${existing.title}」已审核（当前状态：${existing.status}）。`
+      );
+    }
+
+    if (input.action === 'reject') {
+      const rejected = ctx.repo.upsertLoreCandidate({
+        id: existing.id,
+        category: existing.category,
+        title: existing.title,
+        keysJson: existing.keysJson,
+        secondaryKeysJson: existing.secondaryKeysJson,
+        content: existing.content,
+        sourceChapterId: existing.sourceChapterId,
+        sourceChapterIndex: existing.sourceChapterIndex,
+        status: 'rejected',
+        resolvedLoreId: null,
+        reviewNote: input.reviewNote?.trim() ?? existing.reviewNote
+      });
+      return { candidate: rejected, loreEntry: null };
+    }
+
+    const finalTitle = (input.title ?? existing.title).trim();
+    const finalCategory = input.category ?? existing.category;
+    const finalKeysJson = input.keysJson ?? existing.keysJson;
+    const finalSecondaryKeysJson =
+      input.secondaryKeysJson ?? existing.secondaryKeysJson;
+    const finalContent = (input.content ?? existing.content).trim();
+    const finalConstant = input.constant ?? false;
+    const finalSelective = input.selective ?? true;
+    const finalInsertionOrder = input.insertionOrder ?? 100;
+    const finalUnlockedChapterIndex =
+      input.unlockedChapterIndex ?? existing.sourceChapterIndex;
+
+    const parseKeysSafe = (raw: string): string[] => {
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          throw new PipelineStateError('关键词字段必须为 JSON 字符串数组。');
+        }
+        return parsed.filter((item): item is string => typeof item === 'string');
+      } catch (err) {
+        if (err instanceof PipelineStateError) {
+          throw err;
+        }
+        throw new PipelineStateError('关键词 JSON 格式无效。');
+      }
+    };
+
+    const primaryKeys = parseKeysSafe(finalKeysJson);
+    const secondaryKeys = parseKeysSafe(finalSecondaryKeysJson);
+    const normalizedTitle = finalTitle.toLowerCase();
+
+    const hasDupBeforeAsync = ctx.repo
+      .listLoreEntries()
+      .some((entry) => entry.title.trim().toLowerCase() === normalizedTitle);
+    if (hasDupBeforeAsync) {
+      throw new PipelineStateError(
+        `正式世界书中已存在同名词条「${finalTitle}」，请修改标题后再批准或驳回该候选。`
+      );
+    }
+
+    const loreId = randomUUID();
+    const chunks = await ctx.retriever.prepareTextChunks({
+      sourceType: 'lore',
+      sourceId: loreId,
+      chapterIndex: finalUnlockedChapterIndex,
+      text: `${finalTitle}\n${finalContent}`,
+      extraTerms: [finalTitle, ...primaryKeys, ...secondaryKeys],
+      bestEffortEmbedding: true
+    });
+
+    return ctx.repo.transaction(() => {
+      const latest = ctx.repo.getLoreCandidate(existing.id);
+      if (!latest || latest.status !== 'pending') {
+        throw new PipelineStateError(
+          `词条候选「${existing.title}」状态已变更，请刷新后重试。`
+        );
+      }
+      const hasDup = ctx.repo
+        .listLoreEntries()
+        .some((entry) => entry.title.trim().toLowerCase() === normalizedTitle);
+      if (hasDup) {
+        throw new PipelineStateError(
+          `正式世界书中已存在同名词条「${finalTitle}」，请修改标题后再批准或驳回该候选。`
+        );
+      }
+
+      const loreEntry = ctx.repo.upsertLoreEntry({
+        id: loreId,
+        category: finalCategory,
+        title: finalTitle,
+        keysJson: JSON.stringify(primaryKeys.length > 0 ? primaryKeys : [finalTitle]),
+        secondaryKeysJson: JSON.stringify(secondaryKeys),
+        content: finalContent,
+        constant: finalConstant,
+        selective: finalSelective,
+        insertionOrder: finalInsertionOrder,
+        tokenEstimate: estimateTokenCount(finalContent),
+        unlockedChapterIndex: finalUnlockedChapterIndex,
+        enabled: true,
+        ownerCharacterId: null,
+        v2MetaJson: JSON.stringify({
+          source: 'lore_candidate',
+          sourceChapterIndex: existing.sourceChapterIndex
+        })
+      });
+
+      if (chunks.length > 0) {
+        ctx.repo.deleteMemoryChunksBySource('lore', loreEntry.id);
+        for (const chunk of chunks) {
+          ctx.repo.upsertMemoryChunk(chunk);
+        }
+      }
+
+      const candidate = ctx.repo.upsertLoreCandidate({
+        id: existing.id,
+        category: finalCategory,
+        title: finalTitle,
+        keysJson: loreEntry.keysJson,
+        secondaryKeysJson: loreEntry.secondaryKeysJson,
+        content: finalContent,
+        sourceChapterId: existing.sourceChapterId,
+        sourceChapterIndex: existing.sourceChapterIndex,
+        status: 'approved',
+        resolvedLoreId: loreEntry.id,
+        reviewNote: input.reviewNote?.trim() ?? existing.reviewNote
+      });
+
+      return { candidate, loreEntry };
+    });
+  }
+
+  async batchReviewLoreCandidates(input: BatchReviewLoreCandidatesInput): Promise<{
+    reviewedCount: number;
+    createdLoreCount: number;
+    skipped: Array<{ candidateId: string; reason: string }>;
+  }> {
+    const uniqueIds = Array.from(new Set(input.candidateIds));
+    let reviewedCount = 0;
+    let createdLoreCount = 0;
+    const skipped: Array<{ candidateId: string; reason: string }> = [];
+
+    for (const candidateId of uniqueIds) {
+      try {
+        const res = await this.reviewLoreCandidate({
+          bookId: input.bookId,
+          candidateId,
+          action: input.action,
+          reviewNote: input.reviewNote
+        });
+        reviewedCount += 1;
+        if (res.loreEntry) {
+          createdLoreCount += 1;
+        }
+      } catch (err) {
+        skipped.push({
+          candidateId,
+          reason: err instanceof Error ? err.message : String(err)
+        });
+      }
+    }
+
+    return { reviewedCount, createdLoreCount, skipped };
+  }
+
+  async generateReplanProposal(input: GenerateReplanInput) {
+    const ctx = this.ensureOpened(input.bookId);
+    return ctx.gateService.generateReplanProposal(ctx.repo, {
+      bookId: input.bookId,
+      volumeId: input.volumeId,
+      triggerChapterIndex: input.triggerChapterIndex,
+      maxChapters: input.maxChapters,
+      userInstruction: input.userInstruction
+    });
+  }
+
+  listReplanProposals(input: {
+    bookId: string;
+    volumeId?: string;
+    status?: ReplanProposalStatus;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    return ctx.repo.listReplanProposals({
+      volumeId: input.volumeId,
+      status: input.status
+    });
+  }
+
+  resolveReplanProposal(input: ResolveReplanProposalInput) {
+    const ctx = this.ensureOpened(input.bookId);
+    const hasApply = input.decisions.some((d) => d.action === 'apply');
+    if (hasApply && ctx.pipelineRunner.isBookLocked(input.bookId)) {
+      throw new PipelineLockError(
+        '当前有运行中的流水线任务，请先暂停或等待完成后再应用滚动重规划细纲修订。'
+      );
+    }
+    return ctx.gateService.resolveReplanProposal(
+      ctx.repo,
+      input.bookId,
+      input.proposalId,
+      input.decisions
+    );
   }
 
   upsertForeshadowing(input: UpsertForeshadowingInput) {
@@ -901,9 +1208,11 @@ export class BookWorkspaceManager {
       chapters: ctx.repo.listChaptersByBook(ctx.bookId),
       characters: ctx.repo.listCharacters(),
       loreEntries: ctx.repo.listLoreEntries(),
+      loreCandidates: ctx.repo.listLoreCandidates(),
       foreshadowing: ctx.repo.listForeshadowing(),
       timelineEvents: ctx.repo.listTimelineEvents(),
       arcChunkSummaries: ctx.repo.listAllArcChunkSummaries(),
+      replanProposals: ctx.repo.listReplanProposals(),
       pipelineRuns: ctx.repo.listPipelineRuns()
     };
   }

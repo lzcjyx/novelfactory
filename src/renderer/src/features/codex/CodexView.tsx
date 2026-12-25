@@ -13,7 +13,13 @@ export function CodexView() {
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
   const hasBook = useWorkspaceStore((s) => Boolean(s.bookState));
   const charCount = useWorkspaceStore((s) => s.bookState?.characters.length ?? 0);
+  const draftCharCount = useWorkspaceStore(
+    (s) => s.bookState?.characters.filter((c) => c.isDraft).length ?? 0
+  );
   const loreCount = useWorkspaceStore((s) => s.bookState?.loreEntries.length ?? 0);
+  const pendingLoreCount = useWorkspaceStore(
+    (s) => s.bookState?.loreCandidates.filter((c) => c.status === 'pending').length ?? 0
+  );
   const foreshadowCount = useWorkspaceStore((s) => s.bookState?.foreshadowing.length ?? 0);
   const [tab, setTab] = useState<CodexTab>('cards');
 
@@ -66,10 +72,25 @@ export function CodexView() {
           aria-label="设定中心子标签"
         >
           {[
-            { id: 'cards' as const, label: `角色卡 (${charCount})`, icon: Users },
-            { id: 'lore' as const, label: `世界书 (${loreCount})`, icon: BookMarked },
-            { id: 'ledger' as const, label: `伏笔与时间线 (${foreshadowCount})`, icon: ScrollText },
-            { id: 'graph' as const, label: '人物关系图', icon: Network }
+            {
+              id: 'cards' as const,
+              label: `角色卡 (${charCount})`,
+              badge: draftCharCount > 0 ? `草稿 ${draftCharCount}` : null,
+              icon: Users
+            },
+            {
+              id: 'lore' as const,
+              label: `世界书 (${loreCount})`,
+              badge: pendingLoreCount > 0 ? `待审 ${pendingLoreCount}` : null,
+              icon: BookMarked
+            },
+            {
+              id: 'ledger' as const,
+              label: `伏笔与时间线 (${foreshadowCount})`,
+              badge: null,
+              icon: ScrollText
+            },
+            { id: 'graph' as const, label: '人物关系图', badge: null, icon: Network }
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -88,6 +109,17 @@ export function CodexView() {
               >
                 <Icon size={13} strokeWidth={1.6} />
                 {item.label}
+                {item.badge && (
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    style={{
+                      background: 'var(--status-warn-soft)',
+                      color: 'var(--status-warn)'
+                    }}
+                  >
+                    {item.badge}
+                  </span>
+                )}
               </button>
             );
           })}

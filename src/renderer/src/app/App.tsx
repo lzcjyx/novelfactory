@@ -78,6 +78,16 @@ export function App() {
   const effectiveRetrievalMode = useWorkspaceStore(
     (s) => s.embeddingStatus?.effectiveMode ?? 'fts_fallback'
   );
+  const pendingCodexCount = useWorkspaceStore((s) => {
+    const drafts = s.bookState?.characters.filter((c) => c.isDraft).length ?? 0;
+    const pendingLore =
+      s.bookState?.loreCandidates.filter((c) => c.status === 'pending').length ?? 0;
+    return drafts + pendingLore;
+  });
+  const pendingReplanCount = useWorkspaceStore(
+    (s) =>
+      s.bookState?.replanProposals.filter((p) => p.status === 'pending').length ?? 0
+  );
   const bootstrap = useWorkspaceStore((s) => s.bootstrap);
   const subscribePipelineEvents = useWorkspaceStore((s) => s.subscribePipelineEvents);
 
@@ -302,7 +312,31 @@ export function App() {
                       strokeWidth={active ? 1.9 : 1.6}
                       style={{ color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}
                     />
-                    <span className="truncate">{item.label}</span>
+                    <span className="flex-1 truncate">{item.label}</span>
+                    {item.id === 'codex' && pendingCodexCount > 0 && (
+                      <span
+                        data-testid="nav-badge-codex"
+                        className="font-mono-data rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                        style={{
+                          background: 'var(--status-warn-soft)',
+                          color: 'var(--status-warn)'
+                        }}
+                      >
+                        {pendingCodexCount}
+                      </span>
+                    )}
+                    {item.id === 'architect' && pendingReplanCount > 0 && (
+                      <span
+                        data-testid="nav-badge-architect"
+                        className="font-mono-data rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                        style={{
+                          background: 'var(--status-info-soft)',
+                          color: 'var(--status-info)'
+                        }}
+                      >
+                        {pendingReplanCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}

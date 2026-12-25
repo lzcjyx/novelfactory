@@ -38,6 +38,25 @@ export const LoreCategorySchema = z.enum([
   'rule'
 ]);
 
+export const LoreCandidateStatusSchema = z.enum([
+  'pending',
+  'approved',
+  'rejected'
+]);
+
+export const ReplanProposalStatusSchema = z.enum([
+  'pending',
+  'partial',
+  'applied',
+  'rejected'
+]);
+
+export const ReplanItemDecisionSchema = z.enum([
+  'pending',
+  'applied',
+  'rejected'
+]);
+
 export const ForeshadowingImportanceSchema = z.enum([
   'main_arc',
   'sub_plot',
@@ -346,18 +365,59 @@ export const NewLoreCandidateSchema = z.object({
   content: z.string().min(1)
 });
 
+export const NewCharacterDraftOutputSchema = z.object({
+  temp_id: z.string().trim().min(1).optional(),
+  name: z.string().trim().min(1),
+  aliases: z.array(z.string().min(1)).default([]),
+  role_tier: RoleTierSchema.default('supporting'),
+  description: z.string().trim().min(1),
+  personality: z.string().default(''),
+  speech_style: z.string().default(''),
+  initial_location: z.string().default(''),
+  initial_power_realm: z.string().default(''),
+  physical_mental_status: z.string().default(''),
+  inventory: z.array(z.string().min(1)).default([]),
+  known_secrets: z.array(z.string().min(1)).default([]),
+  is_alive: z.boolean().default(true),
+  relationships: z.array(RelationshipChangeOutputSchema).default([])
+});
+
 export const StateExtractionSchema = z.object({
   chapter_summary_short: z.string().min(1),
   timeline_event: TimelineEventOutputSchema,
+  new_characters: z.array(NewCharacterDraftOutputSchema).default([]),
   character_deltas: z.array(CharacterDeltaOutputSchema).default([]),
   foreshadowing_updates: z.array(ForeshadowingUpdateOutputSchema).default([]),
   new_lore_candidates: z.array(NewLoreCandidateSchema).default([])
 });
 
 export type CharacterDeltaOutput = z.infer<typeof CharacterDeltaOutputSchema>;
+export type NewCharacterDraftOutput = z.infer<typeof NewCharacterDraftOutputSchema>;
 export type ForeshadowingUpdateOutput = z.infer<typeof ForeshadowingUpdateOutputSchema>;
 export type NewLoreCandidate = z.infer<typeof NewLoreCandidateSchema>;
 export type StateExtraction = z.infer<typeof StateExtractionSchema>;
+
+// =============================================================================
+// Prompt 8: Rolling Outline Replanner
+// =============================================================================
+
+export const ReplanChapterRevisionSchema = z.object({
+  chapter_index: z.number().int().min(1),
+  title: z.string().trim().min(1),
+  outline_brief: z.string().trim().min(1),
+  change_reason: z.string().trim().min(1),
+  featured_character_names: z.array(z.string().min(1)).default([]),
+  chapter_hook: z.string().default(''),
+  foreshadowing_actions: z.array(ChapterForeshadowingActionSchema).default([])
+});
+
+export const RollingReplanResultSchema = z.object({
+  rationale: z.string().trim().min(1),
+  revisions: z.array(ReplanChapterRevisionSchema).default([])
+});
+
+export type ReplanChapterRevision = z.infer<typeof ReplanChapterRevisionSchema>;
+export type RollingReplanResult = z.infer<typeof RollingReplanResultSchema>;
 
 // =============================================================================
 // Streaming EventBus Payloads (Main -> Renderer)
@@ -730,7 +790,19 @@ export const UpsertCharacterInputSchema = z.object({
   roleTier: RoleTierSchema.default('supporting'),
   coreCardV2Json: z.string().min(2),
   arcPlanJson: z.string().default('{}'),
-  isActive: z.boolean().default(true)
+  isActive: z.boolean().default(true),
+  isDraft: z.boolean().optional(),
+  sourceChapterIndex: z.number().int().min(0).nullable().optional()
+});
+
+export const PromoteCharacterDraftInputSchema = z.object({
+  bookId: z.string().min(1),
+  characterId: z.string().min(1)
+});
+
+export const DeleteCharacterDraftInputSchema = z.object({
+  bookId: z.string().min(1),
+  characterId: z.string().min(1)
 });
 
 export const CharacterIdInputSchema = z.object({
@@ -779,6 +851,62 @@ export const TestLoreMatchInputSchema = z.object({
   bookId: z.string().min(1),
   seedText: z.string(),
   currentChapterIndex: z.number().int().min(1)
+});
+
+export const ListLoreCandidatesInputSchema = z.object({
+  bookId: z.string().min(1),
+  status: LoreCandidateStatusSchema.optional()
+});
+
+export const ReviewLoreCandidateInputSchema = z.object({
+  bookId: z.string().min(1),
+  candidateId: z.string().min(1),
+  action: z.enum(['approve', 'reject']),
+  title: z.string().trim().min(1).optional(),
+  category: LoreCategorySchema.optional(),
+  keysJson: z.string().optional(),
+  secondaryKeysJson: z.string().optional(),
+  content: z.string().trim().min(1).optional(),
+  constant: z.boolean().optional(),
+  selective: z.boolean().optional(),
+  insertionOrder: z.number().int().optional(),
+  unlockedChapterIndex: z.number().int().min(0).optional(),
+  reviewNote: z.string().max(500).optional()
+});
+
+export const BatchReviewLoreCandidatesInputSchema = z.object({
+  bookId: z.string().min(1),
+  candidateIds: z.array(z.string().min(1)).min(1).max(200),
+  action: z.enum(['approve', 'reject']),
+  reviewNote: z.string().max(500).optional()
+});
+
+export const GenerateReplanInputSchema = z.object({
+  bookId: z.string().min(1),
+  volumeId: z.string().min(1),
+  triggerChapterIndex: z.number().int().min(1).optional(),
+  maxChapters: z.number().int().min(1).max(20).optional(),
+  userInstruction: z.string().max(1000).optional()
+});
+
+export const ListReplanProposalsInputSchema = z.object({
+  bookId: z.string().min(1),
+  volumeId: z.string().min(1).optional(),
+  status: ReplanProposalStatusSchema.optional()
+});
+
+export const ResolveReplanDecisionSchema = z.object({
+  chapterId: z.string().min(1),
+  action: z.enum(['apply', 'reject']),
+  title: z.string().trim().min(1).optional(),
+  outlineBrief: z.string().trim().min(1).optional(),
+  forceOverwrite: z.boolean().optional()
+});
+
+export const ResolveReplanProposalInputSchema = z.object({
+  bookId: z.string().min(1),
+  proposalId: z.string().min(1),
+  decisions: z.array(ResolveReplanDecisionSchema).min(1).max(50)
 });
 
 export const UpsertForeshadowingInputSchema = z.object({
@@ -845,4 +973,8 @@ export type ResumePipelineAction = z.infer<typeof ResumePipelineActionSchema>;
 export type ResumePipelineInput = z.infer<typeof ResumePipelineInputSchema>;
 export type UpsertCharacterInput = z.infer<typeof UpsertCharacterInputSchema>;
 export type UpsertLoreInput = z.infer<typeof UpsertLoreInputSchema>;
+export type ReviewLoreCandidateInput = z.infer<typeof ReviewLoreCandidateInputSchema>;
+export type BatchReviewLoreCandidatesInput = z.infer<typeof BatchReviewLoreCandidatesInputSchema>;
+export type GenerateReplanInput = z.infer<typeof GenerateReplanInputSchema>;
+export type ResolveReplanProposalInput = z.infer<typeof ResolveReplanProposalInputSchema>;
 export type UpsertForeshadowingInput = z.infer<typeof UpsertForeshadowingInputSchema>;

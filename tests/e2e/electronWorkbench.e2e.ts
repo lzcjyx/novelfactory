@@ -171,6 +171,31 @@ function pickStructuredJson(
       }
     });
   }
+  if (promptText.includes('待评估的后续未写章节现有细纲')) {
+    return JSON.stringify({
+      rationale: '第1-2章已拾得青铜秤并遭遇执秤司外探，且守灯老周登场，第3章细纲需顺势承接。',
+      revisions: [
+        {
+          chapter_index: 3,
+          title: '灰灯暗度',
+          outline_brief: [
+            '沈烬借守灯老周留下的矿道暗记甩开追踪，在旧账房发现灰烬地契残页。',
+            '第一幕：夜雾锁住三号废矿口，执秤司外探沿灰烬脚印逼近值守棚。',
+            '第二幕：守灯老周咳血指认暗门机关，顺势揭出十年前矿难账册去向。',
+            '第三幕：沈烬潜入旧账房翻出灰烬地契，残页背面映出寿数抵押密印。',
+            '第四幕：青铜秤指针骤然偏转，账房地砖下传来微弱叩击声。',
+            '第五幕：沈烬决定暂缓出城，借地契反查执秤司在北境的分舵布局。',
+            '第六幕：廊外灯火熄灭，陌生足音停在门槛之外。',
+            '第七幕：章末收束——灰烬地契落款处缓缓浮现沈烬亡父的私印。'
+          ].join('\n'),
+          change_reason: '承接第1-2章青铜秤初鸣、守灯老周现身及执秤司暗号线索',
+          featured_character_names: ['沈烬', '守灯老周'],
+          chapter_hook: '地契落款处盖着执秤司旧印',
+          foreshadowing_actions: []
+        }
+      ]
+    });
+  }
   if (promptText.includes('featured_character_names') && promptText.includes('foreshadowing_actions')) {
     return JSON.stringify({
       chapters: [
@@ -298,6 +323,26 @@ function pickStructuredJson(
         participant_character_ids: shenId ? [shenId] : []
       },
       character_deltas: deltas,
+      new_characters: isCh2
+        ? []
+        : [
+            {
+              temp_id: 'new_zhou',
+              name: '守灯老周',
+              aliases: ['老周'],
+              role_tier: 'supporting',
+              description: '常年在黑铁矿区值守棚看灯的瘸腿老卒，熟悉废弃矿道。',
+              personality: '寡言谨慎，记性极好',
+              speech_style: '说话带咳嗽，只说半句',
+              initial_location: '黑铁矿区值守棚',
+              initial_power_realm: '凡人',
+              physical_mental_status: '左腿微跛',
+              inventory: ['防风油灯'],
+              known_secrets: ['知晓三号废弃矿道暗门'],
+              is_alive: true,
+              relationships: []
+            }
+          ],
       foreshadowing_updates: isCh2
         ? []
         : [
@@ -310,7 +355,22 @@ function pickStructuredJson(
               related_character_ids: shenId ? [shenId] : []
             }
           ],
-      new_lore_candidates: []
+      new_lore_candidates: isCh2
+        ? []
+        : [
+            {
+              category: 'item',
+              title: '灰烬地契',
+              keys: ['地契', '灰烬地契'],
+              content: '黑铁矿区底层流传的旧契约残页，载明寿数抵押条款。'
+            },
+            {
+              category: 'item',
+              title: '临时碎石',
+              keys: ['碎石'],
+              content: '一次性场景描写，测试驳回后不进入正式世界书。'
+            }
+          ]
     });
   }
   return 'OK';
@@ -962,6 +1022,59 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await expect(window.getByTestId('relationship-graph-svg')).toContainText('猜忌');
     await window.waitForTimeout(260);
     await window.screenshot({ path: join(SCREENSHOT_DIR, 'codex-graph.png') });
+
+    // 7b. Verify auto-extracted draft character card + pending lore review queue + rolling replanning
+    await expect(window.getByTestId('nav-badge-codex')).toHaveText('3');
+    await window.getByTestId('codex-tab-cards').click();
+    await window.getByTestId('codex-char-守灯老周').click();
+    await expect(window.getByTestId('draft-char-banner')).toBeVisible();
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'codex-draft-char.png') });
+    await window.getByTestId('promote-draft-char-btn').click();
+    await expect(window.getByTestId('draft-char-banner')).toHaveCount(0);
+    await expect(window.getByTestId('nav-badge-codex')).toHaveText('2');
+
+    await window.getByTestId('codex-tab-lore').click();
+    await expect(window.getByTestId('lore-review-queue')).toContainText('灰烬地契');
+    await expect(window.getByTestId('lore-review-queue')).toContainText('临时碎石');
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'codex-lore-review.png') });
+    await window.getByTestId('approve-lore-candidate-灰烬地契').click();
+    await expect(window.getByText('已批准词条「灰烬地契」并入库正式世界书')).toBeVisible();
+    await window.getByTestId('reject-lore-candidate-临时碎石').click();
+    await expect(window.getByText('已驳回候选词条「临时碎石」')).toBeVisible();
+    await expect(window.getByTestId('nav-badge-codex')).toHaveCount(0);
+    await expect(window.getByRole('button', { name: /灰烬地契/ })).toBeVisible();
+
+    await window.getByTestId('nav-architect').click();
+    await window.getByTestId('replan-instruction-input').fill('衔接守灯老周与灰烬地契');
+    await window.getByTestId('generate-replan-btn').click();
+    await expect(window.getByTestId('apply-replan-ch-3')).toBeVisible({ timeout: 15_000 });
+    await expect(window.getByTestId('nav-badge-architect')).toHaveText('1');
+    await expect(window.getByTestId('rolling-replan-panel')).toContainText('修订第 3 章');
+    await expect(window.getByTestId('rolling-replan-panel')).not.toContainText('3–3');
+    await expect(window.getByTestId('rolling-replan-panel')).toContainText('灰灯暗度');
+    await window.getByTestId('rolling-replan-panel').scrollIntoViewIfNeeded();
+    // Verify multi-line diff scrolls inside its bounded container instead of clipping
+    const diffScrollable = await window
+      .getByTestId('rolling-replan-panel')
+      .locator('.pane-scroll')
+      .first()
+      .evaluate((el) => el.scrollHeight > el.clientHeight);
+    expect(diffScrollable).toBe(true);
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'architect-replan.png') });
+    // Also check dark theme + 1080x700 viewport layout
+    await window.getByTestId('theme-toggle-btn').click();
+    await expect(window.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await window.setViewportSize({ width: 1080, height: 700 });
+    await window.waitForTimeout(200);
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'architect-replan-dark-1080.png') });
+    await window.setViewportSize({ width: 1360, height: 860 });
+    await window.getByTestId('theme-toggle-btn').click();
+    await expect(window.locator('html')).toHaveAttribute('data-theme', 'light');
+    await window.waitForTimeout(150);
+    await window.getByTestId('apply-replan-ch-3').click();
+    await expect(window.getByText('已采纳并更新 1 章后续细纲')).toBeVisible();
+    await expect(window.getByTestId('nav-badge-architect')).toHaveCount(0);
+    await expect(window.getByText('灰灯暗度').first()).toBeVisible();
 
     // 8. Export Markdown, TXT, EPUB 3 (cover + volume-nested TOC), and Split-Volume EPUB ZIP
     await window.getByTestId('sidebar-export-btn').click();
