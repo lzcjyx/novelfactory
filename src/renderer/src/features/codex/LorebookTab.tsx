@@ -29,8 +29,10 @@ function parseKeys(raw: string): string[] {
 }
 
 export function LorebookTab() {
-  const { pushToast } = useAppStore();
-  const { bookState, refreshActiveBook } = useWorkspaceStore();
+  const pushToast = useAppStore((s) => s.pushToast);
+  const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
+  const loreEntries = useWorkspaceStore((s) => s.bookState?.loreEntries ?? []);
+  const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | LoreCategory>('all');
   const [editing, setEditing] = useState<LoreEntryRecord | null>(null);
@@ -46,19 +48,17 @@ export function LorebookTab() {
   const [unlockedChapterIndex, setUnlockedChapterIndex] = useState(0);
   const [enabled, setEnabled] = useState(true);
 
-  // Trigger Simulator
   const [seedText, setSeedText] = useState('');
   const [simChapter, setSimChapter] = useState(1);
   const [simResult, setSimResult] = useState<LoreTestMatchResult | null>(null);
 
   const entries = useMemo(() => {
-    const list = bookState?.loreEntries ?? [];
     return categoryFilter === 'all'
-      ? list
-      : list.filter((e) => e.category === categoryFilter);
-  }, [bookState?.loreEntries, categoryFilter]);
+      ? loreEntries
+      : loreEntries.filter((e) => e.category === categoryFilter);
+  }, [loreEntries, categoryFilter]);
 
-  if (!bookState) return null;
+  if (!bookId) return null;
 
   const loadEntry = (entry: LoreEntryRecord | null) => {
     setEditing(entry);
@@ -94,7 +94,7 @@ export function LorebookTab() {
     }
     try {
       const saved = await getApi().upsertLoreEntry({
-        bookId: bookState.book.id,
+        bookId,
         id: editing?.id,
         title: title.trim(),
         category,
@@ -130,7 +130,7 @@ export function LorebookTab() {
   const handleSimulate = async () => {
     try {
       const res = await getApi().testLoreMatch({
-        bookId: bookState.book.id,
+        bookId,
         seedText,
         currentChapterIndex: simChapter
       });
@@ -149,20 +149,20 @@ export function LorebookTab() {
   }, [simResult]);
 
   return (
-    <div className="space-y-5">
-      {/* Trigger Simulation Box */}
-      <section className="nf-panel space-y-3 p-4">
+    <div className="space-y-6">
+      {/* Trigger Simulation Strip */}
+      <section className="nf-section space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <FlaskConical size={16} style={{ color: 'var(--accent)' }} />
-            <span>Lorebook 2 层递归触发模拟测试盒</span>
+          <div className="flex items-center gap-2 text-[13px] font-semibold">
+            <FlaskConical size={14} style={{ color: 'var(--text-muted)' }} />
+            <span>Lorebook 2 层递归触发模拟</span>
           </div>
-          <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-            模拟章号：
+          <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+            章号
             <input
               type="number"
               min={1}
-              className="nf-input font-mono-data w-16 px-2 py-1 text-xs"
+              className="nf-input font-mono-data w-14 px-2 py-1 text-xs"
               value={simChapter}
               onChange={(e) => setSimChapter(Number(e.target.value) || 1)}
             />
@@ -171,8 +171,8 @@ export function LorebookTab() {
 
         <div className="flex flex-col gap-2 sm:flex-row">
           <input
-            className="nf-input flex-1 px-3 py-2 text-sm"
-            placeholder="输入一段测试文本（章纲 / 对白 / 场景描述），点击模拟查看哪些词条会被递归激活..."
+            className="nf-input flex-1 px-3 py-1.5 text-[13px]"
+            placeholder="输入测试文本（章纲 / 对白 / 场景描述），验证递归触发词条…"
             value={seedText}
             onChange={(e) => setSeedText(e.target.value)}
             data-testid="lore-sim-input"
@@ -181,7 +181,7 @@ export function LorebookTab() {
             type="button"
             onClick={() => void handleSimulate()}
             data-testid="lore-sim-btn"
-            className="nf-btn-primary shrink-0 px-4 py-2 text-xs"
+            className="nf-btn-primary shrink-0 px-3.5 py-1.5 text-xs"
           >
             运行触发模拟
           </button>
@@ -189,12 +189,12 @@ export function LorebookTab() {
 
         {simResult && (
           <div
-            className="grid gap-3 rounded-lg border p-3 text-xs md:grid-cols-3"
-            style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+            className="grid gap-4 rounded-lg px-3.5 py-3 text-xs md:grid-cols-3"
+            style={{ background: 'var(--bg-rail)' }}
             data-testid="lore-sim-result"
           >
             <div>
-              <div className="mb-1 font-semibold" style={{ color: 'var(--accent-text)' }}>
+              <div className="mb-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
                 常驻命中 ({simResult.constantEntries.length})
               </div>
               <div className="flex flex-wrap gap-1">
@@ -204,7 +204,7 @@ export function LorebookTab() {
               </div>
             </div>
             <div>
-              <div className="mb-1 font-semibold" style={{ color: 'var(--status-ok)' }}>
+              <div className="mb-1.5 font-medium" style={{ color: 'var(--status-ok)' }}>
                 动态/递归命中 ({simResult.dynamicEntries.length})
               </div>
               <div className="flex flex-wrap gap-1">
@@ -216,7 +216,7 @@ export function LorebookTab() {
               </div>
             </div>
             <div>
-              <div className="mb-1 font-semibold" style={{ color: 'var(--status-warn)' }}>
+              <div className="mb-1 font-medium" style={{ color: 'var(--status-warn)' }}>
                 防剧透锁定 ({simResult.spoilerLockedIds.length}) · 角色命中 ({simResult.matchedCharacters.length})
               </div>
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
@@ -227,22 +227,24 @@ export function LorebookTab() {
         )}
       </section>
 
-      <div className="grid gap-5 lg:grid-cols-[22rem_1fr]">
+      <div className="grid gap-6 lg:grid-cols-[296px_1fr]">
         {/* Entry list */}
         <div className="space-y-3">
-          <div className="flex flex-wrap gap-1.5">
-            {(['all', 'faction', 'location', 'magic_tech', 'item', 'history', 'rule'] as const).map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`px-2.5 py-1 text-[11px] ${
-                  categoryFilter === cat ? 'nf-btn-primary' : 'nf-btn-secondary'
-                }`}
-              >
-                {cat === 'all' ? '全部' : CATEGORY_LABELS[cat]}
-              </button>
-            ))}
+          <div className="flex flex-wrap gap-1">
+            {(['all', 'faction', 'location', 'magic_tech', 'item', 'history', 'rule'] as const).map(
+              (cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`px-2 py-1 text-[11px] ${
+                    categoryFilter === cat ? 'nf-btn-primary' : 'nf-btn-ghost'
+                  }`}
+                >
+                  {cat === 'all' ? '全部' : CATEGORY_LABELS[cat]}
+                </button>
+              )
+            )}
           </div>
 
           <button
@@ -254,7 +256,7 @@ export function LorebookTab() {
             新建世界书词条
           </button>
 
-          <div className="max-h-[26rem] space-y-1.5 overflow-y-auto pr-1">
+          <div className="max-h-[26rem] space-y-0.5 overflow-y-auto pr-0.5">
             {entries.map((entry) => {
               const matched = highlightedIds.has(entry.id);
               const active = editing?.id === entry.id;
@@ -263,31 +265,29 @@ export function LorebookTab() {
                   key={entry.id}
                   type="button"
                   onClick={() => loadEntry(entry)}
-                  className="w-full rounded-lg border p-2.5 text-left transition"
+                  className="w-full rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-surface-hover)]"
                   style={{
-                    borderColor: matched
-                      ? 'var(--status-ok)'
-                      : active
-                        ? 'var(--accent-border)'
-                        : 'var(--border-subtle)',
                     background: matched
                       ? 'var(--status-ok-soft)'
                       : active
-                        ? 'var(--accent-soft)'
-                        : 'var(--bg-surface)'
+                        ? 'var(--bg-surface-active)'
+                        : undefined
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold">{entry.title}</span>
+                    <span className="truncate text-[12.5px] font-medium">{entry.title}</span>
                     <div className="flex shrink-0 items-center gap-1">
                       {entry.constant && <Badge tone="accent">常驻</Badge>}
                       {!entry.enabled && <Badge tone="neutral">禁用</Badge>}
                       <Badge tone="neutral">{CATEGORY_LABELS[entry.category]}</Badge>
                     </div>
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  <div
+                    className="mt-1 flex items-center justify-between text-[10.5px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
                     <span className="truncate">词：{parseKeys(entry.keysJson).join(', ') || '—'}</span>
-                    <span className="font-mono-data shrink-0">解锁≥#{entry.unlockedChapterIndex}</span>
+                    <span className="font-mono-data shrink-0">≥#{entry.unlockedChapterIndex}</span>
                   </div>
                 </button>
               );
@@ -296,24 +296,27 @@ export function LorebookTab() {
         </div>
 
         {/* Editor */}
-        <div className="nf-panel space-y-3 p-5">
-          <h3 className="font-serif-prose text-base font-semibold">
+        <div
+          className="space-y-3.5 border-t pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <h3 className="text-[14px] font-semibold tracking-[-0.01em]">
             {editing ? `编辑词条：${editing.title}` : '新建世界书词条'}
           </h3>
 
           <div className="grid gap-3 md:grid-cols-3">
             <div className="space-y-1 md:col-span-2">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>标题</label>
+              <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>标题</label>
               <input
-                className="nf-input w-full px-3 py-1.5 text-sm"
+                className="nf-input w-full px-3 py-1.5 text-[13px]"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>分类</label>
+              <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>分类</label>
               <select
-                className="nf-input w-full px-3 py-1.5 text-sm"
+                className="nf-input w-full px-2.5 py-1.5 text-[13px]"
                 value={category}
                 onChange={(e) => setCategory(e.target.value as LoreCategory)}
               >
@@ -326,7 +329,7 @@ export function LorebookTab() {
 
           <div className="grid gap-3 md:grid-cols-2">
             <div className="space-y-1">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
                 主触发关键词（逗号分隔）
               </label>
               <input
@@ -337,8 +340,8 @@ export function LorebookTab() {
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                辅助关键词（selective 模式 AND 条件）
+              <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                辅助关键词（selective AND 条件）
               </label>
               <input
                 className="nf-input w-full px-3 py-1.5 text-xs"
@@ -349,30 +352,45 @@ export function LorebookTab() {
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>设定内容</label>
+            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>设定内容</label>
             <textarea
               rows={6}
-              className="nf-input font-serif-prose w-full p-3 text-sm leading-relaxed"
+              className="nf-input w-full p-3 text-[13px] leading-relaxed"
               value={content}
               onChange={(e) => setContent(e.target.value)}
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={constant} onChange={(e) => setConstant(e.target.checked)} />
+          <div className="flex flex-wrap items-center gap-4 text-xs" style={{ color: 'var(--text-secondary)' }}>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={constant}
+                onChange={(e) => setConstant(e.target.checked)}
+                className="nf-checkbox"
+              />
               常驻核心规则
             </label>
-            <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={selective} onChange={(e) => setSelective(e.target.checked)} />
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={selective}
+                onChange={(e) => setSelective(e.target.checked)}
+                className="nf-checkbox"
+              />
               Selective 辅助过滤
             </label>
-            <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                className="nf-checkbox"
+              />
               启用
             </label>
             <label className="flex items-center gap-1.5">
-              排序权重
+              权重
               <input
                 type="number"
                 className="nf-input font-mono-data w-16 px-2 py-1 text-xs"
@@ -402,13 +420,13 @@ export function LorebookTab() {
             </label>
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex justify-end pt-1">
             <button
               type="button"
               onClick={() => void handleSave()}
-              className="nf-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-sm"
+              className="nf-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px]"
             >
-              <Save size={14} />
+              <Save size={13} />
               保存词条
             </button>
           </div>

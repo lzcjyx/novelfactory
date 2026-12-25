@@ -10,8 +10,13 @@ import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 
 export function LedgerTab() {
-  const { pushToast } = useAppStore();
-  const { bookState, refreshActiveBook } = useWorkspaceStore();
+  const pushToast = useAppStore((s) => s.pushToast);
+  const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
+  const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? []);
+  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
+  const foreshadowing = useWorkspaceStore((s) => s.bookState?.foreshadowing ?? []);
+  const timelineEvents = useWorkspaceStore((s) => s.bookState?.timelineEvents ?? []);
+  const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -20,7 +25,6 @@ export function LedgerTab() {
   const [targetResolveVolume, setTargetResolveVolume] = useState(1);
 
   const latestChapterIndex = useMemo(() => {
-    const chapters = bookState?.chapters ?? [];
     const finalized = chapters.filter((c) => c.wordCount > 0);
     if (finalized.length > 0) {
       return Math.max(...finalized.map((c) => c.chapterIndex));
@@ -28,19 +32,17 @@ export function LedgerTab() {
     return chapters.length > 0
       ? Math.max(...chapters.map((c) => c.chapterIndex))
       : 1;
-  }, [bookState?.chapters]);
+  }, [chapters]);
 
   const currentVolumeIndex = useMemo(() => {
-    const volumes = bookState?.volumes ?? [];
-    const chapters = bookState?.chapters ?? [];
     const volById = new Map(volumes.map((v) => [v.id, v.volumeIndex]));
     const matchingChapter = chapters.find(
       (c) => c.chapterIndex === latestChapterIndex
     );
     return (matchingChapter ? volById.get(matchingChapter.volumeId) : 1) ?? 1;
-  }, [bookState?.chapters, bookState?.volumes, latestChapterIndex]);
+  }, [chapters, volumes, latestChapterIndex]);
 
-  if (!bookState) return null;
+  if (!bookId) return null;
 
   const handleAddForeshadowing = async () => {
     if (!title.trim() || !description.trim()) {
@@ -49,7 +51,7 @@ export function LedgerTab() {
     }
     try {
       await getApi().upsertForeshadowing({
-        bookId: bookState.book.id,
+        bookId,
         title: title.trim(),
         description: description.trim(),
         importance,
@@ -73,11 +75,11 @@ export function LedgerTab() {
     itemId: string,
     nextStatus: ForeshadowingStatus
   ) => {
-    const item = bookState.foreshadowing.find((f) => f.id === itemId);
+    const item = foreshadowing.find((f) => f.id === itemId);
     if (!item) return;
     try {
       await getApi().upsertForeshadowing({
-        bookId: bookState.book.id,
+        bookId,
         id: item.id,
         title: item.title,
         description: item.description,
@@ -98,25 +100,28 @@ export function LedgerTab() {
   };
 
   return (
-    <div className="grid gap-5 lg:grid-cols-2">
+    <div className="grid gap-6 lg:grid-cols-2">
       {/* Foreshadowing Ledger */}
-      <section className="nf-panel flex flex-col space-y-4 p-5">
-        <div className="flex items-center justify-between">
-          <h3 className="font-serif-prose text-base font-semibold">
-            伏笔生命周期看板 ({bookState.foreshadowing.length})
+      <section className="flex flex-col space-y-4">
+        <div
+          className="flex items-center justify-between border-b pb-2.5"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <h3 className="text-[14px] font-semibold">
+            伏笔生命周期 ({foreshadowing.length})
           </h3>
           <span className="font-mono-data text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            当前进度：第{currentVolumeIndex}卷 · 第{latestChapterIndex}章
+            第{currentVolumeIndex}卷 · 第{latestChapterIndex}章
           </span>
         </div>
 
-        <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
-          {bookState.foreshadowing.length === 0 ? (
-            <p className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              暂无伏笔记录，可在下方登记或等待流水线自动抽取。
+        <div className="max-h-96 space-y-2 overflow-y-auto pr-0.5">
+          {foreshadowing.length === 0 ? (
+            <p className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+              暂无伏笔记录，可在下方登记或等待流水线自动抽取
             </p>
           ) : (
-            bookState.foreshadowing.map((item) => {
+            foreshadowing.map((item) => {
               const isOpen = item.status === 'open' || item.status === 'hinted';
               const staleChapters = Math.max(0, latestChapterIndex - item.lastReferencedChapter);
               const isOverdueByVolume =
@@ -129,15 +134,15 @@ export function LedgerTab() {
                   className="space-y-2 rounded-lg border p-3"
                   style={{
                     borderColor: isOverdue
-                      ? 'color-mix(in srgb, var(--status-danger) 55%, transparent)'
+                      ? 'color-mix(in srgb, var(--status-danger) 45%, transparent)'
                       : 'var(--border-subtle)',
-                    background: isOverdue ? 'var(--status-danger-soft)' : 'var(--bg-input)'
+                    background: isOverdue ? 'var(--status-danger-soft)' : 'var(--bg-surface)'
                   }}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-semibold">{item.title}</span>
+                        <span className="text-[13px] font-medium">{item.title}</span>
                         <Badge tone={item.importance === 'main_arc' ? 'accent' : 'neutral'}>
                           {item.importance === 'main_arc'
                             ? '主线'
@@ -154,17 +159,23 @@ export function LedgerTab() {
                           </Badge>
                         )}
                       </div>
-                      <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      <p
+                        className="mt-1 text-[12px] leading-relaxed"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
                         {item.description}
                       </p>
                     </div>
                     <ForeshadowingStatusBadge status={item.status} />
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
                     <span className="font-mono-data">
                       埋于#{item.plantedChapterIndex} · 上次#{item.lastReferencedChapter}
-                      {item.targetResolveVolume ? ` · 预期第${item.targetResolveVolume}卷回收` : ''}
+                      {item.targetResolveVolume ? ` · 第${item.targetResolveVolume}卷回收` : ''}
                     </span>
                     <select
                       className="nf-input px-2 py-0.5 text-[11px]"
@@ -190,7 +201,7 @@ export function LedgerTab() {
 
         {/* Add Foreshadowing Form */}
         <div
-          className="space-y-2 border-t pt-3"
+          className="space-y-2 border-t pt-3.5"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <div className="grid gap-2 sm:grid-cols-3">
@@ -217,7 +228,7 @@ export function LedgerTab() {
             onChange={(e) => setDescription(e.target.value)}
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--text-secondary)' }}>
+            <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--text-muted)' }}>
               <label className="flex items-center gap-1">
                 埋设章
                 <input
@@ -252,32 +263,41 @@ export function LedgerTab() {
       </section>
 
       {/* Timeline Events */}
-      <section className="nf-panel flex flex-col space-y-4 p-5">
-        <div className="flex items-center gap-2">
-          <CalendarClock size={16} style={{ color: 'var(--accent)' }} />
-          <h3 className="font-serif-prose text-base font-semibold">
-            故事内时间线台账 ({bookState.timelineEvents.length})
+      <section
+        className="flex flex-col space-y-4 border-t pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0"
+        style={{ borderColor: 'var(--border-subtle)' }}
+      >
+        <div
+          className="flex items-center gap-2 border-b pb-2.5"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <CalendarClock size={14} style={{ color: 'var(--text-muted)' }} />
+          <h3 className="text-[14px] font-semibold">
+            故事内时间线 ({timelineEvents.length})
           </h3>
         </div>
 
-        <div className="max-h-[34rem] space-y-2.5 overflow-y-auto pr-1">
-          {bookState.timelineEvents.length === 0 ? (
+        <div className="max-h-[34rem] space-y-3 overflow-y-auto pr-1">
+          {timelineEvents.length === 0 ? (
             <p className="py-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              暂无时间线事件。每完成一章流水线抽取后会自动写入一条编年史实。
+              暂无时间线事件。每完成一章流水线抽取后会自动写入一条编年史实
             </p>
           ) : (
-            bookState.timelineEvents.map((evt) => (
+            timelineEvents.map((evt) => (
               <div
                 key={evt.id}
-                className="relative border-l-2 pl-4 pb-2"
-                style={{ borderColor: 'var(--accent-border)' }}
+                className="relative border-l pb-2 pl-4"
+                style={{ borderColor: 'var(--border-strong)' }}
               >
                 <span
-                  className="absolute -left-[5px] top-1.5 h-2 w-2 rounded-full"
-                  style={{ background: 'var(--accent)' }}
+                  className="absolute -left-[3.5px] top-1.5 h-1.5 w-1.5 rounded-full"
+                  style={{ background: 'var(--mark-warm)' }}
                 />
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-mono-data font-semibold" style={{ color: 'var(--accent-text)' }}>
+                  <span
+                    className="font-mono-data font-medium"
+                    style={{ color: 'var(--mark-warm)' }}
+                  >
                     第{evt.chapterIndex}章
                   </span>
                   <Badge tone="neutral">{evt.storyTimeLabel}</Badge>
@@ -287,7 +307,7 @@ export function LedgerTab() {
                     </span>
                   )}
                 </div>
-                <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                <p className="mt-1 text-[12.5px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
                   {evt.eventSummary}
                 </p>
               </div>

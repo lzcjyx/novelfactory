@@ -480,8 +480,39 @@ export const StyleProfileInputSchema = z.object({
   bannedPhrases: z.array(z.string()).optional()
 });
 
+export const SetDefaultBooksDirInputSchema = z.object({
+  dirPath: z.string().trim().min(1).max(1024)
+});
+
+export const SelectFolderInputSchema = z
+  .object({
+    title: z.string().trim().max(120).optional(),
+    defaultPath: z.string().trim().max(1024).optional()
+  })
+  .optional();
+
+export const SelectBookFileInputSchema = z
+  .object({
+    title: z.string().trim().max(120).optional(),
+    defaultPath: z.string().trim().max(1024).optional()
+  })
+  .optional();
+
+export const OpenExistingBookInputSchema = z.object({
+  path: z.string().trim().min(1).max(1024)
+});
+
+export const RevealPathInputSchema = z.object({
+  path: z.string().trim().min(1).max(1024)
+});
+
+export const WindowSetThemeInputSchema = z.object({
+  theme: z.enum(['dark', 'light'])
+});
+
 export const CreateBookInputSchema = z.object({
   title: z.string().trim().min(1).max(120),
+  parentDir: z.string().trim().min(1).max(1024).optional(),
   genrePreset: GenrePresetIdSchema.default('cn_xuanhuan'),
   povMode: PovModeSchema.default('third_limited'),
   targetTotalWords: z.number().int().min(1000).max(50_000_000).default(500_000),

@@ -573,6 +573,12 @@ export interface PartialRewriteResult {
   costUsd: number;
 }
 
+export interface StorageInfo {
+  defaultBooksRootDir: string;
+  userDataDir: string;
+  globalDbPath: string;
+}
+
 export type NovelFactoryApi = {
   healthPing: (payload: { clientTime: number }) => Promise<{
     ok: true;
@@ -586,11 +592,24 @@ export type NovelFactoryApi = {
     version: string;
     isPackaged: boolean;
   }>;
+  getStorageInfo: () => Promise<StorageInfo>;
+  setDefaultBooksDir: (input: { dirPath: string }) => Promise<StorageInfo>;
+  selectFolder: (input?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; path: string | null }>;
+  selectBookFile: (input?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; path: string | null }>;
+  revealPath: (input: { path: string }) => Promise<{ ok: true }>;
+  setWindowTheme: (input: { theme: 'dark' | 'light' }) => Promise<{ ok: true }>;
 
   // Book workspace
   listBooks: () => Promise<BookIndexRecord[]>;
   createBook: (input: {
     title: string;
+    parentDir?: string;
     genrePreset?: GenrePresetId;
     povMode?: PovMode;
     targetTotalWords?: number;
@@ -602,6 +621,7 @@ export type NovelFactoryApi = {
     };
   }) => Promise<BookWorkspaceState>;
   openBook: (input: { bookId: string }) => Promise<BookWorkspaceState>;
+  openExistingBook: (input: { path: string }) => Promise<BookWorkspaceState>;
   getBookState: (input: { bookId: string }) => Promise<BookWorkspaceState>;
   updateBook: (input: {
     bookId: string;

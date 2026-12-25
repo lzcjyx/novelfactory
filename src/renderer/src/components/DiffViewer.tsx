@@ -13,7 +13,6 @@ function computeLineDiff(beforeText: string, afterText: string): DiffOp[] {
   const n = a.length;
   const m = b.length;
 
-  // Guard against quadratic blowup on huge inputs by falling back to prefix/suffix diff.
   if (n * m > 120_000) {
     let prefix = 0;
     while (prefix < n && prefix < m && a[prefix] === b[prefix]) prefix += 1;
@@ -114,10 +113,10 @@ export function DiffViewer({
   return (
     <div
       className="flex h-full flex-col overflow-hidden rounded-lg border"
-      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
+      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
     >
       <div
-        className="flex items-center justify-between border-b px-4 py-2 text-xs"
+        className="flex items-center justify-between border-b px-3.5 py-2 text-[11.5px]"
         style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
       >
         <div className="flex items-center gap-2">
@@ -125,19 +124,19 @@ export function DiffViewer({
           <span style={{ color: 'var(--text-muted)' }}>→</span>
           <span style={{ color: 'var(--status-ok)' }}>+ {afterLabel}</span>
         </div>
-        <div className="font-mono-data flex items-center gap-3 text-[11px]">
+        <div className="font-mono-data flex items-center gap-2.5 text-[11px]">
           <span style={{ color: 'var(--status-ok)' }}>+{stats.added}</span>
           <span style={{ color: 'var(--status-danger)' }}>−{stats.removed}</span>
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto p-2">
+      <div className="pane-scroll flex-1 overflow-auto p-1.5">
         {ops.length === 0 ? (
           <p className="p-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
             两版本内容均为空
           </p>
         ) : (
-          <div className="space-y-0.5 text-sm leading-relaxed">
+          <div className="space-y-0.5 text-[13.5px] leading-relaxed">
             {ops.map((op, idx) => {
               const bg =
                 op.type === 'add'
@@ -155,19 +154,19 @@ export function DiffViewer({
               return (
                 <div
                   key={`${idx}-${op.type}`}
-                  className="grid grid-cols-[2.25rem_2.25rem_1.25rem_1fr] items-start gap-2 rounded px-2 py-0.5"
+                  className="grid grid-cols-[2rem_2rem_1rem_1fr] items-start gap-2 rounded-[4px] px-2 py-0.5"
                   style={{ background: bg, color }}
                 >
-                  <span className="font-mono-data text-right text-[11px] opacity-55">
+                  <span className="font-mono-data text-right text-[10.5px] opacity-45">
                     {op.oldLine ?? ''}
                   </span>
-                  <span className="font-mono-data text-right text-[11px] opacity-55">
+                  <span className="font-mono-data text-right text-[10.5px] opacity-45">
                     {op.newLine ?? ''}
                   </span>
-                  <span className="font-mono-data select-none text-center text-xs font-semibold">
+                  <span className="font-mono-data select-none text-center text-[11px] font-semibold">
                     {marker}
                   </span>
-                  <span className="font-serif-prose whitespace-pre-wrap break-words">
+                  <span className="whitespace-pre-wrap break-words">
                     {op.text || '\u00a0'}
                   </span>
                 </div>

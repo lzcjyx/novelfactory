@@ -12,13 +12,13 @@ interface GraphEdge {
 }
 
 export function RelationshipGraphTab() {
-  const { bookState } = useWorkspaceStore();
-  const characters = bookState?.characters ?? [];
+  const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
+  const characters = useWorkspaceStore((s) => s.bookState?.characters ?? []);
+  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
 
   const maxChapter = useMemo(() => {
-    const chs = bookState?.chapters ?? [];
-    return Math.max(1, ...(chs.length > 0 ? chs.map((c) => c.chapterIndex) : [1]));
-  }, [bookState?.chapters]);
+    return Math.max(1, ...(chapters.length > 0 ? chapters.map((c) => c.chapterIndex) : [1]));
+  }, [chapters]);
 
   const [asOfChapter, setAsOfChapter] = useState(maxChapter);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
@@ -29,7 +29,7 @@ export function RelationshipGraphTab() {
   }, [maxChapter]);
 
   useEffect(() => {
-    if (!bookState || characters.length === 0) {
+    if (!bookId || characters.length === 0) {
       setEdges([]);
       return;
     }
@@ -39,7 +39,7 @@ export function RelationshipGraphTab() {
       for (const ch of characters) {
         try {
           const snaps = await getApi().getCharacterSnapshots({
-            bookId: bookState.book.id,
+            bookId,
             characterId: ch.id
           });
           const effective = snaps
@@ -67,13 +67,13 @@ export function RelationshipGraphTab() {
     return () => {
       cancelled = true;
     };
-  }, [bookState?.book.id, characters, asOfChapter]);
+  }, [bookId, characters, asOfChapter]);
 
   const width = 760;
-  const height = 420;
+  const height = 400;
   const cx = width / 2;
   const cy = height / 2;
-  const radius = Math.min(width, height) * 0.34;
+  const radius = Math.min(width, height) * 0.33;
 
   const nodes = useMemo(() => {
     return characters.map((char, idx) => {
@@ -90,41 +90,41 @@ export function RelationshipGraphTab() {
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
-  if (!bookState) return null;
+  if (!bookId) return null;
 
   return (
-    <div className="nf-panel space-y-4 p-5">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="font-serif-prose text-base font-semibold">
-            轻量只读人物关系图（截至第 {asOfChapter} 章）
+          <h3 className="text-[14px] font-semibold">
+            人物关系图（截至第 {asOfChapter} 章）
           </h3>
-          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            点击节点可高亮其关联边；颜色表示态度分值（青绿=盟友友好，朱红=敌对猜忌）。
+          <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+            点击节点高亮关联边；颜色表示态度分值
           </p>
         </div>
-        <div className="flex items-center gap-3 text-xs">
-          <span>章号：</span>
+        <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--text-secondary)' }}>
+          <span>章号</span>
           <input
             type="range"
             min={0}
             max={maxChapter}
             value={asOfChapter}
             onChange={(e) => setAsOfChapter(Number(e.target.value))}
-            className="w-40 accent-[#c99a4b]"
+            className="nf-range w-36"
           />
-          <span className="font-mono-data w-10 text-right">#{asOfChapter}</span>
+          <span className="font-mono-data w-8 text-right">#{asOfChapter}</span>
         </div>
       </div>
 
       {nodes.length === 0 ? (
         <div className="py-16 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-          暂无角色节点，请先在「角色卡」标签页创建或导入角色。
+          暂无角色节点，请先在「角色卡」标签页创建或导入角色
         </div>
       ) : (
         <div
           className="overflow-auto rounded-lg border"
-          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
         >
           <svg
             viewBox={`0 0 ${width} ${height}`}
@@ -133,7 +133,6 @@ export function RelationshipGraphTab() {
             aria-label="人物关系图"
             data-testid="relationship-graph-svg"
           >
-            {/* Edges */}
             {edges.map((edge, idx) => {
               const from = nodeById.get(edge.fromId);
               const to = nodeById.get(edge.toId);
@@ -149,15 +148,19 @@ export function RelationshipGraphTab() {
               const midX = (from.x + to.x) / 2;
               const midY = (from.y + to.y) / 2;
               return (
-                <g key={`${edge.fromId}-${edge.toId}-${idx}`} opacity={isHighlighted ? 0.92 : 0.18}>
+                <g
+                  key={`${edge.fromId}-${edge.toId}-${idx}`}
+                  opacity={isHighlighted ? 0.92 : 0.16}
+                  style={{ transition: 'opacity 180ms ease' }}
+                >
                   <line
                     x1={from.x}
                     y1={from.y}
                     x2={to.x}
                     y2={to.y}
                     stroke={stroke}
-                    strokeWidth={isHighlighted ? 2 : 1.2}
-                    strokeDasharray={edge.score < 0 ? '5,4' : undefined}
+                    strokeWidth={isHighlighted ? 1.6 : 1}
+                    strokeDasharray={edge.score < 0 ? '4,4' : undefined}
                   />
                   <rect
                     x={midX - 28}
@@ -182,7 +185,6 @@ export function RelationshipGraphTab() {
               );
             })}
 
-            {/* Nodes */}
             {nodes.map((node) => {
               const active = node.id === selectedId;
               const fill =
@@ -204,17 +206,18 @@ export function RelationshipGraphTab() {
                   <circle
                     cx={node.x}
                     cy={node.y}
-                    r={active ? 30 : 25}
+                    r={active ? 29 : 24}
                     fill={fill}
-                    stroke={active ? 'var(--text-primary)' : 'var(--border-strong)'}
-                    strokeWidth={active ? 2.5 : 1.5}
+                    stroke={active ? 'var(--mark-warm)' : 'var(--border-strong)'}
+                    strokeWidth={active ? 2 : 1.2}
+                    style={{ transition: 'r 160ms ease, stroke 160ms ease' }}
                   />
                   <text
                     x={node.x}
                     y={node.y + 4}
                     textAnchor="middle"
                     fontSize={12}
-                    fontWeight={600}
+                    fontWeight={500}
                     fill={textColor}
                   >
                     {node.name.slice(0, 4)}
@@ -227,10 +230,10 @@ export function RelationshipGraphTab() {
       )}
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <Badge tone="ok">友好/盟友 (≥ +20)</Badge>
-        <Badge tone="neutral">中立 (−19 ~ +19)</Badge>
-        <Badge tone="danger">敌对/猜忌 (≤ −20)</Badge>
-        <span className="ml-auto font-mono-data text-[11px]" style={{ color: 'var(--text-muted)' }}>
+        <Badge tone="ok" dot>友好/盟友 (≥ +20)</Badge>
+        <Badge tone="neutral" dot>中立 (−19 ~ +19)</Badge>
+        <Badge tone="danger" dot>敌对/猜忌 (≤ −20)</Badge>
+        <span className="font-mono-data ml-auto text-[11px]" style={{ color: 'var(--text-muted)' }}>
           {nodes.length} 角色 · {edges.length} 条快照关系
         </span>
       </div>

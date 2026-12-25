@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ClockPort, GlobalRepositoryPort } from '@main/domain/ports';
 import { LoreMatcher } from '@main/domain/memory/loreMatcher';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
@@ -31,7 +31,8 @@ import type {
   EmbeddingBindingStatus,
   LoreTestMatchResult,
   ManuscriptExportResult,
-  ModelBinding
+  ModelBinding,
+  StorageInfo
 } from '@shared/types/domain';
 import {
   AI_RUNTIME_SETTINGS_KEY,
@@ -59,12 +60,42 @@ export interface OpenedBookContext {
   pipelineRunner: PipelineRunner;
 }
 
+export const BOOKS_ROOT_DIR_SETTINGS_KEY = 'books_root_dir';
+
 export interface BookWorkspaceManagerDeps {
   booksRootDir: string;
+  userDataDir?: string;
+  globalDbPath?: string;
   globalRepo: GlobalRepositoryPort;
   modelRouter: ModelRouter;
   clock?: ClockPort;
   onPipelineEvent?: (event: PipelineStreamEvent) => void;
+}
+
+function normalizePathForCompare(target: string): string {
+  const normalized = resolve(target);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function validateAndEnsureWritableDir(rawDir: string): string {
+  const trimmed = rawDir.trim();
+  if (!trimmed || trimmed.includes('\0')) {
+    throw new PipelineStateError('保存路径不能为空或包含非法字符。');
+  }
+  if (!isAbsolute(trimmed)) {
+    throw new PipelineStateError(`保存路径必须是绝对路径：${trimmed}`);
+  }
+  const resolved = resolve(trimmed);
+  if (existsSync(resolved) && !statSync(resolved).isDirectory()) {
+    throw new PipelineStateError(`所选路径不是有效文件夹：${resolved}`);
+  }
+  mkdirSync(resolved, { recursive: true });
+  const stat = statSync(resolved);
+  if (!stat.isDirectory()) {
+    throw new PipelineStateError(`所选路径不是有效文件夹：${resolved}`);
+  }
+  accessSync(resolved, constants.W_OK);
+  return resolved;
 }
 
 function buildBookSlug(title: string, bookId: string): string {
@@ -87,15 +118,64 @@ export class BookWorkspaceManager {
     this.clock = deps.clock ?? { nowMs: () => Date.now() };
   }
 
+  getDefaultBooksRootDir(): string {
+    const saved = this.deps.globalRepo.getSetting<string>(BOOKS_ROOT_DIR_SETTINGS_KEY);
+    if (typeof saved === 'string' && saved.trim() && isAbsolute(saved.trim()) && !saved.includes('\0')) {
+      return resolve(saved.trim());
+    }
+    return resolve(this.deps.booksRootDir);
+  }
+
+  setDefaultBooksRootDir(dirPath: string): StorageInfo {
+    const resolved = validateAndEnsureWritableDir(dirPath);
+    this.deps.globalRepo.setSetting(BOOKS_ROOT_DIR_SETTINGS_KEY, resolved);
+    return this.getStorageInfo();
+  }
+
+  getStorageInfo(): StorageInfo {
+    const defaultBooksRootDir = this.getDefaultBooksRootDir();
+    const userDataDir = resolve(this.deps.userDataDir ?? dirname(this.deps.booksRootDir));
+    const globalDbPath = resolve(this.deps.globalDbPath ?? join(userDataDir, 'global.sqlite'));
+    return {
+      defaultBooksRootDir,
+      userDataDir,
+      globalDbPath
+    };
+  }
+
+  isAllowedRevealPath(targetPath: string): boolean {
+    const trimmed = targetPath.trim();
+    if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
+      return false;
+    }
+    const normalized = normalizePathForCompare(trimmed);
+    const info = this.getStorageInfo();
+    const allowed = new Set<string>([
+      normalizePathForCompare(info.defaultBooksRootDir),
+      normalizePathForCompare(this.deps.booksRootDir),
+      normalizePathForCompare(info.userDataDir),
+      normalizePathForCompare(info.globalDbPath)
+    ]);
+    for (const book of this.deps.globalRepo.listBooksIndex()) {
+      if (book.dbPath) {
+        allowed.add(normalizePathForCompare(book.dbPath));
+        allowed.add(normalizePathForCompare(dirname(book.dbPath)));
+      }
+    }
+    return allowed.has(normalized);
+  }
+
   listBooks(): BookIndexRecord[] {
     return this.deps.globalRepo.listBooksIndex();
   }
 
   createBook(input: CreateBookInput): BookWorkspaceState {
-    mkdirSync(this.deps.booksRootDir, { recursive: true });
+    const rootDir = input.parentDir
+      ? validateAndEnsureWritableDir(input.parentDir)
+      : validateAndEnsureWritableDir(this.getDefaultBooksRootDir());
     const bookId = randomUUID();
     const slug = buildBookSlug(input.title, bookId);
-    const bookDir = join(this.deps.booksRootDir, slug);
+    const bookDir = join(rootDir, slug);
     mkdirSync(bookDir, { recursive: true });
     const dbPath = join(bookDir, 'novel.sqlite');
 
@@ -147,6 +227,151 @@ export class BookWorkspaceManager {
         updatedAt: now
       });
     }
+    return this.readWorkspaceState(ctx);
+  }
+
+  /**
+   * Opens and registers an existing `novel.sqlite` project (or folder containing `novel.sqlite`)
+   * from any absolute path on disk. Validates schema read-only first so foreign SQLite files
+   * (such as `global.sqlite`) are rejected without modification.
+   */
+  openExistingBook(targetPath: string): BookWorkspaceState {
+    const trimmed = targetPath.trim();
+    if (!trimmed || trimmed.includes('\0')) {
+      throw new PipelineStateError('项目路径不能为空或包含非法字符。');
+    }
+    if (!isAbsolute(trimmed)) {
+      throw new PipelineStateError(`项目路径必须是绝对路径：${trimmed}`);
+    }
+    const resolvedTarget = resolve(trimmed);
+    if (!existsSync(resolvedTarget)) {
+      throw new PipelineStateError(`所选路径不存在：${resolvedTarget}`);
+    }
+    const stat = statSync(resolvedTarget);
+    const dbPath = stat.isDirectory()
+      ? join(resolvedTarget, 'novel.sqlite')
+      : resolvedTarget;
+    if (!existsSync(dbPath) || !statSync(dbPath).isFile()) {
+      throw new PipelineStateError(`所选目录中未找到 novel.sqlite 项目文件：${resolvedTarget}`);
+    }
+
+    // Inspect schema read-only first to avoid creating WAL files or mutating unrelated DBs.
+    let probeDb: SqliteDatabase | null = null;
+    let bookIdFromProbe: string;
+    try {
+      probeDb = openSqliteDatabase(dbPath, { readonly: true, fileMustExist: true });
+      const booksTable = probeDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'books'")
+        .get() as { name: string } | undefined;
+      if (!booksTable) {
+        throw new PipelineStateError('所选 SQLite 文件不是有效的 AI小说工厂 项目（缺少 books 表）。');
+      }
+      const cols = probeDb
+        .prepare('PRAGMA table_info(books)')
+        .all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      for (const required of ['id', 'title', 'genre_preset', 'target_total_words']) {
+        if (!colNames.has(required)) {
+          throw new PipelineStateError('所选 SQLite 文件缺少必需的书籍字段，无法导入。');
+        }
+      }
+      const rows = probeDb
+        .prepare('SELECT id FROM books LIMIT 2')
+        .all() as Array<{ id: string }>;
+      if (rows.length !== 1 || !rows[0]?.id) {
+        throw new PipelineStateError('所选项目库中书籍记录异常（期望恰好 1 条记录）。');
+      }
+      bookIdFromProbe = rows[0].id;
+    } catch (error) {
+      if (error instanceof PipelineStateError) {
+        throw error;
+      }
+      throw new PipelineStateError(
+        `无法读取所选项目文件（可能已损坏或并非 SQLite 数据库）：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    } finally {
+      if (probeDb?.open) {
+        probeDb.close();
+      }
+    }
+
+    const existingCtx = this.opened.get(bookIdFromProbe);
+    if (
+      existingCtx &&
+      normalizePathForCompare(existingCtx.dbPath) !== normalizePathForCompare(dbPath)
+    ) {
+      if (existingCtx.pipelineRunner.isBookLocked(bookIdFromProbe)) {
+        throw new PipelineLockError(
+          `书籍「${bookIdFromProbe}」正在运行流水线，请等待或暂停后再切换项目文件。`
+        );
+      }
+      if (existingCtx.db.open) {
+        existingCtx.db.close();
+      }
+      this.opened.delete(bookIdFromProbe);
+    }
+
+    const db =
+      existingCtx &&
+      existingCtx.db.open &&
+      normalizePathForCompare(existingCtx.dbPath) === normalizePathForCompare(dbPath)
+        ? existingCtx.db
+        : openSqliteDatabase(dbPath, { fileMustExist: true });
+
+    let ctx: OpenedBookContext;
+    try {
+      runSqliteMigrations(db, BOOK_MIGRATIONS);
+      const repo = new BookRepository(db, this.clock);
+      const book = repo.getBook(bookIdFromProbe);
+      if (!book) {
+        throw new PipelineStateError('无法从所选项目库读取书籍信息。');
+      }
+      const totalWords = repo
+        .listChaptersByBook(book.id)
+        .reduce((acc, ch) => acc + ch.wordCount, 0);
+      const existingIndex = this.deps.globalRepo
+        .listBooksIndex()
+        .find((entry) => entry.id === book.id);
+      const folderName = basename(dirname(dbPath));
+      const slug =
+        existingIndex?.slug ||
+        (folderName && folderName !== '.' && folderName !== '/'
+          ? folderName
+          : buildBookSlug(book.title, book.id));
+      const now = this.clock.nowMs();
+      this.deps.globalRepo.upsertBookIndex({
+        id: book.id,
+        title: book.title,
+        slug,
+        dbPath,
+        genrePreset: book.genrePreset,
+        targetTotalWords: book.targetTotalWords,
+        wordCount: totalWords,
+        lastOpenedAt: now,
+        createdAt: existingIndex?.createdAt ?? book.createdAt,
+        updatedAt: now
+      });
+
+      ctx =
+        existingCtx &&
+        existingCtx.db === db &&
+        normalizePathForCompare(existingCtx.dbPath) === normalizePathForCompare(dbPath)
+          ? existingCtx
+          : this.registerContext(book.id, dbPath, db, repo);
+      if (ctx === existingCtx) {
+        this.refreshEmbeddingClient(ctx.retriever);
+      }
+    } catch (error) {
+      if (!existingCtx || existingCtx.db !== db) {
+        if (db.open) {
+          db.close();
+        }
+      }
+      throw error;
+    }
+
     return this.readWorkspaceState(ctx);
   }
 

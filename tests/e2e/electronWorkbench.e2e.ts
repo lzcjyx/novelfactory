@@ -513,16 +513,50 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await expect(window.getByTestId('bottom-status-capsule')).toContainText('已连接');
     await expect(window.getByText('v0.1.0')).toBeVisible();
 
-    // 1. Create a new book via UI modal (verify 5500-word default, then use 500 for short mock prose E2E)
+    // 1. Create a new book via UI modal (verify 5500-word default + custom save directory preview)
+    const customBooksDir = join(tempUserData, 'custom-books');
     await window.getByTestId('empty-create-book-btn').click();
     await window.getByTestId('new-book-title').fill('烬火问天录');
+    await window.getByTestId('new-book-save-dir-input').fill(customBooksDir);
+    await expect(window.getByTestId('new-book-path-preview')).toContainText('custom-books');
+    await expect(window.getByTestId('new-book-path-preview')).toContainText('novel.sqlite');
     await expect(window.getByTestId('new-book-target-chapter-words')).toHaveValue('5500');
     await window.getByTestId('new-book-target-chapter-words').fill('500');
+    await window.waitForTimeout(300);
+    // Regression guard: ensure BookManagerModal grid columns never clip on long Windows paths
+    const modalLayout = await window.evaluate(() => {
+      const dialog = document.querySelector('[role="dialog"] > div');
+      const browseBtn = document.querySelector('[data-testid="browse-new-book-dir-btn"]');
+      const leftPane = dialog?.firstElementChild;
+      if (!dialog || !browseBtn || !leftPane) return null;
+      const d = dialog.getBoundingClientRect();
+      const b = browseBtn.getBoundingClientRect();
+      const l = leftPane.getBoundingClientRect();
+      return {
+        dialogRight: d.right,
+        browseRight: b.right,
+        leftWidth: l.width
+      };
+    });
+    expect(modalLayout).not.toBeNull();
+    expect(modalLayout!.leftWidth).toBeGreaterThanOrEqual(260);
+    expect(modalLayout!.browseRight).toBeLessThanOrEqual(modalLayout!.dialogRight);
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'book-manager-modal.png') });
     await window.getByTestId('create-book-submit').click();
     await expect(window.getByTestId('open-book-manager-btn')).toContainText('烬火问天录');
+    await expect(window.getByTestId('sidebar-reveal-book-btn')).toBeVisible();
 
-    // 2. Configure Mock OpenAI-compatible provider & test embedding_binding Mode A/B toggle IPC
+    // 2. Verify storage section paths, then configure Mock OpenAI-compatible provider & embedding_binding Mode A/B toggle IPC
     await window.getByTestId('nav-factory').click();
+    await expect(window.getByTestId('factory-storage-section')).toBeVisible();
+    await expect(window.getByTestId('storage-default-dir')).toContainText('books');
+    await expect(window.getByTestId('storage-active-book-path')).toContainText('custom-books');
+    await expect(window.getByTestId('storage-active-book-path')).toContainText('novel.sqlite');
+    await expect(window.getByTestId('storage-global-db-path')).toContainText('global.sqlite');
+    await expect(window.getByTestId('change-default-dir-btn')).toBeVisible();
+    await expect(window.getByTestId('reveal-default-dir-btn')).toBeVisible();
+    await expect(window.getByTestId('reveal-active-book-btn')).toBeVisible();
+    await expect(window.getByTestId('reveal-global-db-btn')).toBeVisible();
     await window.getByTestId('provider-id-input').fill('mock-ds');
     await window.getByTestId('provider-name-input').fill('Mock DeepSeek');
     await window.getByTestId('provider-type-select').selectOption('openai_compatible');
@@ -622,6 +656,8 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.setViewportSize({ width: 1080, height: 800 });
     await window.getByTestId('route-primary-model-select-writer').scrollIntoViewIfNeeded();
     await window.screenshot({ path: join(SCREENSHOT_DIR, 'factory-routing-1080.png') });
+    await window.getByTestId('factory-storage-section').scrollIntoViewIfNeeded();
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'factory-storage-1080.png') });
     await window.setViewportSize({ width: 1360, height: 860 });
 
     // Wire all 5 agent routes via real FactoryView UI buttons and test writer connectivity
@@ -806,6 +842,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
 
     await expect(window.getByTestId('context-manifest-panel')).toContainText('Mode B FTS5 降级');
     await expect(window.getByTestId('context-manifest-panel')).toContainText('沈烬');
+    await window.waitForTimeout(300);
     await window.screenshot({ path: join(SCREENSHOT_DIR, 'studio-dark.png') });
 
     // Exercise partialRewrite popover (with code-fence stripping!) & Context X-Ray preservation
@@ -923,6 +960,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.getByTestId('codex-tab-graph').click();
     await expect(window.getByTestId('relationship-graph-svg')).toBeVisible();
     await expect(window.getByTestId('relationship-graph-svg')).toContainText('猜忌');
+    await window.waitForTimeout(260);
     await window.screenshot({ path: join(SCREENSHOT_DIR, 'codex-graph.png') });
 
     // 8. Export Markdown, TXT, EPUB 3 (cover + volume-nested TOC), and Split-Volume EPUB ZIP
@@ -1150,7 +1188,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await expect(window.getByText('潮起青石')).toBeVisible();
 
     await window.getByTestId('open-book-manager-btn').click();
-    await window.getByRole('button', { name: /烬火问天录/ }).click();
+    await window.locator('[data-testid^="open-book-item-"]', { hasText: '烬火问天录' }).click();
     await expect(window.getByTestId('open-book-manager-btn')).toContainText('烬火问天录');
 
     // 8c. Manual prose save & beat expansion toggle in Studio

@@ -27,17 +27,22 @@ import {
   ListChaptersByVolumeInputSchema,
   ListModelsInputSchema,
   OpenBookInputSchema,
+  OpenExistingBookInputSchema,
   PartialRewriteInputSchema,
   PausePipelineInputSchema,
   PipelineListRunsSchema,
   PipelineRunLookupSchema,
   ProviderConfigInputSchema,
   ResumePipelineInputSchema,
+  RevealPathInputSchema,
   RollbackChapterInputSchema,
   RunSingleChapterInputSchema,
   SaveEmbeddingBindingInputSchema,
   SaveHumanEditInputSchema,
   SavePricingInputSchema,
+  SelectBookFileInputSchema,
+  SelectFolderInputSchema,
+  SetDefaultBooksDirInputSchema,
   StartPipelineInputSchema,
   SwitchVersionInputSchema,
   TestConnectionInputSchema,
@@ -51,6 +56,7 @@ import {
   UpsertForeshadowingInputSchema,
   UpsertLoreInputSchema,
   UsageFilterInputSchema,
+  WindowSetThemeInputSchema,
   type PipelineStreamEvent
 } from '@shared/contracts/pipeline';
 import type { GlobalRepositoryPort } from '@main/domain/ports';
@@ -64,6 +70,16 @@ export interface IpcServices {
   workspaceManager?: BookWorkspaceManager;
   globalRepo?: GlobalRepositoryPort;
   modelRouter?: ModelRouter;
+  selectFolder?: (options?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; path: string | null }>;
+  selectBookFile?: (options?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; path: string | null }>;
+  revealPath?: (targetPath: string) => Promise<void> | void;
+  setWindowTheme?: (theme: 'dark' | 'light') => void;
 }
 
 export function createPipelineBroadcaster(
@@ -148,11 +164,46 @@ export function registerIpcHandlers(services: IpcServices): void {
     return services.modelRouter;
   };
 
-  // Diagnostics
+  // Diagnostics & local storage / shell integration
   handleSafe(IPC_CHANNELS.HEALTH_PING, (payload) =>
     services.healthService.ping(payload as { clientTime: number })
   );
   handleSafe(IPC_CHANNELS.APP_INFO, () => services.healthService.getAppInfo());
+  handleSafe(IPC_CHANNELS.STORAGE_GET_INFO, () => requireWorkspace().getStorageInfo());
+  handleSafe(IPC_CHANNELS.STORAGE_SET_DEFAULT_DIR, (payload) => {
+    const input = SetDefaultBooksDirInputSchema.parse(payload);
+    return requireWorkspace().setDefaultBooksRootDir(input.dirPath);
+  });
+  handleSafe(IPC_CHANNELS.DIALOG_SELECT_FOLDER, async (payload) => {
+    const input = SelectFolderInputSchema.parse(payload);
+    if (!services.selectFolder) {
+      throw new Error('Folder picker dialog is not available in this environment.');
+    }
+    return services.selectFolder(input);
+  });
+  handleSafe(IPC_CHANNELS.DIALOG_SELECT_BOOK_FILE, async (payload) => {
+    const input = SelectBookFileInputSchema.parse(payload);
+    if (!services.selectBookFile) {
+      throw new Error('File picker dialog is not available in this environment.');
+    }
+    return services.selectBookFile(input);
+  });
+  handleSafe(IPC_CHANNELS.SHELL_REVEAL_PATH, async (payload) => {
+    const input = RevealPathInputSchema.parse(payload);
+    if (!requireWorkspace().isAllowedRevealPath(input.path)) {
+      throw new Error('出于安全限制，仅允许打开已注册的书籍目录或应用数据目录。');
+    }
+    if (!services.revealPath) {
+      throw new Error('File explorer integration is not available in this environment.');
+    }
+    await services.revealPath(input.path);
+    return { ok: true as const };
+  });
+  handleSafe(IPC_CHANNELS.WINDOW_SET_THEME, (payload) => {
+    const input = WindowSetThemeInputSchema.parse(payload);
+    services.setWindowTheme?.(input.theme);
+    return { ok: true as const };
+  });
 
   // Book workspace
   handleSafe(IPC_CHANNELS.BOOK_LIST, () => requireWorkspace().listBooks());
@@ -162,6 +213,10 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.BOOK_OPEN, (payload) => {
     const input = OpenBookInputSchema.parse(payload);
     return requireWorkspace().openBook(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_OPEN_EXISTING, (payload) => {
+    const input = OpenExistingBookInputSchema.parse(payload);
+    return requireWorkspace().openExistingBook(input.path);
   });
   handleSafe(IPC_CHANNELS.BOOK_GET_STATE, (payload) => {
     const input = OpenBookInputSchema.parse(payload);

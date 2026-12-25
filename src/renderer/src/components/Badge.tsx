@@ -8,54 +8,89 @@ import type {
 
 type Tone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger' | 'info';
 
-const TONE_STYLE: Record<Tone, { bg: string; color: string; border: string }> = {
+const TONE_STYLE: Record<Tone, { bg: string; color: string; dot: string }> = {
   neutral: {
-    bg: 'var(--bg-surface-elevated)',
+    bg: 'var(--bg-surface-hover)',
     color: 'var(--text-secondary)',
-    border: 'var(--border-subtle)'
+    dot: 'var(--text-muted)'
   },
   accent: {
     bg: 'var(--accent-soft)',
     color: 'var(--accent-text)',
-    border: 'var(--accent-border)'
+    dot: 'var(--mark-warm)'
   },
   ok: {
     bg: 'var(--status-ok-soft)',
     color: 'var(--status-ok)',
-    border: 'color-mix(in srgb, var(--status-ok) 36%, transparent)'
+    dot: 'var(--status-ok)'
   },
   warn: {
     bg: 'var(--status-warn-soft)',
     color: 'var(--status-warn)',
-    border: 'color-mix(in srgb, var(--status-warn) 36%, transparent)'
+    dot: 'var(--status-warn)'
   },
   danger: {
     bg: 'var(--status-danger-soft)',
     color: 'var(--status-danger)',
-    border: 'color-mix(in srgb, var(--status-danger) 36%, transparent)'
+    dot: 'var(--status-danger)'
   },
   info: {
     bg: 'var(--status-info-soft)',
     color: 'var(--status-info)',
-    border: 'color-mix(in srgb, var(--status-info) 36%, transparent)'
+    dot: 'var(--status-info)'
   }
 };
 
 export function Badge({
   tone = 'neutral',
+  dot = false,
   children,
   className = ''
 }: {
   tone?: Tone;
+  dot?: boolean;
   children: React.ReactNode;
   className?: string;
 }) {
   const s = TONE_STYLE[tone];
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-tight ${className}`}
-      style={{ background: s.bg, color: s.color, borderColor: s.border }}
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-tight ${className}`}
+      style={{ background: s.bg, color: s.color }}
     >
+      {dot && (
+        <span
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{ background: s.dot }}
+        />
+      )}
+      {children}
+    </span>
+  );
+}
+
+/** Whisper-quiet inline status indicator used in dense lists & trees (no pill confetti). */
+export function StatusDotLabel({
+  tone = 'neutral',
+  pulse = false,
+  children,
+  className = ''
+}: {
+  tone?: Tone;
+  pulse?: boolean;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const s = TONE_STYLE[tone];
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 text-[11px] leading-tight ${className}`}
+      style={{ color: tone === 'neutral' ? 'var(--text-muted)' : s.color }}
+    >
+      <span
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${pulse ? 'animate-nf-pulse' : ''}`}
+        style={{ background: s.dot }}
+      />
       {children}
     </span>
   );
@@ -69,9 +104,26 @@ const CHAPTER_STATUS_MAP: Record<ChapterStatus, { label: string; tone: Tone }> =
   finalized: { label: '已定稿', tone: 'ok' }
 };
 
-export function ChapterStatusBadge({ status }: { status: ChapterStatus }) {
+export function ChapterStatusBadge({
+  status,
+  compact = false
+}: {
+  status: ChapterStatus;
+  compact?: boolean;
+}) {
   const meta = CHAPTER_STATUS_MAP[status];
-  return <Badge tone={meta.tone}>{meta.label}</Badge>;
+  if (compact) {
+    return (
+      <StatusDotLabel tone={meta.tone} pulse={status === 'generating'}>
+        {meta.label}
+      </StatusDotLabel>
+    );
+  }
+  return (
+    <Badge tone={meta.tone} dot>
+      {meta.label}
+    </Badge>
+  );
 }
 
 const APPROVAL_MAP: Record<ApprovalStatus, { label: string; tone: Tone }> = {
@@ -80,9 +132,22 @@ const APPROVAL_MAP: Record<ApprovalStatus, { label: string; tone: Tone }> = {
   completed: { label: '本卷已完结', tone: 'accent' }
 };
 
-export function ApprovalBadge({ status }: { status: ApprovalStatus }) {
+export function ApprovalBadge({
+  status,
+  compact = false
+}: {
+  status: ApprovalStatus;
+  compact?: boolean;
+}) {
   const meta = APPROVAL_MAP[status];
-  return <Badge tone={meta.tone}>{meta.label}</Badge>;
+  if (compact) {
+    return <StatusDotLabel tone={meta.tone}>{meta.label}</StatusDotLabel>;
+  }
+  return (
+    <Badge tone={meta.tone} dot>
+      {meta.label}
+    </Badge>
+  );
 }
 
 const RUN_STATUS_MAP: Record<PipelineRunStatus, { label: string; tone: Tone }> = {
@@ -96,7 +161,11 @@ const RUN_STATUS_MAP: Record<PipelineRunStatus, { label: string; tone: Tone }> =
 
 export function RunStatusBadge({ status }: { status: PipelineRunStatus }) {
   const meta = RUN_STATUS_MAP[status];
-  return <Badge tone={meta.tone}>{meta.label}</Badge>;
+  return (
+    <Badge tone={meta.tone} dot>
+      {meta.label}
+    </Badge>
+  );
 }
 
 const ROLE_TIER_MAP: Record<RoleTier, { label: string; tone: Tone }> = {
@@ -120,5 +189,9 @@ const FORESHADOW_MAP: Record<ForeshadowingStatus, { label: string; tone: Tone }>
 
 export function ForeshadowingStatusBadge({ status }: { status: ForeshadowingStatus }) {
   const meta = FORESHADOW_MAP[status];
-  return <Badge tone={meta.tone}>{meta.label}</Badge>;
+  return (
+    <Badge tone={meta.tone} dot>
+      {meta.label}
+    </Badge>
+  );
 }

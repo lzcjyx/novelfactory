@@ -26,7 +26,7 @@ const FORMAT_OPTIONS: ReadonlyArray<{
   {
     id: 'epub',
     title: 'EPUB 3 电子书 (.epub)',
-    desc: '含封面图、分卷嵌套目录 (nav.xhtml + toc.ncx) 与卷扉页的标准电子书。',
+    desc: '含封面图、分卷嵌套目录 (nav.xhtml + toc.ncx) 与卷扉页。',
     icon: BookOpen
   }
 ];
@@ -34,8 +34,10 @@ const FORMAT_OPTIONS: ReadonlyArray<{
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 
 export function ExportModal() {
-  const { showExportModal, setShowExportModal, pushToast } = useAppStore();
-  const { bookState } = useWorkspaceStore();
+  const showExportModal = useAppStore((s) => s.showExportModal);
+  const setShowExportModal = useAppStore((s) => s.setShowExportModal);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const bookState = useWorkspaceStore((s) => s.bookState);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
 
   const [format, setFormat] = useState<'md' | 'txt' | 'epub'>('md');
@@ -143,79 +145,78 @@ export function ExportModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(0, 0, 0, 0.56)', backdropFilter: 'blur(3px)' }}
+      className="animate-nf-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'var(--backdrop-scrim)' }}
       role="dialog"
       aria-modal="true"
       aria-label="导出全书书稿"
     >
       <div
-        className="nf-panel animate-nf-in w-full max-w-lg max-h-[90vh] space-y-4 overflow-y-auto p-6"
-        style={{ boxShadow: 'var(--shadow-float)' }}
+        className="nf-panel animate-nf-modal max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto p-5"
+        style={{
+          background: 'var(--bg-surface-elevated)',
+          boxShadow: 'var(--shadow-float)'
+        }}
       >
         <header className="flex items-start justify-between">
           <div>
-            <h2 className="font-serif-prose text-lg font-semibold">
+            <h2 className="text-[15px] font-semibold tracking-[-0.01em]">
               导出书稿 · 《{bookState.book.title}》
             </h2>
-            <p className="mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              直接从当前 SQLite 最新采纳版本导出，支持分卷拆包与 EPUB 3 封面目录。
+            <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+              从 SQLite 当前采纳版本导出，支持分卷拆包与 EPUB 3 封面目录
             </p>
           </div>
           <button
             type="button"
             onClick={() => setShowExportModal(false)}
-            className="rounded p-1 hover:opacity-80"
+            className="nf-btn-ghost inline-flex h-7 w-7 items-center justify-center"
             aria-label="关闭导出弹窗"
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         </header>
 
-        <div className="space-y-2">
-          <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            导出格式
-          </label>
-          <div className="grid gap-2">
-            {FORMAT_OPTIONS.map((opt) => {
-              const Icon = opt.icon;
-              const active = format === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setFormat(opt.id)}
-                  data-testid={`export-format-${opt.id}`}
-                  className="flex items-start gap-3 rounded-lg border p-3 text-left transition"
-                  style={{
-                    borderColor: active ? 'var(--accent-border)' : 'var(--border-subtle)',
-                    background: active ? 'var(--accent-soft)' : 'var(--bg-input)'
-                  }}
-                >
-                  <Icon
-                    size={18}
-                    className="mt-0.5 shrink-0"
-                    style={{ color: active ? 'var(--accent-text)' : 'var(--text-muted)' }}
-                  />
-                  <div>
-                    <div className="text-sm font-medium">{opt.title}</div>
-                    <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {opt.desc}
-                    </div>
+        <div className="space-y-1.5">
+          {FORMAT_OPTIONS.map((opt) => {
+            const Icon = opt.icon;
+            const active = format === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setFormat(opt.id)}
+                data-testid={`export-format-${opt.id}`}
+                className="flex w-full items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors duration-150"
+                style={{
+                  borderColor: active ? 'var(--accent-border)' : 'var(--border-subtle)',
+                  background: active ? 'var(--bg-surface-active)' : 'transparent'
+                }}
+              >
+                <Icon
+                  size={16}
+                  strokeWidth={1.6}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}
+                />
+                <div>
+                  <div className="text-[13px] font-medium">{opt.title}</div>
+                  <div className="text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
+                    {opt.desc}
                   </div>
-                </button>
-              );
-            })}
-          </div>
+                </div>
+              </button>
+            );
+          })}
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
               导出范围
             </label>
             <select
-              className="nf-input w-full px-3 py-2 text-sm"
+              className="nf-input w-full px-2.5 py-1.5 text-[12.5px]"
               value={volumeId}
               onChange={(e) => setVolumeId(e.target.value)}
               data-testid="export-volume-select"
@@ -228,12 +229,12 @@ export function ExportModal() {
               ))}
             </select>
           </div>
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <div className="space-y-1">
+            <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
               作者署名（可选）
             </label>
             <input
-              className="nf-input w-full px-3 py-2 text-sm"
+              className="nf-input w-full px-2.5 py-1.5 text-[12.5px]"
               placeholder="默认：AI Novel Factory"
               value={authorName}
               onChange={(e) => setAuthorName(e.target.value)}
@@ -242,14 +243,17 @@ export function ExportModal() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+        <div
+          className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px]"
+          style={{ color: 'var(--text-secondary)' }}
+        >
           <label className="flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
               checked={splitByVolume}
               onChange={(e) => setSplitByVolume(e.target.checked)}
               data-testid="export-split-volume-checkbox"
-              className="h-4 w-4 accent-[#c99a4b]"
+              className="nf-checkbox h-3.5 w-3.5"
             />
             按卷拆包导出 (.zip 清单 + 单卷独立文件)
           </label>
@@ -259,7 +263,7 @@ export function ExportModal() {
               checked={includeUnwrittenOutline}
               onChange={(e) => setIncludeUnwrittenOutline(e.target.checked)}
               data-testid="export-include-outline-checkbox"
-              className="h-4 w-4 accent-[#c99a4b]"
+              className="nf-checkbox h-3.5 w-3.5"
             />
             包含未生成正文的细纲占位
           </label>
@@ -267,7 +271,7 @@ export function ExportModal() {
 
         {format === 'epub' && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
           >
             <div className="min-w-0">
@@ -302,7 +306,7 @@ export function ExportModal() {
                 <button
                   type="button"
                   onClick={handleClearCover}
-                  className="nf-btn-secondary p-1 text-[11px]"
+                  className="nf-btn-ghost p-1 text-[11px]"
                   aria-label="清除自定义封面"
                 >
                   <Trash2 size={12} />
@@ -314,12 +318,8 @@ export function ExportModal() {
 
         {lastResult && (
           <div
-            className="rounded-lg border px-3 py-2 text-xs"
-            style={{
-              background: 'var(--status-ok-soft)',
-              borderColor: 'color-mix(in srgb, var(--status-ok) 36%, transparent)',
-              color: 'var(--status-ok)'
-            }}
+            className="rounded-md px-3 py-2 text-xs"
+            style={{ background: 'var(--status-ok-soft)', color: 'var(--status-ok)' }}
             data-testid="export-result-summary"
           >
             已导出：{lastResult.fileName}
@@ -329,10 +329,13 @@ export function ExportModal() {
           </div>
         )}
 
-        <footer className="flex justify-end gap-2 pt-1">
+        <footer
+          className="flex justify-end gap-2 border-t pt-3"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
           <button
             type="button"
-            className="nf-btn-secondary px-4 py-2 text-sm"
+            className="nf-btn-secondary px-3.5 py-1.5 text-[12.5px]"
             onClick={() => setShowExportModal(false)}
           >
             取消
@@ -342,10 +345,10 @@ export function ExportModal() {
             disabled={isExporting}
             onClick={() => void handleExport()}
             data-testid="confirm-export-btn"
-            className="nf-btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
+            className="nf-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px]"
           >
-            <Download size={15} />
-            {isExporting ? '正在打包...' : '生成并导出'}
+            <Download size={14} />
+            {isExporting ? '正在打包…' : '生成并导出'}
           </button>
         </footer>
       </div>

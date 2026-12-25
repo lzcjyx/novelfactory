@@ -14,10 +14,7 @@ import {
   DEFAULT_TARGET_CHAPTER_WORDS,
   GENRE_PRESETS
 } from '@shared/presets/genres';
-import type {
-  GenrePresetId,
-  PovMode
-} from '@shared/types/domain';
+import type { GenrePresetId, PovMode } from '@shared/types/domain';
 import type { MasterOutline, WorldRules } from '@shared/contracts/pipeline';
 import { ApprovalBadge, Badge, ChapterStatusBadge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
@@ -64,14 +61,15 @@ function safeParseJson<T>(raw: string): T | null {
 }
 
 export function ArchitectView() {
-  const { pushToast, setShowBookModal, setActiveView } = useAppStore();
-  const {
-    bookState,
-    refreshActiveBook,
-    selectedVolumeId,
-    selectVolume,
-    selectChapter
-  } = useWorkspaceStore();
+  const pushToast = useAppStore((s) => s.pushToast);
+  const setShowBookModal = useAppStore((s) => s.setShowBookModal);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+
+  const bookState = useWorkspaceStore((s) => s.bookState);
+  const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
+  const selectedVolumeId = useWorkspaceStore((s) => s.selectedVolumeId);
+  const selectVolume = useWorkspaceStore((s) => s.selectVolume);
+  const selectChapter = useWorkspaceStore((s) => s.selectChapter);
 
   const [title, setTitle] = useState('');
   const [genrePreset, setGenrePreset] = useState<GenrePresetId>('cn_xuanhuan');
@@ -121,7 +119,7 @@ export function ArchitectView() {
     setWorldRulesJson(book.worldRulesJson || '{}');
     setMasterOutlineJson(book.masterOutlineJson || '{}');
     setEditingChapterId(null);
-    // Reset local draft fields only when switching books, so background refreshes never clobber unsaved edits.
+    // Reset local draft fields only when switching books so background refreshes never clobber unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBookId]);
 
@@ -153,17 +151,24 @@ export function ArchitectView() {
   if (!bookState) {
     return (
       <div className="flex h-full items-center justify-center p-10">
-        <div className="nf-panel max-w-md space-y-4 p-8 text-center">
-          <Compass size={32} className="mx-auto" style={{ color: 'var(--accent)' }} />
-          <h2 className="font-serif-prose text-xl font-semibold">欢迎来到 AI小说工厂</h2>
-          <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-            每部小说拥有独立本地 SQLite 项目库，先创建或打开一本书，即可开启四级策划与人工审批卡点流程。
+        <div className="max-w-sm space-y-3 text-center">
+          <Compass
+            size={28}
+            strokeWidth={1.5}
+            className="mx-auto"
+            style={{ color: 'var(--text-muted)' }}
+          />
+          <h2 className="text-[17px] font-semibold tracking-[-0.015em]">
+            欢迎来到 AI小说工厂
+          </h2>
+          <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            每部小说拥有独立本地 SQLite 项目库，创建时可自由选择保存位置，并开启四级策划与人工审批流程。
           </p>
           <button
             type="button"
             onClick={() => setShowBookModal(true)}
             data-testid="empty-create-book-btn"
-            className="nf-btn-primary px-5 py-2.5 text-sm"
+            className="nf-btn-primary mt-1 px-4 py-2 text-[12.5px]"
           >
             创建 / 切换书籍
           </button>
@@ -243,7 +248,6 @@ export function ArchitectView() {
 
   const handleApproveMasterOutline = () =>
     runAction('approveMaster', async () => {
-      // Save any pending edits first if JSON parses cleanly
       try {
         JSON.parse(worldRulesJson);
         JSON.parse(masterOutlineJson);
@@ -369,67 +373,71 @@ export function ArchitectView() {
 
   const hasBlueprint = Boolean(parsedOutline?.logline || (parsedOutline?.volumes?.length ?? 0) > 0);
   const masterApproved = book.masterOutlineStatus === 'approved';
-  const approvedVolCount = bookState.volumes.filter((v) => v.outlineStatus === 'approved' || v.outlineStatus === 'completed').length;
+  const approvedVolCount = bookState.volumes.filter(
+    (v) => v.outlineStatus === 'approved' || v.outlineStatus === 'completed'
+  ).length;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6 pb-14 animate-nf-in">
-      {/* Header & 4-stage progress ribbon */}
-      <header className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="mx-auto max-w-[1040px] space-y-8 px-6 py-6 pb-16">
+      {/* Header & Clean Minimal Step Ribbon */}
+      <header className="space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
-              <h1 className="font-serif-prose text-2xl font-bold tracking-tight">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em]">
                 策划与审批向导
               </h1>
-              <Badge tone={masterApproved ? 'ok' : 'warn'}>
+              <Badge tone={masterApproved ? 'ok' : 'warn'} dot>
                 {masterApproved ? '总纲已批准锁定' : '总纲待人工批准'}
               </Badge>
             </div>
-            <p className="mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              四级结构硬卡点：世界观基座 → 全书总纲 → 卷纲 → 批章细纲。未批准的卷纲严禁进入批量写稿流水线。
+            <p className="mt-1 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+              世界观基座 → 全书总纲 → 卷纲 → 批章细纲；未批准卷纲禁止进入批量写稿
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              className="nf-btn-secondary px-3 py-1.5 text-xs"
+              className="nf-btn-ghost px-2.5 py-1.5 text-xs"
               onClick={() => setActiveView('factory')}
             >
-              前往工厂监控批跑
+              工厂监控
             </button>
             <button
               type="button"
               className="nf-btn-secondary px-3 py-1.5 text-xs"
               onClick={() => setActiveView('studio')}
             >
-              前往三栏写作台
+              进入写作台
             </button>
           </div>
         </div>
 
-        <div className="grid gap-2 sm:grid-cols-4">
+        {/* Hairline progress rail */}
+        <div
+          className="grid gap-4 border-y py-3.5 sm:grid-cols-4"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
           {[
-            { step: '01', title: '体裁与文风守卫', done: true, meta: GENRE_PRESETS[book.genrePreset]?.label },
-            { step: '02', title: '世界观与核心角色', done: hasBlueprint, meta: `${bookState.characters.length} 角色 · ${bookState.loreEntries.length} 词条` },
-            { step: '03', title: '全书总纲人工锁定', done: masterApproved, meta: masterApproved ? '已拍板' : '待拍板卡点' },
-            { step: '04', title: '卷纲与批章细纲', done: approvedVolCount > 0, meta: `${approvedVolCount}/${bookState.volumes.length} 卷已放行` }
+            { step: '01', title: '体裁与文风', done: true, meta: GENRE_PRESETS[book.genrePreset]?.label },
+            { step: '02', title: '世界观与角色', done: hasBlueprint, meta: `${bookState.characters.length} 角色 · ${bookState.loreEntries.length} 词条` },
+            { step: '03', title: '总纲锁定', done: masterApproved, meta: masterApproved ? '已拍板' : '待批准' },
+            { step: '04', title: '卷纲与细纲', done: approvedVolCount > 0, meta: `${approvedVolCount}/${bookState.volumes.length} 卷已放行` }
           ].map((item) => (
-            <div
-              key={item.step}
-              className="flex items-center gap-3 rounded-lg border px-3.5 py-2.5"
-              style={{
-                background: item.done ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                borderColor: item.done ? 'var(--accent-border)' : 'var(--border-subtle)'
-              }}
-            >
+            <div key={item.step} className="flex items-start gap-2.5">
               <span
-                className="font-mono-data text-xs font-bold"
-                style={{ color: item.done ? 'var(--accent-text)' : 'var(--text-muted)' }}
+                className="font-mono-data mt-0.5 text-[11px] font-semibold"
+                style={{ color: item.done ? 'var(--mark-warm)' : 'var(--text-muted)' }}
               >
                 {item.step}
               </span>
               <div className="min-w-0">
-                <div className="truncate text-xs font-semibold">{item.title}</div>
+                <div
+                  className="truncate text-[12.5px] font-medium"
+                  style={{ color: item.done ? 'var(--text-primary)' : 'var(--text-secondary)' }}
+                >
+                  {item.title}
+                </div>
                 <div className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   {item.meta}
                 </div>
@@ -440,36 +448,36 @@ export function ArchitectView() {
       </header>
 
       {/* Section 1: Book config & Style guard */}
-      <section className="nf-panel space-y-4 p-5">
+      <section className="nf-section space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="font-serif-prose text-base font-semibold">
-            1. 基础定位与反 AI 腔文风锚点
+          <h2 className="text-[14.5px] font-semibold tracking-[-0.01em]">
+            1. 基础定位与文风锚点
           </h2>
           <button
             type="button"
             disabled={busyAction !== null}
             onClick={() => void handleSaveBookSettings()}
-            className="nf-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
+            className="nf-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
             data-testid="save-book-settings-btn"
           >
-            <Save size={14} />
-            {busyAction === 'saveBook' ? '保存中...' : '保存配置'}
+            <Save size={12.5} />
+            {busyAction === 'saveBook' ? '保存中…' : '保存配置'}
           </button>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-5">
+        <div className="grid gap-3 md:grid-cols-5">
           <div className="space-y-1 md:col-span-2">
-            <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>书名</label>
+            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>书名</label>
             <input
-              className="nf-input w-full px-3 py-1.5 text-sm"
+              className="nf-input w-full px-3 py-1.5 text-[13px]"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>体裁预设</label>
+            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>体裁预设</label>
             <select
-              className="nf-input w-full px-2.5 py-1.5 text-sm"
+              className="nf-input w-full px-2.5 py-1.5 text-[13px]"
               value={genrePreset}
               onChange={(e) => setGenrePreset(e.target.value as GenrePresetId)}
             >
@@ -479,9 +487,9 @@ export function ArchitectView() {
             </select>
           </div>
           <div className="space-y-1">
-            <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>叙事视角</label>
+            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>叙事视角</label>
             <select
-              className="nf-input w-full px-2.5 py-1.5 text-sm"
+              className="nf-input w-full px-2.5 py-1.5 text-[13px]"
               value={povMode}
               onChange={(e) => setPovMode(e.target.value as PovMode)}
             >
@@ -492,19 +500,19 @@ export function ArchitectView() {
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>章字数</label>
+              <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>章字数</label>
               <input
                 type="number"
-                className="nf-input font-mono-data w-full px-2 py-1.5 text-sm"
+                className="nf-input font-mono-data w-full px-2 py-1.5 text-[12.5px]"
                 value={targetChapterWords}
                 onChange={(e) => setTargetChapterWords(Number(e.target.value) || DEFAULT_TARGET_CHAPTER_WORDS)}
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>总字数</label>
+              <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>总字数</label>
               <input
                 type="number"
-                className="nf-input font-mono-data w-full px-2 py-1.5 text-sm"
+                className="nf-input font-mono-data w-full px-2 py-1.5 text-[12.5px]"
                 value={targetTotalWords}
                 onChange={(e) => setTargetTotalWords(Number(e.target.value) || 500000)}
               />
@@ -514,7 +522,7 @@ export function ArchitectView() {
 
         <div className="grid gap-4 md:grid-cols-3">
           <div className="space-y-1.5">
-            <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
               语调与质感描述
             </label>
             <textarea
@@ -527,13 +535,13 @@ export function ArchitectView() {
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                禁用 AI 套话黑名单（每行一条）
+              <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                禁用 AI 套话黑名单
               </label>
               <button
                 type="button"
-                className="text-[11px] underline"
-                style={{ color: 'var(--accent-text)' }}
+                className="text-[11px] hover:underline"
+                style={{ color: 'var(--text-muted)' }}
                 onClick={() => setBannedText(DEFAULT_BANNED_AI_PHRASES.join('\n'))}
               >
                 载入默认
@@ -547,13 +555,13 @@ export function ArchitectView() {
             />
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              文风 Few-Shot 样章（最多 3 段，用独立行 --- 分隔）
+            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+              文风 Few-Shot 样章（--- 分隔）
             </label>
             <textarea
               rows={4}
-              className="nf-input font-serif-prose w-full resize-none px-3 py-2 text-xs leading-relaxed"
-              placeholder="粘贴 1–3 段代表目标文风的示范段落..."
+              className="nf-input w-full resize-none px-3 py-2 text-xs leading-relaxed"
+              placeholder="粘贴 1–3 段代表目标文风的示范段落…"
               value={fewShotText}
               onChange={(e) => setFewShotText(e.target.value)}
             />
@@ -561,27 +569,27 @@ export function ArchitectView() {
         </div>
       </section>
 
-      {/* Section 2 & 3: World Rules & Master Outline Gate */}
-      <section className="nf-panel space-y-4 p-5">
+      {/* Section 2: World Rules & Master Outline Gate */}
+      <section className="nf-section space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <h2 className="font-serif-prose text-base font-semibold">
-              2. 世界观基座与全书总纲（人工拍板卡点）
+            <h2 className="text-[14.5px] font-semibold tracking-[-0.01em]">
+              2. 世界观基座与全书总纲
             </h2>
-            <Badge tone={masterApproved ? 'ok' : 'warn'}>
+            <Badge tone={masterApproved ? 'ok' : 'warn'} dot>
               {masterApproved ? (
                 <>
-                  <Lock size={11} /> 已批准锁定
+                  <Lock size={10} /> 已批准锁定
                 </>
               ) : (
                 '草稿 · 待批准'
               )}
             </Badge>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              className="nf-btn-secondary px-3 py-1.5 text-xs"
+              className="nf-btn-ghost px-2.5 py-1.5 text-xs"
               onClick={() => setShowRawJson((v) => !v)}
             >
               {showRawJson ? '切换可视化卡片' : '编辑原始 JSON'}
@@ -599,9 +607,9 @@ export function ArchitectView() {
               disabled={busyAction !== null}
               onClick={() => void handleApproveMasterOutline()}
               data-testid="approve-master-outline-btn"
-              className="nf-btn-ok inline-flex items-center gap-1.5 px-4 py-1.5 text-xs"
+              className="nf-btn-ok inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
             >
-              <ShieldCheck size={14} />
+              <ShieldCheck size={13} />
               {masterApproved ? '总纲已锁定（点击复核）' : '批准锁定全书总纲'}
             </button>
           </div>
@@ -609,27 +617,27 @@ export function ArchitectView() {
 
         {/* AI Blueprint Generator Strip */}
         <div
-          className="flex flex-col gap-3 rounded-lg border p-3.5 md:flex-row md:items-end"
-          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+          className="flex flex-col gap-3 rounded-lg p-3.5 md:flex-row md:items-end"
+          style={{ background: 'var(--bg-rail)' }}
         >
           <div className="flex-1 space-y-1">
-            <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-              核心创意 / 金手指 / 终极卖点（调用 architect 模型生成蓝图）
+            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+              核心创意 / 金手指 / 终极卖点
             </label>
             <input
-              className="nf-input w-full px-3 py-2 text-sm"
+              className="nf-input w-full px-3 py-1.5 text-[13px]"
               placeholder="例如：凡人炼气士在寿命折损的灰烬纪元里，以残破青铜秤交易因果……"
               value={premise}
               onChange={(e) => setPremise(e.target.value)}
             />
           </div>
-          <div className="w-24 space-y-1">
-            <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>预计卷数</label>
+          <div className="w-20 space-y-1">
+            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>预计卷数</label>
             <input
               type="number"
               min={1}
               max={20}
-              className="nf-input font-mono-data w-full px-2.5 py-2 text-sm"
+              className="nf-input font-mono-data w-full px-2.5 py-1.5 text-[13px]"
               value={estimatedVolumes}
               onChange={(e) => setEstimatedVolumes(Number(e.target.value) || 3)}
             />
@@ -638,17 +646,17 @@ export function ArchitectView() {
             type="button"
             disabled={busyAction !== null}
             onClick={() => void handleGenerateBlueprint()}
-            className="nf-btn-primary inline-flex shrink-0 items-center gap-1.5 px-4 py-2 text-sm"
+            className="nf-btn-primary inline-flex shrink-0 items-center gap-1.5 px-3.5 py-1.5 text-[12.5px]"
           >
-            <Sparkles size={15} />
-            {busyAction === 'genBlueprint' ? '推演中...' : '生成顶层蓝图'}
+            <Sparkles size={13.5} />
+            {busyAction === 'genBlueprint' ? '推演中…' : '生成顶层蓝图'}
           </button>
         </div>
 
         {showRawJson ? (
           <div className="grid gap-4 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+            <div className="space-y-1">
+              <label className="font-mono-data text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 world_rules_json
               </label>
               <textarea
@@ -659,8 +667,8 @@ export function ArchitectView() {
                 data-testid="world-rules-json-input"
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+            <div className="space-y-1">
+              <label className="font-mono-data text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 master_outline_json
               </label>
               <textarea
@@ -673,55 +681,53 @@ export function ArchitectView() {
             </div>
           </div>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            <div
-              className="space-y-3 rounded-lg border p-4"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
-            >
-              <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--accent-text)' }}>
+          <div className="grid gap-6 pt-1 md:grid-cols-2">
+            <div className="space-y-3">
+              <h3
+                className="text-[11px] font-medium uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
                 世界观硬规则
               </h3>
               {parsedWorld?.era_and_geography ? (
-                <p className="text-sm leading-relaxed">{parsedWorld.era_and_geography}</p>
+                <p className="text-[13px] leading-relaxed">{parsedWorld.era_and_geography}</p>
               ) : (
                 <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  尚未生成或填写世界观。可在上方调用 AI 生成蓝图，或点击「编辑原始 JSON」手工录入。
+                  尚未生成世界观。可使用上方 AI 蓝图生成，或切换原始 JSON 录入。
                 </p>
               )}
               {Array.isArray(parsedWorld?.power_or_tech_system) &&
                 parsedWorld.power_or_tech_system.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      力量 / 科技阶梯
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {parsedWorld.power_or_tech_system.map((tier) => (
-                        <Badge key={`${tier.tier_order}-${tier.name}`} tone="neutral">
-                          {tier.tier_order}. {tier.name}
-                        </Badge>
-                      ))}
-                    </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {parsedWorld.power_or_tech_system.map((tier) => (
+                      <Badge key={`${tier.tier_order}-${tier.name}`} tone="neutral">
+                        {tier.tier_order}. {tier.name}
+                      </Badge>
+                    ))}
                   </div>
                 )}
               {Array.isArray(parsedWorld?.hard_taboos) && parsedWorld.hard_taboos.length > 0 && (
                 <ul className="space-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
                   {parsedWorld.hard_taboos.map((rule) => (
-                    <li key={rule}>• {rule}</li>
+                    <li key={rule}>· {rule}</li>
                   ))}
                 </ul>
               )}
             </div>
 
             <div
-              className="space-y-3 rounded-lg border p-4"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
+              className="space-y-3 border-t pt-4 md:border-l md:border-t-0 md:pl-6 md:pt-0"
+              style={{ borderColor: 'var(--border-subtle)' }}
             >
-              <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--accent-text)' }}>
+              <h3
+                className="text-[11px] font-medium uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
                 全书主线总纲
               </h3>
               {parsedOutline?.logline ? (
                 <>
-                  <p className="font-serif-prose text-sm font-medium leading-relaxed">
+                  <p className="text-[13.5px] font-medium leading-relaxed">
                     {parsedOutline.logline}
                   </p>
                   {parsedOutline.central_conflict && (
@@ -736,15 +742,15 @@ export function ArchitectView() {
                 </p>
               )}
               {Array.isArray(parsedOutline?.volumes) && parsedOutline.volumes.length > 0 && (
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   {parsedOutline.volumes.map((v) => (
                     <div
                       key={v.volume_index}
-                      className="rounded border px-2.5 py-1.5 text-xs"
+                      className="flex items-baseline justify-between gap-2 border-b py-1.5 text-xs last:border-b-0"
                       style={{ borderColor: 'var(--border-subtle)' }}
                     >
-                      <span className="font-semibold">第{v.volume_index}卷《{v.title}》</span>
-                      <span className="ml-2" style={{ color: 'var(--text-muted)' }}>
+                      <span className="font-medium">第{v.volume_index}卷《{v.title}》</span>
+                      <span className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {v.arc_goal}
                       </span>
                     </div>
@@ -756,21 +762,21 @@ export function ArchitectView() {
         )}
       </section>
 
-      {/* Section 4: Volumes & Chapter Arcs Approval */}
-      <section className="nf-panel space-y-4 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-serif-prose text-base font-semibold">
-            3. 卷纲管理与批章细纲审批门禁
+      {/* Section 3: Volumes & Chapter Arcs Approval */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[14.5px] font-semibold tracking-[-0.01em]">
+            3. 卷纲管理与批章细纲
           </h2>
-          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          <span className="font-mono-data text-xs" style={{ color: 'var(--text-muted)' }}>
             共 {bookState.volumes.length} 卷 · {bookState.chapters.length} 章
           </span>
         </div>
 
-        <div className="grid gap-5 lg:grid-cols-[19rem_1fr]">
+        <div className="grid gap-6 lg:grid-cols-[260px_1fr]">
           {/* Volume list & manual add */}
-          <div className="space-y-3">
-            <div className="space-y-2">
+          <div className="space-y-4">
+            <div className="space-y-1">
               {bookState.volumes.map((vol) => {
                 const isActive = activeVolume?.id === vol.id;
                 const count = bookState.chapters.filter((c) => c.volumeId === vol.id).length;
@@ -779,21 +785,23 @@ export function ArchitectView() {
                     key={vol.id}
                     type="button"
                     onClick={() => selectVolume(vol.id)}
-                    className="w-full rounded-lg border p-3 text-left transition"
+                    className="w-full rounded-md px-3 py-2 text-left transition-colors hover:bg-[var(--bg-surface-hover)]"
                     style={{
-                      borderColor: isActive ? 'var(--accent-border)' : 'var(--border-subtle)',
-                      background: isActive ? 'var(--accent-soft)' : 'var(--bg-input)'
+                      background: isActive ? 'var(--bg-surface-active)' : undefined
                     }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium">
+                      <span className="truncate text-[13px] font-medium">
                         第{vol.volumeIndex}卷 {vol.title}
                       </span>
-                      <ApprovalBadge status={vol.outlineStatus} />
+                      <ApprovalBadge status={vol.outlineStatus} compact />
                     </div>
-                    <div className="mt-1 flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    <div
+                      className="mt-0.5 flex items-center justify-between text-[11px]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
                       <span>{count} 章细纲</span>
-                      <span>
+                      <span className="font-mono-data">
                         {vol.budgetLimitUsd !== null ? `熔断 $${vol.budgetLimitUsd}` : '未设熔断'}
                       </span>
                     </div>
@@ -803,10 +811,10 @@ export function ArchitectView() {
             </div>
 
             <div
-              className="space-y-2 rounded-lg border p-3"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+              className="space-y-2 border-t pt-3.5"
+              style={{ borderColor: 'var(--border-subtle)' }}
             >
-              <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
                 手动新建卷
               </div>
               <input
@@ -839,30 +847,33 @@ export function ArchitectView() {
                 data-testid="create-volume-btn"
                 className="nf-btn-secondary inline-flex w-full items-center justify-center gap-1 px-3 py-1.5 text-xs"
               >
-                <Plus size={13} />
+                <Plus size={12.5} />
                 添加卷
               </button>
             </div>
           </div>
 
           {/* Active Volume Details & Chapters */}
-          <div className="space-y-4">
+          <div
+            className="space-y-4 border-t pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
             {!activeVolume ? (
               <div
-                className="flex h-48 items-center justify-center rounded-lg border border-dashed text-xs"
+                className="flex h-40 items-center justify-center rounded-lg border border-dashed text-xs"
                 style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
               >
-                请先生成蓝图或在左侧手动新建第一卷
+                请先生成蓝图或在左侧新建第一卷
               </div>
             ) : (
               <>
                 <div
-                  className="flex flex-wrap items-start justify-between gap-3 rounded-lg border p-4"
-                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
+                  className="flex flex-wrap items-start justify-between gap-3 border-b pb-3.5"
+                  style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <h3 className="font-serif-prose text-base font-semibold">
+                      <h3 className="text-[15px] font-semibold">
                         第{activeVolume.volumeIndex}卷《{activeVolume.title}》
                       </h3>
                       <ApprovalBadge status={activeVolume.outlineStatus} />
@@ -873,7 +884,10 @@ export function ArchitectView() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <label className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    <label
+                      className="flex items-center gap-1.5 text-xs"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
                       预算上限 $
                       <input
                         type="number"
@@ -891,7 +905,7 @@ export function ArchitectView() {
                             void handleUpdateVolumeBudget(activeVolume.id, next);
                           }
                         }}
-                        className="nf-input font-mono-data w-20 px-2 py-1 text-xs"
+                        className="nf-input font-mono-data w-16 px-2 py-1 text-xs"
                         placeholder="无"
                       />
                     </label>
@@ -900,9 +914,9 @@ export function ArchitectView() {
                       disabled={busyAction !== null || activeVolume.outlineStatus === 'approved'}
                       onClick={() => void handleApproveVolume(activeVolume.id)}
                       data-testid="approve-volume-btn"
-                      className="nf-btn-ok inline-flex items-center gap-1.5 px-4 py-1.5 text-xs"
+                      className="nf-btn-ok inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
                     >
-                      <CheckCircle2 size={14} />
+                      <CheckCircle2 size={13} />
                       {activeVolume.outlineStatus === 'approved'
                         ? '已锁定批准'
                         : '批准锁定进入生产'}
@@ -917,7 +931,7 @@ export function ArchitectView() {
                       type="number"
                       min={1}
                       max={50}
-                      className="nf-input font-mono-data w-16 px-2 py-1.5 text-xs"
+                      className="nf-input font-mono-data w-14 px-2 py-1 text-xs"
                       value={genChapterCount}
                       onChange={(e) => setGenChapterCount(Number(e.target.value) || 5)}
                     />
@@ -925,31 +939,31 @@ export function ArchitectView() {
                       type="button"
                       disabled={busyAction !== null || !masterApproved}
                       onClick={() => void handleGenerateVolumeChapters()}
-                      className="nf-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+                      className="nf-btn-secondary inline-flex items-center gap-1.5 px-3 py-1 text-xs"
                       title={masterApproved ? '调用 architect 模型拆解批章细纲' : '请先批准全书总纲'}
                     >
-                      <Wand2 size={13} />
-                      {busyAction === 'genChapters' ? '拆解中...' : 'AI 生成批章细纲'}
+                      <Wand2 size={12.5} />
+                      {busyAction === 'genChapters' ? '拆解中…' : 'AI 生成批章细纲'}
                     </button>
                   </div>
                   {!masterApproved && (
                     <span className="text-[11px]" style={{ color: 'var(--status-warn)' }}>
-                      需先批准全书总纲才能 AI 拆解或批准本卷
+                      需先批准全书总纲才能拆解或批准本卷
                     </span>
                   )}
                 </div>
 
-                <div className="space-y-2">
-                  {volumeChapters.map((ch) => (
+                <div>
+                  {volumeChapters.map((ch, idx) => (
                     <div
                       key={ch.id}
-                      className="rounded-lg border p-3"
-                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+                      className={`py-2.5 first:pt-1 ${idx > 0 ? 'border-t' : ''}`}
+                      style={{ borderColor: 'var(--border-subtle)' }}
                     >
                       {editingChapterId === ch.id ? (
                         <div className="space-y-2">
                           <input
-                            className="nf-input w-full px-2.5 py-1.5 text-sm"
+                            className="nf-input w-full px-2.5 py-1.5 text-[13px]"
                             value={editChTitle}
                             onChange={(e) => setEditChTitle(e.target.value)}
                           />
@@ -959,10 +973,10 @@ export function ArchitectView() {
                             value={editChBrief}
                             onChange={(e) => setEditChBrief(e.target.value)}
                           />
-                          <div className="flex justify-end gap-2">
+                          <div className="flex justify-end gap-1.5">
                             <button
                               type="button"
-                              className="nf-btn-secondary px-2.5 py-1 text-xs"
+                              className="nf-btn-ghost px-2.5 py-1 text-xs"
                               onClick={() => setEditingChapterId(null)}
                             >
                               取消
@@ -978,14 +992,20 @@ export function ArchitectView() {
                         </div>
                       ) : (
                         <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1 space-y-1">
+                          <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono-data text-[11px]" style={{ color: 'var(--accent-text)' }}>
+                              <span
+                                className="font-mono-data text-[11px] font-medium"
+                                style={{ color: 'var(--mark-warm)' }}
+                              >
                                 第{ch.chapterIndex}章
                               </span>
-                              <span className="text-sm font-medium">{ch.title}</span>
-                              <ChapterStatusBadge status={ch.status} />
-                              <span className="font-mono-data text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              <span className="text-[13px] font-medium">{ch.title}</span>
+                              <ChapterStatusBadge status={ch.status} compact />
+                              <span
+                                className="font-mono-data text-[10.5px]"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
                                 {ch.wordCount} 字
                               </span>
                             </div>
@@ -993,10 +1013,10 @@ export function ArchitectView() {
                               {ch.outlineBrief || '（缺失细纲，批准卷纲前请补全）'}
                             </p>
                           </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex shrink-0 items-center gap-1">
                             <button
                               type="button"
-                              className="nf-btn-secondary px-2 py-1 text-[11px]"
+                              className="nf-btn-ghost px-2 py-1 text-[11px]"
                               onClick={() => {
                                 setEditingChapterId(ch.id);
                                 setEditChTitle(ch.title);
@@ -1024,8 +1044,8 @@ export function ArchitectView() {
 
                 {/* Manual add chapter */}
                 <div
-                  className="grid gap-2 rounded-lg border p-3 md:grid-cols-[12rem_1fr_auto]"
-                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+                  className="grid gap-2 border-t pt-3 md:grid-cols-[11rem_1fr_auto]"
+                  style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <input
                     className="nf-input px-2.5 py-1.5 text-xs"
@@ -1048,7 +1068,7 @@ export function ArchitectView() {
                     data-testid="create-chapter-btn"
                     className="nf-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs"
                   >
-                    <Plus size={13} />
+                    <Plus size={12.5} />
                     手动加章
                   </button>
                 </div>

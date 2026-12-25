@@ -25,13 +25,13 @@ function safeParseJson<T>(raw: string | null | undefined): T | null {
 }
 
 export function InspectorDrawerPane() {
-  const { pushToast } = useAppStore();
-  const {
-    bookState,
-    chapterDetail,
-    refreshActiveBook,
-    refreshChapterDetail
-  } = useWorkspaceStore();
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
+  const pipelineRuns = useWorkspaceStore((s) => s.bookState?.pipelineRuns ?? []);
+  const chapterDetail = useWorkspaceStore((s) => s.chapterDetail);
+  const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
+  const refreshChapterDetail = useWorkspaceStore((s) => s.refreshChapterDetail);
 
   const [tab, setTab] = useState<DrawerTab>('manifest');
   const [repairFeedback, setRepairFeedback] = useState('');
@@ -50,7 +50,7 @@ export function InspectorDrawerPane() {
     [activeVersion?.criticReportJson]
   );
 
-  if (!bookState) {
+  if (!bookId) {
     return null;
   }
 
@@ -64,14 +64,14 @@ export function InspectorDrawerPane() {
     if (!activeChapter) return;
     setIsBusy(true);
     try {
-      const pausedRun = bookState.pipelineRuns.find(
+      const pausedRun = pipelineRuns.find(
         (r) =>
           r.volumeId === activeChapter.volumeId &&
           r.currentChapterIndex === activeChapter.chapterIndex &&
           r.status === 'paused_critic'
       );
       await getApi().forceApproveChapter({
-        bookId: bookState.book.id,
+        bookId,
         chapterId: activeChapter.id,
         ...(pausedRun ? { runId: pausedRun.id } : {})
       });
@@ -89,10 +89,11 @@ export function InspectorDrawerPane() {
     setIsBusy(true);
     try {
       const res = await getApi().runSingleChapter({
-        bookId: bookState.book.id,
+        bookId,
         chapterId: activeChapter.id,
         startStage: 'write',
-        humanFeedback: repairFeedback.trim() || criticReport?.overall_repair_prompt || undefined
+        humanFeedback:
+          repairFeedback.trim() || criticReport?.overall_repair_prompt || undefined
       });
       await Promise.all([refreshChapterDetail(activeChapter.id), refreshActiveBook()]);
       if (res.status === 'finalized') {
@@ -109,182 +110,213 @@ export function InspectorDrawerPane() {
 
   return (
     <aside
-      className="flex h-full w-64 shrink-0 flex-col border-l xl:w-80"
+      className="animate-nf-in flex h-full w-[240px] shrink-0 flex-col border-l xl:w-[296px]"
       style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
     >
       {/* Tabs */}
       <div
-        className="grid grid-cols-2 border-b text-xs font-medium"
+        className="grid h-11 shrink-0 grid-cols-2 border-b text-[11.5px] font-medium"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <button
           type="button"
           onClick={() => setTab('manifest')}
           data-testid="inspector-tab-manifest"
-          className="inline-flex items-center justify-center gap-1.5 border-b-2 py-2.5 transition"
+          className="relative inline-flex items-center justify-center gap-1.5 transition-colors"
           style={{
-            borderColor: tab === 'manifest' ? 'var(--accent)' : 'transparent',
-            color: tab === 'manifest' ? 'var(--accent-text)' : 'var(--text-secondary)'
+            color: tab === 'manifest' ? 'var(--text-primary)' : 'var(--text-muted)'
           }}
         >
-          <Eye size={13} />
+          <Eye size={13} strokeWidth={1.6} />
           上下文透视镜
+          {tab === 'manifest' && (
+            <span
+              className="absolute bottom-0 left-4 right-4 h-[1.5px] rounded-full"
+              style={{ background: 'var(--accent)' }}
+            />
+          )}
         </button>
         <button
           type="button"
           onClick={() => setTab('critic')}
           data-testid="inspector-tab-critic"
-          className="inline-flex items-center justify-center gap-1.5 border-b-2 py-2.5 transition"
+          className="relative inline-flex items-center justify-center gap-1.5 transition-colors"
           style={{
-            borderColor: tab === 'critic' ? 'var(--accent)' : 'transparent',
-            color: tab === 'critic' ? 'var(--accent-text)' : 'var(--text-secondary)'
+            color: tab === 'critic' ? 'var(--text-primary)' : 'var(--text-muted)'
           }}
         >
           {criticReport && !criticReport.passed ? (
             <ShieldAlert size={13} style={{ color: 'var(--status-danger)' }} />
           ) : (
-            <ShieldCheck size={13} />
+            <ShieldCheck size={13} strokeWidth={1.6} />
           )}
           质检报告
+          {tab === 'critic' && (
+            <span
+              className="absolute bottom-0 left-4 right-4 h-[1.5px] rounded-full"
+              style={{ background: 'var(--accent)' }}
+            />
+          )}
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+      <div className="pane-scroll flex-1 overflow-y-auto px-3.5 py-4">
         {tab === 'manifest' ? (
           !manifest ? (
-            <p className="p-4 text-center text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              当前章节版本尚无上下文审计清单（可能为手工新建稿件）。执行流水线生成后，此处将精确展示 P0–P3 Token 分布、角色快照版本、触发的 Lorebook 与 RAG 片段。
+            <p
+              className="px-2 py-8 text-center text-[11.5px] leading-relaxed"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              当前版本暂无上下文审计清单。执行流水线生成后，此处展示 P0–P3 Token 分布、角色快照、激活词条与召回切片。
             </p>
           ) : (
-            <div className="space-y-4" data-testid="context-manifest-panel">
+            <div className="animate-nf-in space-y-5" data-testid="context-manifest-panel">
               {/* Retrieval Mode & Token Meter */}
               <div
-                className="space-y-2.5 rounded-lg border p-3"
-                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+                className="space-y-2.5 border-b pb-4"
+                style={{ borderColor: 'var(--border-subtle)' }}
               >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="whitespace-nowrap text-xs font-semibold">Token 预算分布</span>
-                  <Badge tone={manifest.retrievalMode === 'hybrid' ? 'ok' : 'warn'}>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11.5px] font-semibold">Token 分布</span>
+                  <Badge tone={manifest.retrievalMode === 'hybrid' ? 'ok' : 'warn'} dot>
                     {manifest.retrievalMode === 'hybrid' ? 'Mode A 混合检索' : 'Mode B FTS5 降级'}
                   </Badge>
                 </div>
 
                 {manifest.retrievalNotice && (
-                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[10.5px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                     {manifest.retrievalNotice}
                   </p>
                 )}
 
-                {/* Stacked Bar */}
                 <div
-                  className="flex h-2.5 w-full overflow-hidden rounded-full"
-                  style={{ background: 'var(--bg-input)' }}
+                  className="flex h-1.5 w-full overflow-hidden rounded-full"
+                  style={{ background: 'var(--bg-surface-hover)' }}
                 >
-                  <div style={{ width: `${p0Pct}%`, background: 'var(--tier-p0)' }} title={`P0: ${manifest.tierUsage.p0}`} />
-                  <div style={{ width: `${p1Pct}%`, background: 'var(--tier-p1)' }} title={`P1: ${manifest.tierUsage.p1}`} />
-                  <div style={{ width: `${p2Pct}%`, background: 'var(--tier-p2)' }} title={`P2: ${manifest.tierUsage.p2}`} />
-                  <div style={{ width: `${p3Pct}%`, background: 'var(--tier-p3)' }} title={`P3: ${manifest.tierUsage.p3}`} />
+                  <div style={{ width: `${p0Pct}%`, background: 'var(--tier-p0)' }} />
+                  <div style={{ width: `${p1Pct}%`, background: 'var(--tier-p1)' }} />
+                  <div style={{ width: `${p2Pct}%`, background: 'var(--tier-p2)' }} />
+                  <div style={{ width: `${p3Pct}%`, background: 'var(--tier-p3)' }} />
                 </div>
 
-                <div className="font-mono-data flex items-center justify-between text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                <div
+                  className="font-mono-data flex items-center justify-between text-[11px]"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
                   <span>
-                    已用 {manifest.totalUsedTokens.toLocaleString()} / {manifest.totalBudgetTokens.toLocaleString()}
+                    {manifest.totalUsedTokens.toLocaleString()} /{' '}
+                    {manifest.totalBudgetTokens.toLocaleString()}
                   </span>
-                  <span>
-                    {Math.round((manifest.totalUsedTokens / totalBudget) * 100)}%
-                  </span>
+                  <span>{Math.round((manifest.totalUsedTokens / totalBudget) * 100)}%</span>
                 </div>
 
-                <div className="font-mono-data grid grid-cols-2 gap-1.5 text-[10px]">
+                <div className="font-mono-data grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
                   <span className="flex items-center gap-1.5">
-                    <i className="h-2 w-2 rounded-sm" style={{ background: 'var(--tier-p0)' }} />
-                    P0 规则/衔接：{manifest.tierUsage.p0}
+                    <i className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--tier-p0)' }} />
+                    P0 {manifest.tierUsage.p0}
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <i className="h-2 w-2 rounded-sm" style={{ background: 'var(--tier-p1)' }} />
-                    P1 角色/伏笔：{manifest.tierUsage.p1}
+                    <i className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--tier-p1)' }} />
+                    P1 {manifest.tierUsage.p1}
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <i className="h-2 w-2 rounded-sm" style={{ background: 'var(--tier-p2)' }} />
-                    P2 词条/摘要：{manifest.tierUsage.p2}
+                    <i className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--tier-p2)' }} />
+                    P2 {manifest.tierUsage.p2}
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <i className="h-2 w-2 rounded-sm" style={{ background: 'var(--tier-p3)' }} />
-                    P3 远距 RAG：{manifest.tierUsage.p3}
+                    <i className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--tier-p3)' }} />
+                    P3 {manifest.tierUsage.p3}
                   </span>
                 </div>
               </div>
 
               {/* Character Snapshots */}
-              <section className="space-y-1.5">
-                <h4 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                  角色动态快照 ({manifest.includedCharacterSnapshots.length})
+              <section
+                className="space-y-1.5 border-b pb-4"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <h4
+                  className="text-[10.5px] font-medium uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  角色快照 · {manifest.includedCharacterSnapshots.length}
                 </h4>
                 {manifest.includedCharacterSnapshots.length === 0 ? (
                   <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>无注入角色</p>
                 ) : (
-                  manifest.includedCharacterSnapshots.map((snap) => (
-                    <div
-                      key={snap.characterId}
-                      className="flex items-center justify-between rounded border px-2.5 py-1.5 text-xs"
-                      style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
-                    >
-                      <span className="font-medium">{snap.name}</span>
-                      <span className="font-mono-data text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                        @第{snap.effectiveChapterIndex}章 · {snap.tokenCount}t
-                      </span>
-                    </div>
-                  ))
+                  <div className="space-y-1">
+                    {manifest.includedCharacterSnapshots.map((snap) => (
+                      <div
+                        key={snap.characterId}
+                        className="flex items-center justify-between py-0.5 text-[12px]"
+                      >
+                        <span className="truncate font-medium">{snap.name}</span>
+                        <span
+                          className="font-mono-data shrink-0 text-[10px]"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          #{snap.effectiveChapterIndex} · {snap.tokenCount}t
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </section>
 
               {/* Triggered Lorebook */}
-              <section className="space-y-1.5">
-                <h4 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                  激活世界书词条 ({manifest.triggeredLoreEntries.length})
+              <section
+                className="space-y-1.5 border-b pb-4"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <h4
+                  className="text-[10.5px] font-medium uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  激活词条 · {manifest.triggeredLoreEntries.length}
                 </h4>
-                {manifest.triggeredLoreEntries.map((lore) => (
-                  <div
-                    key={lore.loreId}
-                    className="space-y-0.5 rounded border px-2.5 py-1.5 text-xs"
-                    style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="truncate font-medium">{lore.title}</span>
-                      <span className="font-mono-data text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                        {lore.constant ? '常驻' : `D${lore.depth}`} · {lore.tokenCount}t
-                      </span>
-                    </div>
-                    {lore.matchedKeys.length > 0 && (
-                      <div className="text-[10px]" style={{ color: 'var(--accent-text)' }}>
-                        命中：{lore.matchedKeys.join(', ')}
+                <div className="space-y-2">
+                  {manifest.triggeredLoreEntries.map((lore) => (
+                    <div key={lore.loreId} className="space-y-0.5 text-[12px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium">{lore.title}</span>
+                        <span
+                          className="font-mono-data shrink-0 text-[10px]"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {lore.constant ? '常驻' : `D${lore.depth}`} · {lore.tokenCount}t
+                        </span>
                       </div>
-                    )}
-                  </div>
-                ))}
+                      {lore.matchedKeys.length > 0 && (
+                        <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                          命中：{lore.matchedKeys.join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </section>
 
               {/* Rolling Summaries & RAG */}
               <section className="space-y-1.5">
-                <h4 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                  滚动摘要与远距 RAG
-                </h4>
-                <div
-                  className="space-y-1 rounded border p-2.5 text-[11px]"
-                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
+                <h4
+                  className="text-[10.5px] font-medium uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
                 >
-                  <div>近期章摘要：{manifest.rollingSummaries.recentChapters.map((c) => `#${c}`).join(', ') || '无'}</div>
+                  滚动摘要与远距召回
+                </h4>
+                <div className="space-y-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  <div>近期章：{manifest.rollingSummaries.recentChapters.map((c) => `#${c}`).join(', ') || '无'}</div>
                   <div>
-                    中观块摘要：
+                    中观块：
                     {manifest.rollingSummaries.arcChunks.map((a) => `${a.startChapter}-${a.endChapter}`).join(', ') || '无'}
                   </div>
-                  <div>远距召回切片：{manifest.ragChunks.length} 条</div>
+                  <div>远距切片：{manifest.ragChunks.length} 条</div>
                 </div>
                 {manifest.ragChunks.map((chunk) => (
                   <div
                     key={chunk.chunkId}
-                    className="flex items-center justify-between rounded border px-2.5 py-1 text-[11px]"
-                    style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+                    className="flex items-center justify-between pt-1 text-[11px]"
+                    style={{ color: 'var(--text-muted)' }}
                   >
                     <span>
                       第{chunk.chapterIndex}章 · {chunk.sourceType}
@@ -298,20 +330,26 @@ export function InspectorDrawerPane() {
 
               {/* Dropped Items */}
               {manifest.droppedItems.length > 0 && (
-                <section className="space-y-1.5">
-                  <h4 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--status-warn)' }}>
-                    被裁剪 / 拦截 ({manifest.droppedItems.length})
+                <section
+                  className="space-y-1.5 border-t pt-4"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <h4
+                    className="text-[10.5px] font-medium uppercase tracking-wider"
+                    style={{ color: 'var(--status-warn)' }}
+                  >
+                    裁剪 / 拦截 · {manifest.droppedItems.length}
                   </h4>
                   {manifest.droppedItems.map((d) => (
                     <div
                       key={`${d.tier}-${d.id}`}
-                      className="flex items-center justify-between rounded border px-2.5 py-1 text-[11px]"
-                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                      className="flex items-center justify-between py-0.5 text-[11px]"
+                      style={{ color: 'var(--text-muted)' }}
                     >
                       <span className="truncate">[{d.tier}] {d.label}</span>
-                      <span className="shrink-0 font-mono-data text-[10px]">
+                      <span className="font-mono-data shrink-0 text-[10px]">
                         {d.dropReason === 'spoiler_locked'
-                          ? '防剧透锁定'
+                          ? '防剧透'
                           : d.dropReason === 'deduplicated'
                             ? '去重'
                             : '超预算'}
@@ -323,39 +361,37 @@ export function InspectorDrawerPane() {
             </div>
           )
         ) : !criticReport ? (
-          <p className="p-4 text-center text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            当前章节版本尚无 Critic 质检报告。运行流水线后将显示设定一致性、OOC 与信息差、节奏衔接及文风评分。
+          <p
+            className="px-2 py-8 text-center text-[11.5px] leading-relaxed"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            当前章节版本暂无 Critic 质检报告。运行流水线后将显示设定一致性、OOC 与节奏评分。
           </p>
         ) : (
-          <div className="space-y-4" data-testid="critic-report-panel">
-            {/* Score Summary Card */}
+          <div className="animate-nf-in space-y-5" data-testid="critic-report-panel">
+            {/* Score Summary */}
             <div
-              className="space-y-3 rounded-lg border p-3.5"
-              style={{
-                borderColor: criticReport.passed
-                  ? 'color-mix(in srgb, var(--status-ok) 40%, transparent)'
-                  : 'color-mix(in srgb, var(--status-danger) 45%, transparent)',
-                background: 'var(--bg-surface)'
-              }}
+              className="space-y-3 border-b pb-4"
+              style={{ borderColor: 'var(--border-subtle)' }}
             >
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                     综合质检评分
                   </div>
                   <div
-                    className="font-mono-data text-3xl font-bold leading-tight"
+                    className="font-mono-data text-3xl font-semibold leading-tight tracking-tight"
                     style={{
                       color: criticReport.passed ? 'var(--status-ok)' : 'var(--status-danger)'
                     }}
                   >
                     {criticReport.total_score}
-                    <span className="text-sm font-normal" style={{ color: 'var(--text-muted)' }}>
+                    <span className="ml-0.5 text-xs font-normal" style={{ color: 'var(--text-muted)' }}>
                       /100
                     </span>
                   </div>
                 </div>
-                <Badge tone={criticReport.passed ? 'ok' : 'danger'}>
+                <Badge tone={criticReport.passed ? 'ok' : 'danger'} dot>
                   {criticReport.passed ? '质检通过' : '未通过拦截'}
                 </Badge>
               </div>
@@ -367,17 +403,23 @@ export function InspectorDrawerPane() {
                   { label: '衔接与节拍推进', val: criticReport.dimension_scores.pacing_and_transition, max: 25 },
                   { label: '文风与视角严密', val: criticReport.dimension_scores.prose_style_and_pov, max: 20 }
                 ].map((dim) => (
-                  <div key={dim.label} className="space-y-0.5">
+                  <div key={dim.label} className="space-y-1">
                     <div className="flex justify-between">
                       <span style={{ color: 'var(--text-secondary)' }}>{dim.label}</span>
-                      <span className="font-mono-data">{dim.val}/{dim.max}</span>
+                      <span className="font-mono-data" style={{ color: 'var(--text-muted)' }}>
+                        {dim.val}/{dim.max}
+                      </span>
                     </div>
-                    <div className="h-1.5 overflow-hidden rounded-full" style={{ background: 'var(--bg-input)' }}>
+                    <div
+                      className="h-1 overflow-hidden rounded-full"
+                      style={{ background: 'var(--bg-surface-hover)' }}
+                    >
                       <div
-                        className="h-full rounded-full"
+                        className="h-full w-full origin-left rounded-full transition-transform duration-300"
                         style={{
-                          width: `${Math.min(100, (dim.val / dim.max) * 100)}%`,
-                          background: dim.val / dim.max >= 0.75 ? 'var(--status-ok)' : 'var(--status-warn)'
+                          transform: `scaleX(${Math.min(1, dim.val / dim.max)})`,
+                          background:
+                            dim.val / dim.max >= 0.75 ? 'var(--status-ok)' : 'var(--status-warn)'
                         }}
                       />
                     </div>
@@ -387,18 +429,23 @@ export function InspectorDrawerPane() {
             </div>
 
             {/* Issues List */}
-            <section className="space-y-2">
-              <h4 className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-                审计问题清单 ({criticReport.issues.length})
+            <section className="space-y-2.5">
+              <h4
+                className="text-[10.5px] font-medium uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                审计问题 · {criticReport.issues.length}
               </h4>
               {criticReport.issues.length === 0 ? (
-                <p className="text-xs" style={{ color: 'var(--status-ok)' }}>未发现设定冲突或 OOC 硬伤。</p>
+                <p className="text-xs" style={{ color: 'var(--status-ok)' }}>
+                  未发现设定冲突或 OOC 硬伤
+                </p>
               ) : (
                 criticReport.issues.map((issue, idx) => (
                   <div
                     key={`${issue.category}-${idx}`}
-                    className="space-y-1.5 rounded-lg border p-2.5 text-xs"
-                    style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+                    className="space-y-1.5 border-b pb-3 text-[11.5px] last:border-b-0"
+                    style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <div className="flex items-center gap-1.5">
                       <Badge
@@ -418,14 +465,14 @@ export function InspectorDrawerPane() {
                     </div>
                     {issue.quote && (
                       <blockquote
-                        className="font-serif-prose border-l-2 pl-2 text-[11px]"
-                        style={{ borderColor: 'var(--accent)', color: 'var(--text-secondary)' }}
+                        className="border-l-2 pl-2 text-[11px]"
+                        style={{ borderColor: 'var(--mark-warm)', color: 'var(--text-secondary)' }}
                       >
                         “{issue.quote}”
                       </blockquote>
                     )}
                     <p className="leading-relaxed">{issue.explanation}</p>
-                    <p className="text-[11px]" style={{ color: 'var(--accent-text)' }}>
+                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                       修复：{issue.fix_instruction}
                     </p>
                   </div>
@@ -434,31 +481,34 @@ export function InspectorDrawerPane() {
             </section>
 
             {/* Manual Override / Repair Actions */}
-            <section className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
+            <section
+              className="space-y-2 border-t pt-3.5"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
               <textarea
                 rows={2}
                 className="nf-input w-full px-2.5 py-1.5 text-xs"
-                placeholder="输入定向返修指导（留空则复用 Critic 汇总指令）"
+                placeholder="定向返修指导（留空复用 Critic 意见）"
                 value={repairFeedback}
                 onChange={(e) => setRepairFeedback(e.target.value)}
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleRetryWithFeedback()}
-                  className="nf-btn-secondary inline-flex items-center justify-center gap-1 py-1.5 text-xs"
+                  className="nf-btn-secondary inline-flex items-center justify-center gap-1 py-1.5 text-[11.5px]"
                 >
-                  <RotateCw size={12} />
+                  <RotateCw size={11} />
                   定向返修
                 </button>
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleForceApprove()}
-                  className="nf-btn-ok inline-flex items-center justify-center gap-1 py-1.5 text-xs"
+                  className="nf-btn-ok inline-flex items-center justify-center gap-1 py-1.5 text-[11.5px]"
                 >
-                  <CheckCircle2 size={12} />
+                  <CheckCircle2 size={11} />
                   忽略并放行
                 </button>
               </div>

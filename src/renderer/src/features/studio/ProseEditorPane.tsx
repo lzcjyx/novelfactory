@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Columns2,
+  Minus,
   Play,
+  Plus,
   Save,
   Sparkles,
   X
@@ -22,28 +24,39 @@ const SOURCE_LABELS: Record<ChapterVersionSource, string> = {
 };
 
 export function ProseEditorPane() {
-  const { pushToast } = useAppStore();
-  const {
-    bookState,
-    chapterDetail,
-    isLoadingChapter,
-    streamingTextByChapter,
-    styleWarningsByChapter,
-    liveRun,
-    refreshActiveBook,
-    refreshChapterDetail
-  } = useWorkspaceStore();
+  const pushToast = useAppStore((s) => s.pushToast);
+  const editorFont = useAppStore((s) => s.editorFont);
+  const editorFontSize = useAppStore((s) => s.editorFontSize);
+  const toggleEditorFont = useAppStore((s) => s.toggleEditorFont);
+  const setEditorFontSize = useAppStore((s) => s.setEditorFontSize);
+
+  const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
+  const targetChapterWords = useWorkspaceStore(
+    (s) => s.bookState?.book.targetChapterWords ?? 5500
+  );
+  const povMode = useWorkspaceStore((s) => s.bookState?.book.povMode ?? 'third_limited');
+  const chapterDetail = useWorkspaceStore((s) => s.chapterDetail);
+  const isLoadingChapter = useWorkspaceStore((s) => s.isLoadingChapter);
+  const activeChapterId = chapterDetail?.chapter.id ?? null;
+  const streamingBuffer = useWorkspaceStore((s) =>
+    activeChapterId ? s.streamingTextByChapter[activeChapterId] : undefined
+  );
+  const styleWarnings = useWorkspaceStore((s) =>
+    activeChapterId ? s.styleWarningsByChapter[activeChapterId] : undefined
+  );
+  const isPipelineRunning = useWorkspaceStore((s) => s.liveRun?.status === 'running');
+  const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
+  const refreshChapterDetail = useWorkspaceStore((s) => s.refreshChapterDetail);
 
   const [draft, setDraft] = useState('');
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [showBrief, setShowBrief] = useState(true);
 
-  // Diff viewer state
   const [diffMode, setDiffMode] = useState(false);
   const [compareVersionId, setCompareVersionId] = useState<string>('');
 
-  // Floating selection rewrite state
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [selection, setSelection] = useState<{
     start: number;
@@ -63,15 +76,8 @@ export function ProseEditorPane() {
   const activeVersion = chapterDetail?.activeVersion ?? null;
   const versions = chapterDetail?.versions ?? [];
 
-  const streamingBuffer = activeChapter
-    ? streamingTextByChapter[activeChapter.id]
-    : undefined;
   const isStreaming =
-    streamingBuffer !== undefined &&
-    (liveRun?.status === 'running' || isGenerating);
-  const styleWarnings = activeChapter
-    ? styleWarningsByChapter[activeChapter.id] ?? []
-    : [];
+    streamingBuffer !== undefined && (isPipelineRunning || isGenerating);
 
   useEffect(() => {
     setDraft(activeVersion?.contentMd ?? '');
@@ -88,9 +94,9 @@ export function ProseEditorPane() {
     } else {
       setCompareVersionId('');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChapter?.id, activeVersion?.id]);
 
-  // Smooth typewriter scroll during streaming
   useEffect(() => {
     if (isStreaming && textareaRef.current) {
       textareaRef.current.scrollTop = textareaRef.current.scrollHeight;
@@ -108,19 +114,20 @@ export function ProseEditorPane() {
     [versions, compareVersionId]
   );
 
-  if (!bookState) {
+  if (!bookId) {
     return null;
   }
 
   if (!activeChapter) {
     return (
-      <div className="paper-surface flex flex-1 items-center justify-center p-8 text-sm" style={{ color: 'var(--text-muted)' }}>
-        请在左侧卷章树中选择一章开始阅读、修订或启动流式生成。
+      <div
+        className="paper-surface flex flex-1 items-center justify-center p-8 text-[13px]"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        请在左侧目录中选择一章开始阅读、修订或启动流式生成
       </div>
     );
   }
-
-  const isPipelineRunning = liveRun?.status === 'running';
 
   const handleSave = async (
     nextText = draft,
@@ -130,7 +137,7 @@ export function ProseEditorPane() {
     setIsSaving(true);
     try {
       await getApi().saveHumanEdit({
-        bookId: bookState.book.id,
+        bookId,
         chapterId: activeChapter.id,
         contentMd: nextText,
         source,
@@ -156,7 +163,7 @@ export function ProseEditorPane() {
   const handleSwitchVersion = async (versionId: string) => {
     try {
       await getApi().switchChapterVersion({
-        bookId: bookState.book.id,
+        bookId,
         chapterId: activeChapter.id,
         versionId
       });
@@ -171,14 +178,20 @@ export function ProseEditorPane() {
     setIsGenerating(true);
     try {
       const res = await getApi().runSingleChapter({
-        bookId: bookState.book.id,
+        bookId,
         chapterId: activeChapter.id
       });
       await Promise.all([refreshChapterDetail(activeChapter.id), refreshActiveBook()]);
       if (res.status === 'finalized') {
-        pushToast('ok', `第${activeChapter.chapterIndex}章已生成并定稿（花费 $${res.spentUsd.toFixed(4)}）`);
+        pushToast(
+          'ok',
+          `第${activeChapter.chapterIndex}章已生成并定稿（花费 $${res.spentUsd.toFixed(4)}）`
+        );
       } else {
-        pushToast('warn', `第${activeChapter.chapterIndex}章暂停：${res.pauseReason ?? res.status}`);
+        pushToast(
+          'warn',
+          `第${activeChapter.chapterIndex}章暂停：${res.pauseReason ?? res.status}`
+        );
       }
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
@@ -196,7 +209,6 @@ export function ProseEditorPane() {
       const text = draft.slice(start, end);
       if (text.trim().length >= 2) {
         setSelection({ start, end, text });
-        return;
       }
     }
   };
@@ -215,7 +227,7 @@ export function ProseEditorPane() {
     setRewriteMeta(null);
     try {
       const res = await getApi().partialRewrite({
-        bookId: bookState.book.id,
+        bookId,
         chapterId: activeChapter.id,
         fullContentMd: draft,
         selectedText: selection.text,
@@ -226,7 +238,10 @@ export function ProseEditorPane() {
       });
       setRewriteResult(res.rewrittenText);
       setRewriteMeta({ modelUsed: res.modelUsed, usage: res.usage });
-      pushToast('info', `已生成局部${rewriteMode === 'polish' ? '润色' : rewriteMode === 'expand' ? '扩写' : '重写'}建议（$${res.costUsd.toFixed(4)}）`);
+      pushToast(
+        'info',
+        `已生成局部${rewriteMode === 'polish' ? '润色' : rewriteMode === 'expand' ? '扩写' : '重写'}建议（$${res.costUsd.toFixed(4)}）`
+      );
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -255,28 +270,35 @@ export function ProseEditorPane() {
     }
   };
 
+  const warnings = styleWarnings ?? [];
+
   return (
     <div className="paper-surface relative flex min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Chapter Header & Controls */}
+      {/* Crisp Single-Row Studio Toolbar */}
       <header
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3"
-        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+        className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-4"
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
       >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="font-mono-data text-xs font-semibold" style={{ color: 'var(--accent-text)' }}>
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="font-mono-data shrink-0 text-[11px] font-medium"
+            style={{ color: 'var(--mark-warm)' }}
+          >
             第{activeChapter.chapterIndex}章
           </span>
-          <h2 className="font-serif-prose truncate text-base font-semibold">
+          <h2 className="truncate text-[13.5px] font-semibold tracking-[-0.01em]">
             {activeChapter.title}
           </h2>
-          <ChapterStatusBadge status={isStreaming ? 'generating' : activeChapter.status} />
+          <span className="hidden sm:inline-flex">
+            <ChapterStatusBadge status={isStreaming ? 'generating' : activeChapter.status} compact />
+          </span>
           {isDirty && <Badge tone="warn">未保存</Badge>}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           {versions.length > 0 && (
             <select
-              className="nf-input font-mono-data px-2 py-1 text-xs"
+              className="nf-input font-mono-data h-7 max-w-[172px] px-1.5 text-[11px]"
               value={activeVersion?.id ?? ''}
               disabled={isPipelineRunning || isStreaming}
               onChange={(e) => void handleSwitchVersion(e.target.value)}
@@ -295,13 +317,14 @@ export function ProseEditorPane() {
             <button
               type="button"
               onClick={() => setDiffMode((m) => !m)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs ${
-                diffMode ? 'nf-btn-primary' : 'nf-btn-secondary'
+              className={`inline-flex h-7 items-center gap-1 px-2 text-[11.5px] ${
+                diffMode ? 'nf-btn-primary' : 'nf-btn-ghost'
               }`}
               data-testid="toggle-diff-btn"
+              title="版本 Diff 对比"
             >
               <Columns2 size={13} />
-              Diff 对比
+              <span className="hidden xl:inline">Diff 对比</span>
             </button>
           )}
 
@@ -309,57 +332,78 @@ export function ProseEditorPane() {
             type="button"
             disabled={isSaving || isStreaming || isPipelineRunning}
             onClick={() => void handleSave()}
-            className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+            className="nf-btn-secondary inline-flex h-7 items-center gap-1 px-2.5 text-[11.5px]"
             data-testid="save-chapter-btn"
           >
-            <Save size={13} />
-            {isSaving ? '保存中...' : '保存修订'}
+            <Save size={12.5} />
+            <span>{isSaving ? '保存中' : '保存修订'}</span>
           </button>
 
           <button
             type="button"
-            disabled={isGenerating || liveRun?.status === 'running'}
+            disabled={isGenerating || isPipelineRunning}
             onClick={() => void handleRunSingle()}
-            className="nf-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs"
+            className="nf-btn-primary inline-flex h-7 items-center gap-1 px-2.5 text-[11.5px]"
             data-testid="run-single-chapter-btn"
           >
-            <Play size={13} />
-            {isGenerating ? '流式生成中...' : '单章运行'}
+            <Play size={12} />
+            <span>{isGenerating ? '生成中' : '单章运行'}</span>
           </button>
         </div>
       </header>
 
-      {/* Brief & Style warnings ribbon */}
-      {(activeChapter.outlineBrief || styleWarnings.length > 0) && (
+      {/* Whisper-quiet Brief / Style Warning Strip */}
+      {((activeChapter.outlineBrief && showBrief) || warnings.length > 0) && (
         <div
-          className="space-y-1 border-b px-5 py-2 text-xs"
-          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
+          className="flex items-center justify-between gap-3 border-b px-4 py-1.5 text-[11.5px]"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
         >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            {activeChapter.outlineBrief && showBrief && (
+              <p className="truncate" style={{ color: 'var(--text-secondary)' }}>
+                <span style={{ color: 'var(--text-muted)' }}>细纲 · </span>
+                {activeChapter.outlineBrief}
+              </p>
+            )}
+            {warnings.length > 0 && (
+              <div
+                className="flex items-center gap-1.5 text-[11px]"
+                style={{ color: 'var(--status-warn)' }}
+              >
+                <AlertTriangle size={11} />
+                <span className="truncate">{warnings[warnings.length - 1]}</span>
+              </div>
+            )}
+          </div>
           {activeChapter.outlineBrief && (
-            <p className="truncate" style={{ color: 'var(--text-secondary)' }}>
-              <span className="font-semibold" style={{ color: 'var(--accent-text)' }}>细纲：</span>
-              {activeChapter.outlineBrief}
-            </p>
-          )}
-          {styleWarnings.length > 0 && (
-            <div className="flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--status-warn)' }}>
-              <AlertTriangle size={12} />
-              <span className="truncate">{styleWarnings[styleWarnings.length - 1]}</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowBrief(false)}
+              className="nf-btn-ghost shrink-0 p-0.5"
+              aria-label="收起细纲提示"
+            >
+              <X size={12} />
+            </button>
           )}
         </div>
       )}
 
-      {/* Diff Mode OR Literary Markdown Editor */}
-      <div className="relative flex-1 overflow-hidden p-4">
+      {/* Main Writing Canvas */}
+      <div className="relative flex-1 overflow-hidden">
         {isLoadingChapter ? (
-          <div className="flex h-full items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
-            正在载入章节版本...
+          <div
+            className="flex h-full items-center justify-center text-xs"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            正在载入章节…
           </div>
         ) : diffMode && activeVersion ? (
-          <div className="flex h-full flex-col gap-2">
-            <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              <span>对比基准版本：</span>
+          <div className="flex h-full flex-col gap-2.5 p-4">
+            <div
+              className="flex items-center gap-2 text-xs"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <span>对比基准：</span>
               <select
                 className="nf-input font-mono-data px-2 py-1 text-xs"
                 value={compareVersionId}
@@ -390,7 +434,7 @@ export function ProseEditorPane() {
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex h-full max-w-3xl flex-col">
+          <div className="mx-auto flex h-full w-full max-w-[720px] flex-col px-6 py-7 lg:px-10">
             <textarea
               ref={textareaRef}
               value={displayedText}
@@ -408,11 +452,16 @@ export function ProseEditorPane() {
                 }
               }}
               placeholder={
-                '在此直接撰写章节 Markdown 正文，或点击右上角「单章运行」启动五步闭环流式创作。\n\n提示：选中任意段落可唤起「划词局部 AI 润色 / 扩写 / 重写」浮窗。'
+                '在此直接撰写正文，或点击右上角「单章运行」启动流式创作。\n\n选中任意段落可唤起「划词局部 AI 润色 / 扩写 / 重写」。'
               }
               data-testid="studio-prose-textarea"
-              className="font-serif-prose h-full w-full resize-none bg-transparent text-[15.5px] leading-[1.95] tracking-[0.01em] focus:outline-none"
-              style={{ color: 'var(--text-primary)' }}
+              className={`${
+                editorFont === 'serif' ? 'font-serif-prose' : 'font-sans-prose'
+              } pane-scroll h-full w-full resize-none bg-transparent leading-[1.92] tracking-[0.01em] focus:outline-none`}
+              style={{
+                color: 'var(--text-primary)',
+                fontSize: `${editorFontSize}px`
+              }}
             />
           </div>
         )}
@@ -420,21 +469,21 @@ export function ProseEditorPane() {
         {/* Floating Partial AI Rewrite Popover */}
         {selection && !diffMode && !isStreaming && (
           <div
-            className="animate-nf-in absolute bottom-6 right-6 z-20 w-80 max-w-[calc(100%-2rem)] space-y-3 rounded-xl border p-4 xl:w-96"
+            className="animate-nf-pop absolute bottom-5 right-5 z-20 w-80 max-w-[calc(100%-2.5rem)] space-y-2.5 rounded-xl p-3.5 xl:w-[360px]"
             style={{
               background: 'var(--bg-surface-elevated)',
-              borderColor: 'var(--accent-border)',
               boxShadow: 'var(--shadow-float)'
             }}
             data-testid="partial-rewrite-popover"
           >
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--accent-text)' }}>
-                <Sparkles size={13} />
-                划词局部 AI 重写（已选 {selection.text.length} 字）
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                <Sparkles size={13} style={{ color: 'var(--mark-warm)' }} />
+                划词重写（已选 {selection.text.length} 字）
               </span>
               <button
                 type="button"
+                className="nf-btn-ghost p-1"
                 onClick={() => {
                   setSelection(null);
                   setRewriteResult(null);
@@ -442,11 +491,11 @@ export function ProseEditorPane() {
                 }}
                 aria-label="关闭局部重写浮窗"
               >
-                <X size={14} />
+                <X size={13} />
               </button>
             </div>
 
-            <div className="flex gap-1.5">
+            <div className="flex gap-1 rounded-md p-0.5" style={{ background: 'var(--bg-input)' }}>
               {(
                 [
                   { id: 'polish', label: '润色' },
@@ -458,8 +507,8 @@ export function ProseEditorPane() {
                   key={m.id}
                   type="button"
                   onClick={() => setRewriteMode(m.id)}
-                  className={`flex-1 px-2 py-1 text-xs ${
-                    rewriteMode === m.id ? 'nf-btn-primary' : 'nf-btn-secondary'
+                  className={`flex-1 rounded-[5px] px-2 py-1 text-[11.5px] transition-colors ${
+                    rewriteMode === m.id ? 'nf-btn-primary' : 'nf-btn-ghost'
                   }`}
                 >
                   {m.label}
@@ -469,29 +518,34 @@ export function ProseEditorPane() {
 
             <input
               className="nf-input w-full px-2.5 py-1.5 text-xs"
-              placeholder="补充指令（例如：加强冷峻环境白描，削弱心理直叙）"
+              placeholder="补充指令（如：加强环境白描，削弱心理直叙）"
               value={rewriteInstruction}
               onChange={(e) => setRewriteInstruction(e.target.value)}
             />
 
             {rewriteResult !== null && (
               <div
-                className="font-serif-prose max-h-36 overflow-y-auto rounded border p-2.5 text-xs leading-relaxed"
-                style={{ borderColor: 'var(--status-ok)', background: 'var(--bg-input)' }}
+                className={`${
+                  editorFont === 'serif' ? 'font-serif-prose' : 'font-sans-prose'
+                } max-h-36 overflow-y-auto rounded-md border p-2.5 text-[12.5px] leading-relaxed`}
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--status-ok) 35%, transparent)',
+                  background: 'var(--bg-input)'
+                }}
               >
                 {rewriteResult}
               </div>
             )}
 
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-1.5">
               <button
                 type="button"
                 disabled={isRewriting}
                 onClick={() => void handlePartialRewrite()}
                 data-testid="partial-rewrite-generate-btn"
-                className="nf-btn-secondary px-3 py-1 text-xs"
+                className="nf-btn-secondary px-3 py-1 text-[11.5px]"
               >
-                {isRewriting ? '生成中...' : rewriteResult !== null ? '重新生成' : '生成建议'}
+                {isRewriting ? '生成中…' : rewriteResult !== null ? '重新生成' : '生成建议'}
               </button>
               {rewriteResult !== null && (
                 <button
@@ -499,7 +553,7 @@ export function ProseEditorPane() {
                   disabled={isSaving || isPipelineRunning}
                   onClick={() => void handleApplyRewrite()}
                   data-testid="partial-rewrite-apply-btn"
-                  className="nf-btn-primary px-3 py-1 text-xs"
+                  className="nf-btn-primary px-3 py-1 text-[11.5px]"
                 >
                   应用并存为新版本
                 </button>
@@ -509,31 +563,79 @@ export function ProseEditorPane() {
         )}
       </div>
 
-      {/* Footer Telemetry */}
+      {/* Minimal Status & Reading Controls Footer */}
       <footer
-        className="flex items-center justify-between border-t px-5 py-1.5 text-[11px]"
+        className="flex h-8 shrink-0 items-center justify-between gap-2 border-t px-4 text-[10.5px]"
         style={{
           borderColor: 'var(--border-subtle)',
-          background: 'var(--bg-surface)',
+          background: 'var(--bg-editor)',
           color: 'var(--text-muted)'
         }}
       >
-        <div className="flex items-center gap-3">
-          <span className="font-mono-data">
-            {wordCount} / {bookState.book.targetChapterWords} 字
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="font-mono-data shrink-0">
+            {wordCount} / {targetChapterWords} 字
           </span>
           {activeVersion && (
-            <span className="font-mono-data">模型：{activeVersion.modelUsed}</span>
+            <span className="font-mono-data truncate">模型：{activeVersion.modelUsed}</span>
+          )}
+          {activeChapter.outlineBrief && !showBrief && (
+            <button
+              type="button"
+              onClick={() => setShowBrief(true)}
+              className="nf-btn-ghost px-1.5 py-0.5 text-[10px]"
+            >
+              显示细纲
+            </button>
           )}
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex shrink-0 items-center gap-2">
           {isStreaming && (
-            <span className="inline-flex items-center gap-1.5" style={{ color: 'var(--status-info)' }}>
-              <span className="h-1.5 w-1.5 rounded-full animate-nf-pulse" style={{ background: 'var(--status-info)' }} />
+            <span
+              className="inline-flex items-center gap-1.5"
+              style={{ color: 'var(--status-info)' }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full animate-nf-pulse"
+                style={{ background: 'var(--status-info)' }}
+              />
               流式接收中
             </span>
           )}
-          <span>视角锁定：{bookState.book.povMode}</span>
+
+          {/* Reader Typography Switch (Obsidian-style) */}
+          <div className="hidden items-center gap-0.5 sm:flex">
+            <button
+              type="button"
+              onClick={toggleEditorFont}
+              className="nf-btn-ghost px-1.5 py-0.5 text-[10.5px]"
+              title="切换正文字体（黑体 / 宋体）"
+            >
+              {editorFont === 'serif' ? '宋体' : '黑体'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditorFontSize(editorFontSize - 0.5)}
+              className="nf-btn-ghost inline-flex h-5 w-5 items-center justify-center"
+              aria-label="减小字号"
+            >
+              <Minus size={10} />
+            </button>
+            <span className="font-mono-data w-7 text-center text-[10px]">
+              {editorFontSize.toFixed(0)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditorFontSize(editorFontSize + 0.5)}
+              className="nf-btn-ghost inline-flex h-5 w-5 items-center justify-center"
+              aria-label="增大字号"
+            >
+              <Plus size={10} />
+            </button>
+          </div>
+
+          <span className="hidden md:inline">视角：{povMode}</span>
         </div>
       </footer>
     </div>

@@ -3,6 +3,7 @@ import type { HealthPingResponse, AppInfoResponse } from '@shared/contracts/heal
 
 export type WorkbenchView = 'architect' | 'studio' | 'codex' | 'factory';
 export type ThemeMode = 'dark' | 'light';
+export type EditorFontFamily = 'sans' | 'serif';
 
 export interface ToastItem {
   id: string;
@@ -11,6 +12,8 @@ export interface ToastItem {
 }
 
 const THEME_STORAGE_KEY = 'novel-factory-theme';
+const EDITOR_FONT_KEY = 'novel-factory-editor-font';
+const EDITOR_SIZE_KEY = 'novel-factory-editor-size';
 
 function loadInitialTheme(): ThemeMode {
   try {
@@ -24,15 +27,48 @@ function loadInitialTheme(): ThemeMode {
   return 'dark';
 }
 
+function loadInitialEditorFont(): EditorFontFamily {
+  try {
+    const saved = window.localStorage.getItem(EDITOR_FONT_KEY);
+    if (saved === 'serif' || saved === 'sans') {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 'sans';
+}
+
+function loadInitialEditorSize(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(EDITOR_SIZE_KEY));
+    if (Number.isFinite(raw) && raw >= 13 && raw <= 22) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 15.5;
+}
+
 function applyThemeToDom(theme: ThemeMode): void {
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', theme);
+  }
+  if (typeof window !== 'undefined' && window.novelFactory?.setWindowTheme) {
+    void window.novelFactory.setWindowTheme({ theme }).catch(() => {
+      // ignore if window overlay is unavailable
+    });
   }
 }
 
 interface AppState {
   activeView: WorkbenchView;
   theme: ThemeMode;
+  editorFont: EditorFontFamily;
+  editorFontSize: number;
+  studioShowTree: boolean;
+  studioShowInspector: boolean;
   health: HealthPingResponse | null;
   appInfo: AppInfoResponse | null;
   ipcError: string | null;
@@ -43,6 +79,10 @@ interface AppState {
   setActiveView: (view: WorkbenchView) => void;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
+  toggleEditorFont: () => void;
+  setEditorFontSize: (size: number) => void;
+  toggleStudioTree: () => void;
+  toggleStudioInspector: () => void;
   setShowBookModal: (open: boolean) => void;
   setShowExportModal: (open: boolean) => void;
   pushToast: (tone: ToastItem['tone'], message: string) => void;
@@ -56,6 +96,10 @@ applyThemeToDom(initialTheme);
 export const useAppStore = create<AppState>((set, get) => ({
   activeView: 'architect',
   theme: initialTheme,
+  editorFont: loadInitialEditorFont(),
+  editorFontSize: loadInitialEditorSize(),
+  studioShowTree: true,
+  studioShowInspector: true,
   health: null,
   appInfo: null,
   ipcError: null,
@@ -77,18 +121,39 @@ export const useAppStore = create<AppState>((set, get) => ({
     const next: ThemeMode = get().theme === 'dark' ? 'light' : 'dark';
     get().setTheme(next);
   },
+  toggleEditorFont: () => {
+    const next: EditorFontFamily = get().editorFont === 'sans' ? 'serif' : 'sans';
+    try {
+      window.localStorage.setItem(EDITOR_FONT_KEY, next);
+    } catch {
+      // ignore
+    }
+    set({ editorFont: next });
+  },
+  setEditorFontSize: (size) => {
+    const clamped = Math.max(13, Math.min(22, size));
+    try {
+      window.localStorage.setItem(EDITOR_SIZE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+    set({ editorFontSize: clamped });
+  },
+  toggleStudioTree: () => set((s) => ({ studioShowTree: !s.studioShowTree })),
+  toggleStudioInspector: () =>
+    set((s) => ({ studioShowInspector: !s.studioShowInspector })),
   setShowBookModal: (showBookModal) => set({ showBookModal }),
   setShowExportModal: (showExportModal) => set({ showExportModal }),
   pushToast: (tone, message) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     set((state) => ({
-      toasts: [...state.toasts.slice(-2), { id, tone, message }]
+      toasts: [...state.toasts.slice(-1), { id, tone, message }]
     }));
     window.setTimeout(() => {
       set((state) => ({
         toasts: state.toasts.filter((item) => item.id !== id)
       }));
-    }, tone === 'danger' ? 6000 : 3000);
+    }, tone === 'danger' ? 5500 : 2800);
   },
   dismissToast: (id) =>
     set((state) => ({
@@ -110,6 +175,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         bridge.healthPing({ clientTime: Date.now() }),
         bridge.getAppInfo()
       ]);
+      // Ensure native Windows titlebar overlay matches saved renderer theme once IPC is live.
+      applyThemeToDom(get().theme);
       set({ health, appInfo, isChecking: false });
     } catch (error) {
       set({

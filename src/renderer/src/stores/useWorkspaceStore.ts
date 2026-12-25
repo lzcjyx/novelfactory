@@ -14,6 +14,7 @@ import type {
   ProviderModelInfo,
   ProviderProfileMeta,
   ProviderType,
+  StorageInfo,
   UsageLogRecord
 } from '@shared/types/domain';
 import {
@@ -81,6 +82,7 @@ interface WorkspaceState {
     pricing: ModelPricing;
   }>;
   embeddingStatus: EmbeddingBindingStatus | null;
+  storageInfo: StorageInfo | null;
   runtimeSettings: AiRuntimeSettings;
   todayUsage: { totalCalls: number; totalTokens: number; totalCostUsd: number };
   totalUsage: { totalCalls: number; totalTokens: number; totalCostUsd: number };
@@ -110,6 +112,7 @@ interface WorkspaceState {
   refreshChapterDetail: (chapterId?: string) => Promise<void>;
   selectCharacter: (characterId: string | null) => void;
   refreshAiConfig: () => Promise<void>;
+  refreshStorageInfo: () => Promise<void>;
   fetchProviderModels: (providerId: string) => Promise<ModelListResult>;
   clearProviderModels: (providerId: string) => void;
   refreshUsage: () => Promise<void>;
@@ -138,6 +141,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   routes: [],
   pricing: [],
   embeddingStatus: null,
+  storageInfo: null,
   runtimeSettings: { sessionLimitCooldownMs: 5000, interStageDelayMs: 0 },
   todayUsage: { totalCalls: 0, totalTokens: 0, totalCostUsd: 0 },
   totalUsage: { totalCalls: 0, totalTokens: 0, totalCostUsd: 0 },
@@ -163,6 +167,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const [books] = await Promise.all([
         bridge.listBooks(),
         get().refreshAiConfig(),
+        get().refreshStorageInfo(),
         get().refreshUsage()
       ]);
       set({ books, isLoadingBooks: false });
@@ -328,6 +333,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         bridge.getRuntimeSettings()
       ]);
     set({ providers, routes, pricing, embeddingStatus, runtimeSettings });
+  },
+
+  refreshStorageInfo: async () => {
+    const bridge = window.novelFactory;
+    if (!bridge?.getStorageInfo) {
+      return;
+    }
+    try {
+      const storageInfo = await bridge.getStorageInfo();
+      set({ storageInfo });
+    } catch {
+      // ignore if unavailable
+    }
   },
 
   fetchProviderModels: async (providerId) => {

@@ -5,11 +5,18 @@ export const IPC_CHANNELS = {
   // Diagnostics
   HEALTH_PING: 'health:ping',
   APP_INFO: 'app:info',
+  STORAGE_GET_INFO: 'storage:getInfo',
+  STORAGE_SET_DEFAULT_DIR: 'storage:setDefaultDir',
+  DIALOG_SELECT_FOLDER: 'dialog:selectFolder',
+  DIALOG_SELECT_BOOK_FILE: 'dialog:selectBookFile',
+  SHELL_REVEAL_PATH: 'shell:revealPath',
+  WINDOW_SET_THEME: 'window:setTheme',
 
   // Book workspace
   BOOK_LIST: 'book:list',
   BOOK_CREATE: 'book:create',
   BOOK_OPEN: 'book:open',
+  BOOK_OPEN_EXISTING: 'book:openExisting',
   BOOK_GET_STATE: 'book:getState',
   BOOK_UPDATE: 'book:update',
   BOOK_EXPORT_MANUSCRIPT: 'book:exportManuscript',

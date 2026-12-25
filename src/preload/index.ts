@@ -3,14 +3,23 @@ import { IPC_CHANNELS } from '@shared/contracts/channels';
 import type { NovelFactoryApi } from '@shared/types/domain';
 
 const api: NovelFactoryApi = {
-  // Diagnostics
+  // Diagnostics & local storage / shell
   healthPing: (payload) => ipcRenderer.invoke(IPC_CHANNELS.HEALTH_PING, payload),
   getAppInfo: () => ipcRenderer.invoke(IPC_CHANNELS.APP_INFO),
+  getStorageInfo: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_GET_INFO),
+  setDefaultBooksDir: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.STORAGE_SET_DEFAULT_DIR, input),
+  selectFolder: (input) => ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_FOLDER, input),
+  selectBookFile: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_BOOK_FILE, input),
+  revealPath: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHELL_REVEAL_PATH, input),
+  setWindowTheme: (input) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_THEME, input),
 
   // Book workspace
   listBooks: () => ipcRenderer.invoke(IPC_CHANNELS.BOOK_LIST),
   createBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_CREATE, input),
   openBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_OPEN, input),
+  openExistingBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_OPEN_EXISTING, input),
   getBookState: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_GET_STATE, input),
   updateBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_UPDATE, input),
   exportManuscript: (input) =>
