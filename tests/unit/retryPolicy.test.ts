@@ -433,4 +433,21 @@ describe('RetryPolicy', () => {
     expect(abortAttempts).toBe(1);
     expect(Date.now() - started).toBeLessThan(2000);
   });
+
+  it('classifies proxy mid-stream drops (unexpected EOF / premature close / ECONNABORTED) as retryable NETWORK_ERROR', () => {
+    for (const err of [
+      new Error('unexpected EOF'),
+      new Error('premature close'),
+      new Error('connection closed before response'),
+      Object.assign(new Error('read error'), { code: 'ECONNABORTED' })
+    ]) {
+      const classified = classifyAiError(err);
+      expect(classified.code).toBe('NETWORK_ERROR');
+      expect(classified.retryable).toBe(true);
+    }
+
+    const nonRetryable = classifyAiError(new Error('internal schema mismatch'));
+    expect(nonRetryable.code).toBe('SERVER_ERROR');
+    expect(nonRetryable.retryable).toBe(false);
+  });
 });

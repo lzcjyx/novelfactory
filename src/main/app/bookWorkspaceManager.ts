@@ -6,6 +6,7 @@ import { LoreMatcher } from '@main/domain/memory/loreMatcher';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
 import { normalizeLoreTitleKey } from '@main/domain/pipeline';
 import { RollbackService } from '@main/domain/state/rollbackService';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import {
   BOOK_MIGRATIONS,
   BookRepository,
@@ -730,7 +731,7 @@ export class BookWorkspaceManager {
     }
     if (existing.status !== 'pending') {
       throw new PipelineStateError(
-        `词条候选「${existing.title}」已审核（当前状态：${existing.status}）。`
+        `词条候选${formatCornerQuotedTitle(existing.title)}已审核（当前状态：${existing.status}）。`
       );
     }
 
@@ -806,7 +807,7 @@ export class BookWorkspaceManager {
       .some((entry) => isDuplicateTitle(entry.title));
     if (hasDupBeforeAsync) {
       throw new PipelineStateError(
-        `正式世界书中已存在同名词条「${finalTitle}」，请修改标题后再批准或驳回该候选。`
+        `正式世界书中已存在同名词条${formatCornerQuotedTitle(finalTitle)}，请修改标题后再批准或驳回该候选。`
       );
     }
 
@@ -824,7 +825,7 @@ export class BookWorkspaceManager {
       const latest = ctx.repo.getLoreCandidate(existing.id);
       if (!latest || latest.status !== 'pending') {
         throw new PipelineStateError(
-          `词条候选「${existing.title}」状态已变更，请刷新后重试。`
+          `词条候选${formatCornerQuotedTitle(existing.title)}状态已变更，请刷新后重试。`
         );
       }
       const hasDup = ctx.repo
@@ -832,7 +833,7 @@ export class BookWorkspaceManager {
         .some((entry) => isDuplicateTitle(entry.title));
       if (hasDup) {
         throw new PipelineStateError(
-          `正式世界书中已存在同名词条「${finalTitle}」，请修改标题后再批准或驳回该候选。`
+          `正式世界书中已存在同名词条${formatCornerQuotedTitle(finalTitle)}，请修改标题后再批准或驳回该候选。`
         );
       }
 

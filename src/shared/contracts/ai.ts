@@ -167,6 +167,8 @@ export interface DefaultPricingEntry {
 /**
  * Reference USD pricing per 1M tokens. Users can override any entry in global.sqlite.
  * DeepSeek V4.1/V4 models use official Peak rates (Off-Peak is 50% lower).
+ * Gemini 4 Hydrogen uses official Standard Paid Tier rates (thinking tokens billed as output);
+ * the same reference row is seeded for `openai_compatible` gateways serving `gemini-4-hydrogen`.
  * SiliconFlow standard `BAAI/bge-m3` is Free ($0/M); `Pro/BAAI/bge-m3` is ~¥0.07/M (~$0.01/M).
  */
 export const DEFAULT_MODEL_PRICING: readonly DefaultPricingEntry[] = [
@@ -237,8 +239,17 @@ export const DEFAULT_MODEL_PRICING: readonly DefaultPricingEntry[] = [
     providerType: 'gemini',
     modelPattern: 'gemini-4-hydrogen',
     pricing: {
-      inputPerMillionUsd: 0.3,
-      outputPerMillionUsd: 2.5,
+      inputPerMillionUsd: 1.5,
+      outputPerMillionUsd: 7.5,
+      cachedInputPerMillionUsd: 0.075
+    }
+  },
+  {
+    providerType: 'openai_compatible',
+    modelPattern: 'gemini-4-hydrogen',
+    pricing: {
+      inputPerMillionUsd: 1.5,
+      outputPerMillionUsd: 7.5,
       cachedInputPerMillionUsd: 0.075
     }
   },

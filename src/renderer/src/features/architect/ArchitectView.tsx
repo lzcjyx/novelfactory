@@ -12,7 +12,8 @@ import {
 import {
   DEFAULT_BANNED_AI_PHRASES,
   DEFAULT_TARGET_CHAPTER_WORDS,
-  GENRE_PRESETS
+  GENRE_PRESETS,
+  LONG_CHAPTER_WORD_THRESHOLD
 } from '@shared/presets/genres';
 import type { GenrePresetId, PovMode } from '@shared/types/domain';
 import type { MasterOutline, WorldRules } from '@shared/contracts/pipeline';
@@ -504,6 +505,8 @@ export function ArchitectView() {
               <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>章字数</label>
               <input
                 type="number"
+                min={300}
+                max={20000}
                 className="nf-input font-mono-data w-full px-2 py-1.5 text-[12.5px]"
                 value={targetChapterWords}
                 onChange={(e) => setTargetChapterWords(Number(e.target.value) || DEFAULT_TARGET_CHAPTER_WORDS)}
@@ -520,6 +523,16 @@ export function ArchitectView() {
             </div>
           </div>
         </div>
+
+        {targetChapterWords < LONG_CHAPTER_WORD_THRESHOLD && (
+          <p
+            className="text-[11px]"
+            style={{ color: 'var(--status-warn)' }}
+            data-testid="short-chapter-target-warning"
+          >
+            当前单章目标 {targetChapterWords} 字低于 {LONG_CHAPTER_WORD_THRESHOLD} 字标准，将自动关闭长章保底扩写与字数门禁。
+          </p>
+        )}
 
         <div className="grid gap-4 md:grid-cols-3">
           <div className="space-y-1.5">

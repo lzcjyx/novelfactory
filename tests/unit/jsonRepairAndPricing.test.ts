@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { DEFAULT_MODEL_PRICING } from '@shared/contracts/ai';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import {
   CriticReportSchema,
   normalizeCriticReportPayload
@@ -290,7 +291,7 @@ describe('JSON repair & usage pricing', () => {
     }
   });
 
-  it('includes default pricing for deepseek-flash, deepseek-v4-pro, and siliconflow BAAI/bge-m3', () => {
+  it('includes default pricing for deepseek-flash, deepseek-v4-pro, siliconflow BAAI/bge-m3, and gemini-4-hydrogen (gemini & openai_compatible)', () => {
     expect(
       DEFAULT_MODEL_PRICING.some(
         (e) => e.providerType === 'deepseek' && e.modelPattern === 'deepseek-flash' && e.pricing.inputPerMillionUsd > 0
@@ -306,5 +307,33 @@ describe('JSON repair & usage pricing', () => {
         (e) => e.providerType === 'siliconflow' && e.modelPattern === 'BAAI/bge-m3'
       )
     ).toBe(true);
+    for (const providerType of ['gemini', 'openai_compatible'] as const) {
+      const entry = DEFAULT_MODEL_PRICING.find(
+        (e) => e.providerType === providerType && e.modelPattern === 'gemini-4-hydrogen'
+      );
+      expect(entry?.pricing).toEqual({
+        inputPerMillionUsd: 1.5,
+        outputPerMillionUsd: 7.5,
+        cachedInputPerMillionUsd: 0.075
+      });
+    }
+  });
+
+  it('formats corner-quoted titles without double nesting and handles unbalanced edge cases', () => {
+    expect(formatCornerQuotedTitle('盐引 封渡令')).toBe('「盐引 封渡令」');
+    expect(formatCornerQuotedTitle('「盐引 封渡令」')).toBe('「盐引 封渡令」');
+    expect(formatCornerQuotedTitle('「「盐引 封渡令」」')).toBe('「盐引 封渡令」');
+    expect(formatCornerQuotedTitle('  「 盐引 封渡令 」  ')).toBe('「盐引 封渡令」');
+    expect(formatCornerQuotedTitle('「甲」与「乙」')).toBe('『「甲」与「乙」』');
+    expect(formatCornerQuotedTitle('「未闭合')).toBe('『「未闭合』');
+    expect(formatCornerQuotedTitle('未开启」')).toBe('『未开启」』');
+    expect(formatCornerQuotedTitle('「」')).toBe('「」');
+    expect(formatCornerQuotedTitle('「「」」')).toBe('「」');
+    expect(formatCornerQuotedTitle('「  」')).toBe('「」');
+    expect(formatCornerQuotedTitle('   ')).toBe('「」');
+    expect(formatCornerQuotedTitle('「「甲」与「乙」」')).toBe('『「甲」与「乙」』');
+    expect(formatCornerQuotedTitle('「甲」「乙」')).toBe('『「甲」「乙」』');
+    expect(formatCornerQuotedTitle('')).toBe('「」');
+    expect(formatCornerQuotedTitle('《封渡令》')).toBe('「《封渡令》」');
   });
 });

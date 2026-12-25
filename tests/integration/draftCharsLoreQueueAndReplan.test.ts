@@ -694,7 +694,7 @@ describe('Draft Character Extraction, Lore Review Queue & Rolling Replanning', (
         candidateId: punctDupCand.id,
         action: 'approve'
       })
-    ).rejects.toThrow(/已存在同名词条/);
+    ).rejects.toThrow('正式世界书中已存在同名词条「既有 铁律」，请修改标题后再批准或驳回该候选。');
 
     // Batch approve handles duplicate formal title (including punctuation variant) gracefully via skipped list
     const dupCand = repo.upsertLoreCandidate({

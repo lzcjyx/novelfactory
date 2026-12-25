@@ -650,4 +650,186 @@ describe('Long Web-Novel Chapter Generation (>= 5000 words)', () => {
     expect(repTokens).toContain('猛地');
     expect(repTokens).not.toContain('缓缓');
   });
+
+  it('retries mid-stream retryable drops and empty/truncated beats per beat without losing prior beats or retrying pre-chunk/non-retryable errors', async () => {
+    const { book, chapter } = setupBook(5500);
+    const twoBeats: SceneBeat[] = [1, 2].map((idx) => ({
+      beat_index: idx,
+      scene_location: `地点${idx}`,
+      pov_character: '林远',
+      characters_present: ['林远'],
+      goal_and_conflict: `目标${idx}`,
+      information_delta: `线${idx}`,
+      forbidden_spoilers: [],
+      target_words: 2700
+    }));
+
+    // 1. Mid-stream NETWORK_ERROR on beat 2 after emitting text recovers without losing beat 1 or duplicating live text deltas
+    const warnings: string[] = [];
+    const liveDeltas: string[] = [];
+    let beat1Calls = 0;
+    let beat2Calls = 0;
+    const midStreamWriter = new SceneWriter(
+      makeFakeLlm({
+        async *onStream(_role, req) {
+          const prompt = req.userPrompt ?? '';
+          if (prompt.includes('[当前正在撰写] 节拍1')) {
+            beat1Calls += 1;
+            const text = makeParagraphs(120, '第一拍林远按剑听雨，檐水连成珠帘。');
+            yield { type: 'text', delta: text };
+            yield { type: 'done', result: { text, model: 'm1', providerId: 'p1', usage: USAGE, costUsd: 0.01 } };
+            return;
+          }
+          beat2Calls += 1;
+          if (beat2Calls === 1) {
+            yield { type: 'text', delta: '残缺半段' };
+            throw Object.assign(new Error('unexpected EOF'), {
+              code: 'NETWORK_ERROR',
+              retryable: true
+            });
+          }
+          const text = makeParagraphs(120, '第二拍林远推门出廊，灯影在积水里摇晃。');
+          yield { type: 'text', delta: text };
+          yield {
+            type: 'done',
+            result: { text, model: 'm1', providerId: 'p1', usage: USAGE, costUsd: 0.02, finishReason: 'length' }
+          };
+        }
+      }),
+      { sleep: async () => undefined }
+    );
+    const recovered = await midStreamWriter.writeChapter({
+      book,
+      chapter,
+      promptVariables: basePromptVars,
+      beats: twoBeats,
+      autoExpandUnderLength: false,
+      callbacks: {
+        onTextDelta: (d) => liveDeltas.push(d),
+        onStyleWarning: (w) => warnings.push(w)
+      }
+    });
+    expect(beat1Calls).toBe(1);
+    expect(beat2Calls).toBe(2);
+    expect(recovered.contentMd).toContain('第一拍');
+    expect(recovered.contentMd).toContain('第二拍');
+    expect(recovered.contentMd).not.toContain('残缺半段');
+    // Live preview must not append the retried beat 2 text onto the failed partial chunk
+    expect(liveDeltas.join('')).toContain('残缺半段');
+    expect(liveDeltas.join('')).not.toContain('第二拍');
+    expect(warnings.some((w) => w.includes('节拍 2 流式生成中断（NETWORK_ERROR）'))).toBe(true);
+    expect(warnings.some((w) => w.includes('finish_reason=length'))).toBe(true);
+
+    // 2. Pre-chunk retryable error is NOT retried by SceneWriter (ModelRouter owns pre-chunk retries)
+    let preChunkAttempts = 0;
+    const preChunkWriter = new SceneWriter(
+      makeFakeLlm({
+        async *onStream() {
+          preChunkAttempts += 1;
+          throw Object.assign(new Error('503 before stream'), {
+            code: 'SERVER_ERROR',
+            retryable: true
+          });
+        }
+      }),
+      { sleep: async () => undefined }
+    );
+    await expect(
+      preChunkWriter.writeChapter({
+        book,
+        chapter,
+        promptVariables: basePromptVars,
+        beats: twoBeats,
+        autoExpandUnderLength: false
+      })
+    ).rejects.toThrow('503 before stream');
+    expect(preChunkAttempts).toBe(1);
+
+    // 3. Non-retryable mid-stream error fails immediately
+    let nonRetryAttempts = 0;
+    const authWriter = new SceneWriter(
+      makeFakeLlm({
+        async *onStream() {
+          nonRetryAttempts += 1;
+          yield { type: 'reasoning', delta: '思考' };
+          throw Object.assign(new Error('auth revoked'), {
+            code: 'AUTH_ERROR',
+            retryable: false
+          });
+        }
+      }),
+      { sleep: async () => undefined }
+    );
+    await expect(
+      authWriter.writeChapter({
+        book,
+        chapter,
+        promptVariables: basePromptVars,
+        beats: twoBeats,
+        autoExpandUnderLength: false
+      })
+    ).rejects.toThrow('auth revoked');
+    expect(nonRetryAttempts).toBe(1);
+
+    // 4. Empty beat retries and accounts for usage/cost of empty truncated response
+    let emptyAttempts = 0;
+    const emptyWarnings: string[] = [];
+    const emptyRecoverWriter = new SceneWriter(
+      makeFakeLlm({
+        async *onStream(_role, req) {
+          if ((req.userPrompt ?? '').includes('[当前正在撰写] 节拍1')) {
+            const text = makeParagraphs(120, '第一拍林远按剑听雨，檐水连成珠帘。');
+            yield { type: 'text', delta: text };
+            yield { type: 'done', result: { text, model: 'm1', providerId: 'p1', usage: USAGE, costUsd: 0.01 } };
+            return;
+          }
+          emptyAttempts += 1;
+          if (emptyAttempts === 1) {
+            yield {
+              type: 'done',
+              result: { text: '', model: 'm1', providerId: 'p1', usage: USAGE, costUsd: 0.03, finishReason: 'length' }
+            };
+            return;
+          }
+          const text = makeParagraphs(120, '第二拍林远收刀入鞘，踏过积水石阶。');
+          yield { type: 'text', delta: text };
+          yield { type: 'done', result: { text, model: 'm1', providerId: 'p1', usage: USAGE, costUsd: 0.02 } };
+        }
+      }),
+      { sleep: async () => undefined }
+    );
+    const emptyRecovered = await emptyRecoverWriter.writeChapter({
+      book,
+      chapter,
+      promptVariables: basePromptVars,
+      beats: twoBeats,
+      autoExpandUnderLength: false,
+      callbacks: { onStyleWarning: (w) => emptyWarnings.push(w) }
+    });
+    expect(emptyAttempts).toBe(2);
+    expect(emptyRecovered.costUsd).toBeCloseTo(0.06, 6);
+    expect(emptyWarnings.some((w) => w.includes('未产出正文'))).toBe(true);
+
+    // 5. Persistently empty beat throws explicitly instead of silently writing a truncated short chapter
+    const alwaysEmptyWriter = new SceneWriter(
+      makeFakeLlm({
+        async *onStream() {
+          yield {
+            type: 'done',
+            result: { text: '', model: 'm1', providerId: 'p1', usage: USAGE, costUsd: 0.01, finishReason: 'length' }
+          };
+        }
+      }),
+      { sleep: async () => undefined }
+    );
+    await expect(
+      alwaysEmptyWriter.writeChapter({
+        book,
+        chapter,
+        promptVariables: basePromptVars,
+        beats: twoBeats,
+        autoExpandUnderLength: false
+      })
+    ).rejects.toThrow(/beat 1 after 3 attempts/);
+  });
 });

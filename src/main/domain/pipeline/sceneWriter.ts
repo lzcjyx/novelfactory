@@ -73,9 +73,38 @@ export interface SceneWriterOutput {
 }
 
 const MAX_BEAT_EXPAND_ATTEMPTS = 2;
+const MAX_BEAT_RETRY_ATTEMPTS = 2;
 const MAX_POST_ASSEMBLY_EXPAND_PASSES = 3;
+const BEAT_RETRY_BASE_DELAY_MS = 800;
 const RELAY_TAIL_CODEPOINTS = 1800;
 const OPENING_ANCHOR_CODEPOINTS = 350;
+
+function isRetryableStreamError(err: unknown, abortSignal?: AbortSignal): boolean {
+  if (abortSignal?.aborted || !err || typeof err !== 'object') {
+    return false;
+  }
+  const candidate = err as { retryable?: unknown; code?: unknown; name?: unknown };
+  if (candidate.code === 'ABORTED' || candidate.name === 'AbortError') {
+    return false;
+  }
+  return candidate.retryable === true;
+}
+
+function isTruncatedFinishReason(finishReason?: string): boolean {
+  return typeof finishReason === 'string' && /^(length|max_tokens)$/i.test(finishReason);
+}
+
+function makeCallbacksWithoutTextAppend(
+  callbacks?: SceneWriterCallbacks
+): SceneWriterCallbacks | undefined {
+  if (!callbacks) {
+    return undefined;
+  }
+  return {
+    onReasoningDelta: callbacks.onReasoningDelta,
+    onStyleWarning: callbacks.onStyleWarning
+  };
+}
 
 function emptyUsage(): TokenUsage {
   return {
@@ -562,28 +591,109 @@ export class SceneWriter {
         input.callbacks?.onTextDelta?.('\n\n', beat.beat_index);
       }
 
-      const part = await this.consumeStream({
-        systemPrompt: prompt.systemPrompt,
-        userPrompt: prompt.userPrompt,
-        book: input.book,
-        chapter: input.chapter,
-        runId: input.runId,
-        beatIndex: beat.beat_index,
-        abortSignal: input.abortSignal,
-        povCharacterName: input.povCharacterName,
-        nonPovCharacterNames: input.nonPovCharacterNames,
-        customBannedPhrases: input.customBannedPhrases,
-        emittedKeys,
-        callbacks: input.callbacks
-      });
+      let beatProse = '';
+      let emittedTextForBeat = false;
+      for (let beatAttempt = 0; beatAttempt <= MAX_BEAT_RETRY_ATTEMPTS; beatAttempt += 1) {
+        this.throwIfAborted(input.abortSignal);
+        let receivedChunk = false;
+        let emittedTextThisAttempt = false;
+        const baseCallbacks = emittedTextForBeat
+          ? makeCallbacksWithoutTextAppend(input.callbacks)
+          : input.callbacks;
+        const attemptCallbacks: SceneWriterCallbacks | undefined = baseCallbacks
+          ? {
+              ...baseCallbacks,
+              onReasoningDelta: (delta) => {
+                receivedChunk = true;
+                baseCallbacks.onReasoningDelta?.(delta);
+              },
+              onTextDelta: baseCallbacks.onTextDelta
+                ? (delta, beatIndex) => {
+                    receivedChunk = true;
+                    emittedTextThisAttempt = true;
+                    emittedTextForBeat = true;
+                    baseCallbacks.onTextDelta?.(delta, beatIndex);
+                  }
+                : undefined
+            }
+          : undefined;
 
-      let beatProse = part.contentMd.trim();
-      accumulatedReasoning += part.reasoningText;
-      totalUsage = addUsage(totalUsage, part.usage);
-      totalCostUsd += part.costUsd;
-      lastModel = part.model;
-      lastProviderId = part.providerId;
-      allWarnings.push(...part.styleWarnings);
+        try {
+          const part = await this.consumeStream({
+            systemPrompt: prompt.systemPrompt,
+            userPrompt: prompt.userPrompt,
+            book: input.book,
+            chapter: input.chapter,
+            runId: input.runId,
+            beatIndex: beat.beat_index,
+            abortSignal: input.abortSignal,
+            povCharacterName: input.povCharacterName,
+            nonPovCharacterNames: input.nonPovCharacterNames,
+            customBannedPhrases: input.customBannedPhrases,
+            emittedKeys,
+            callbacks: attemptCallbacks,
+            onChunkReceived: () => {
+              receivedChunk = true;
+            }
+          });
+
+          accumulatedReasoning += part.reasoningText;
+          totalUsage = addUsage(totalUsage, part.usage);
+          totalCostUsd += part.costUsd;
+          if (part.model !== 'unknown') lastModel = part.model;
+          if (part.providerId !== 'unknown') lastProviderId = part.providerId;
+          allWarnings.push(...part.styleWarnings);
+          beatProse = part.contentMd.trim();
+
+          if (beatProse.length > 0) {
+            break;
+          }
+          if (beatAttempt < MAX_BEAT_RETRY_ATTEMPTS) {
+            const emptyMsg = isTruncatedFinishReason(part.finishReason)
+              ? `节拍 ${beat.beat_index} 因达到 token 上限未产出正文（finish_reason=${part.finishReason}），正在重试（第 ${beatAttempt + 1}/${MAX_BEAT_RETRY_ATTEMPTS} 次）。`
+              : `节拍 ${beat.beat_index} 返回空正文，正在重试（第 ${beatAttempt + 1}/${MAX_BEAT_RETRY_ATTEMPTS} 次）。`;
+            allWarnings.push(emptyMsg);
+            input.callbacks?.onStyleWarning?.(emptyMsg);
+            await this.sleepFn(
+              Math.max(
+                normalizeDelayMs(input.interCallDelayMs),
+                BEAT_RETRY_BASE_DELAY_MS * (beatAttempt + 1)
+              ),
+              input.abortSignal
+            );
+            continue;
+          }
+          throw new Error(
+            `Writer returned empty prose for chapter ${input.chapter.chapterIndex} beat ${beat.beat_index} after ${MAX_BEAT_RETRY_ATTEMPTS + 1} attempts.`
+          );
+        } catch (err) {
+          // Only retry mid-stream failures here; pre-chunk retries are already handled by ModelRouter.
+          if (
+            !receivedChunk ||
+            !isRetryableStreamError(err, input.abortSignal) ||
+            beatAttempt >= MAX_BEAT_RETRY_ATTEMPTS
+          ) {
+            throw err;
+          }
+          const code =
+            err && typeof err === 'object' && 'code' in err
+              ? String((err as { code?: unknown }).code ?? 'ERROR')
+              : 'ERROR';
+          const retryMsg = `节拍 ${beat.beat_index} 流式生成中断（${code}），正在单节拍重试（第 ${beatAttempt + 1}/${MAX_BEAT_RETRY_ATTEMPTS} 次）以保留已生成节拍。`;
+          allWarnings.push(retryMsg);
+          input.callbacks?.onStyleWarning?.(retryMsg);
+          if (emittedTextThisAttempt) {
+            emittedTextForBeat = true;
+          }
+          await this.sleepFn(
+            Math.max(
+              normalizeDelayMs(input.interCallDelayMs),
+              BEAT_RETRY_BASE_DELAY_MS * (beatAttempt + 1)
+            ),
+            input.abortSignal
+          );
+        }
+      }
 
       // In-place beat expansion if under-length and autoExpand is enabled
       if (autoExpand && beatProse.length > 0) {
@@ -793,13 +903,9 @@ export class SceneWriter {
     });
 
     // Skip forwarding text deltas during in-place rewrite so live preview does not concatenate old + new prose.
-    const callbacksWithoutTextAppend: SceneWriterCallbacks | undefined = params.input
-      .callbacks
-      ? {
-          onReasoningDelta: params.input.callbacks.onReasoningDelta,
-          onStyleWarning: params.input.callbacks.onStyleWarning
-        }
-      : undefined;
+    const callbacksWithoutTextAppend = makeCallbacksWithoutTextAppend(
+      params.input.callbacks
+    );
 
     return this.consumeStream({
       systemPrompt: prompt.systemPrompt,
@@ -949,7 +1055,8 @@ export class SceneWriter {
     customBannedPhrases?: readonly string[];
     emittedKeys?: Set<string>;
     callbacks?: SceneWriterCallbacks;
-  }): Promise<Omit<SceneWriterOutput, 'wordCount' | 'segmented'>> {
+    onChunkReceived?: () => void;
+  }): Promise<Omit<SceneWriterOutput, 'wordCount' | 'segmented'> & { finishReason?: string }> {
     const emittedKeys = params.emittedKeys ?? new Set<string>();
     const styleWarnings: string[] = [];
     let contentMd = '';
@@ -958,6 +1065,7 @@ export class SceneWriter {
     let providerId = 'unknown';
     let usage = emptyUsage();
     let costUsd = 0;
+    let finishReason: string | undefined;
     let lastCheckedLen = 0;
 
     const inspectLiveStyle = (force = false): void => {
@@ -1007,9 +1115,11 @@ export class SceneWriter {
 
     for await (const event of stream) {
       if (event.type === 'reasoning') {
+        params.onChunkReceived?.();
         reasoningText += event.delta;
         params.callbacks?.onReasoningDelta?.(event.delta);
       } else if (event.type === 'text') {
+        params.onChunkReceived?.();
         contentMd += event.delta;
         params.callbacks?.onTextDelta?.(event.delta, params.beatIndex);
         inspectLiveStyle(false);
@@ -1028,7 +1138,15 @@ export class SceneWriter {
         providerId = event.result.providerId;
         usage = event.result.usage;
         costUsd = event.result.costUsd;
+        finishReason = event.result.finishReason;
       }
+    }
+
+    if (isTruncatedFinishReason(finishReason)) {
+      const prefix = params.beatIndex !== undefined ? `节拍 ${params.beatIndex} ` : '';
+      const truncMsg = `${prefix}输出达到 token 上限被截断（finish_reason=${finishReason}），可能因思考耗尽或 maxOutputTokens 过小。`;
+      styleWarnings.push(truncMsg);
+      params.callbacks?.onStyleWarning?.(truncMsg);
     }
 
     inspectLiveStyle(true);
@@ -1040,7 +1158,8 @@ export class SceneWriter {
       providerId,
       usage,
       costUsd,
-      styleWarnings
+      styleWarnings,
+      ...(finishReason ? { finishReason } : {})
     };
   }
 }

@@ -11,6 +11,7 @@ import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
 const CATEGORY_LABELS: Record<LoreCategory, string> = {
   faction: '势力',
@@ -152,7 +153,7 @@ export function LorebookTab() {
       });
       setEditing(saved);
       await refreshActiveBook();
-      pushToast('ok', `已保存世界书词条「${saved.title}」`);
+      pushToast('ok', `已保存世界书词条${formatCornerQuotedTitle(saved.title)}`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     }
@@ -240,9 +241,9 @@ export function LorebookTab() {
       setEditingCandidateId(null);
       await refreshActiveBook();
       if (action === 'approve' && res.loreEntry) {
-        pushToast('ok', `已批准词条「${res.loreEntry.title}」并入库正式世界书`);
+        pushToast('ok', `已批准词条${formatCornerQuotedTitle(res.loreEntry.title)}并入库正式世界书`);
       } else {
-        pushToast('ok', `已驳回候选词条「${res.candidate.title}」`);
+        pushToast('ok', `已驳回候选词条${formatCornerQuotedTitle(res.candidate.title)}`);
       }
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
