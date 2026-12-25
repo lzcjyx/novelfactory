@@ -21,6 +21,18 @@ import {
   PipelineStreamEventSchema,
   type PipelineStreamEvent
 } from '@shared/contracts/pipeline';
+import {
+  applyWriterBeatResetEvent,
+  applyWriterTextEvent,
+  clearChapterStreamingState,
+  createEmptyStreamingMaps,
+  initChapterWriteStreamingState,
+  resolveRefreshedLiveRun,
+  type StreamingProgressState,
+  type StreamingSegment
+} from './streamingState';
+
+export type { StreamingProgressState, StreamingSegment };
 
 export interface ChapterDetailState {
   chapter: ChapterRecord;
@@ -93,6 +105,8 @@ interface WorkspaceState {
   liveStage: PipelineStage | null;
   liveAttempt: number;
   streamingTextByChapter: Record<string, string>;
+  streamingSegmentsByChapter: Record<string, StreamingSegment[]>;
+  streamingProgressByChapter: Record<string, StreamingProgressState>;
   styleWarningsByChapter: Record<string, string[]>;
   lastCriticByChapter: Record<
     string,
@@ -151,6 +165,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   liveStage: null,
   liveAttempt: 1,
   streamingTextByChapter: {},
+  streamingSegmentsByChapter: {},
+  streamingProgressByChapter: {},
   styleWarningsByChapter: {},
   lastCriticByChapter: {},
   reasoningLogs: [],
@@ -221,6 +237,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         ...(state.activeBookId !== bookId
           ? {
               streamingTextByChapter: {},
+              streamingSegmentsByChapter: {},
+              streamingProgressByChapter: {},
               styleWarningsByChapter: {},
               lastCriticByChapter: {},
               reasoningLogs: [],
@@ -270,11 +288,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         ? [...state.pipelineRuns].sort((a, b) => b.updatedAt - a.updatedAt)[0]!
         : null;
 
-    const nextRun = latestRun ?? get().liveRun;
-    const nextStage =
-      latestRun && latestRun.status !== 'running'
-        ? latestRun.currentStage
-        : get().liveStage ?? latestRun?.currentStage ?? null;
+    const { liveRun: nextRun, liveStage: nextStage } = resolveRefreshedLiveRun({
+      latestDbRun: latestRun,
+      currentLiveRun: get().liveRun,
+      currentLiveStage: get().liveStage
+    });
 
     set({
       bookState: state,
@@ -503,6 +521,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           return {
             liveRun: nextRun,
             liveStage: evt.currentStage,
+            ...(evt.status !== 'running' ? createEmptyStreamingMaps() : {}),
             eventLogs: [
               ...state.eventLogs.slice(-119),
               pushLog(
@@ -527,10 +546,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         set((state) => ({
           liveStage: evt.stage,
           liveAttempt: evt.attempt,
-          streamingTextByChapter:
-            evt.stage === 'write'
-              ? { ...state.streamingTextByChapter, [evt.chapterId]: '' }
-              : state.streamingTextByChapter,
+          ...(evt.stage === 'write'
+            ? initChapterWriteStreamingState(state, evt.chapterId, evt.attempt)
+            : {}),
           styleWarningsByChapter:
             evt.stage === 'write'
               ? { ...state.styleWarningsByChapter, [evt.chapterId]: [] }
@@ -548,11 +566,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
 
       case 'writer_text': {
+        set((state) => applyWriterTextEvent(state, evt));
+        break;
+      }
+
+      case 'writer_beat_reset': {
         set((state) => ({
-          streamingTextByChapter: {
-            ...state.streamingTextByChapter,
-            [evt.chapterId]: (state.streamingTextByChapter[evt.chapterId] ?? '') + evt.delta
-          }
+          ...applyWriterBeatResetEvent(state, evt),
+          eventLogs: [
+            ...state.eventLogs.slice(-119),
+            pushLog(
+              `第${evt.chapterIndex}章 节拍 ${evt.beatIndex} 中流重试（${evt.attempt}/${evt.maxAttempts}）：${evt.reason}，已清除该拍半截内容重新写入`,
+              evt.chapterIndex,
+              'write'
+            )
+          ]
         }));
         break;
       }
@@ -625,21 +653,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
 
       case 'chapter_committed': {
-        set((state) => {
-          const nextStream = { ...state.streamingTextByChapter };
-          delete nextStream[evt.chapterId];
-          return {
-            streamingTextByChapter: nextStream,
-            eventLogs: [
-              ...state.eventLogs.slice(-119),
-              pushLog(
-                `第${evt.chapterIndex}章已原子落库定稿（${evt.wordCount} 字）`,
-                evt.chapterIndex,
-                'extract'
-              )
-            ]
-          };
-        });
+        set((state) => ({
+          ...clearChapterStreamingState(state, evt.chapterId),
+          eventLogs: [
+            ...state.eventLogs.slice(-119),
+            pushLog(
+              `第${evt.chapterIndex}章已原子落库定稿（${evt.wordCount} 字）`,
+              evt.chapterIndex,
+              'extract'
+            )
+          ]
+        }));
         void get().refreshActiveBook();
         void get().refreshUsage();
         if (get().selectedChapterId === evt.chapterId) {

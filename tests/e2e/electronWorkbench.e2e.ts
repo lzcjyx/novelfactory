@@ -770,6 +770,100 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.getByTestId('save-runtime-settings-btn').click();
     await expect(window.locator('body')).toContainText('阶段间隔 0ms');
 
+    // Exercise P0 route presets & per-role maxOutputTokens validation + persistence
+    await window.getByTestId('route-preset-long_balanced').click();
+    await expect(window.getByTestId('route-thinking-writer')).toHaveValue('medium');
+    await expect(window.getByTestId('route-primary-max-tokens-writer')).toHaveValue('16384');
+    await expect(window.getByTestId('route-thinking-critic')).toHaveValue('high');
+    await expect(window.getByTestId('route-primary-max-tokens-critic')).toHaveValue('16384');
+
+    // Reject decimal maxOutputTokens before persisting
+    await window.getByTestId('route-primary-max-tokens-writer').fill('123.5');
+    await window.getByTestId('save-route-writer').click();
+    await expect(window.locator('body')).toContainText('1–1000000 的整数');
+
+    // Saving writer alone must NOT clobber unsaved preset draft on critic
+    await window.getByTestId('route-primary-max-tokens-writer').fill('16384');
+    await window.getByTestId('save-route-writer').click();
+    await expect(window.locator('body')).toContainText('已保存 writer 模型路由');
+    await expect(window.getByTestId('route-thinking-critic')).toHaveValue('high');
+    await expect(window.getByTestId('route-primary-max-tokens-critic')).toHaveValue('16384');
+
+    // Save all 5 routes & verify persistence, preset highlight across navigation, HTML5 validity, and fallback maxOutputTokens at 1360px
+    await window.getByTestId('save-all-routes-btn').click();
+    await expect(window.locator('body')).toContainText('已保存全部 5 个角色模型路由');
+    const isStepValid = await window
+      .getByTestId('route-primary-max-tokens-writer')
+      .evaluate((el) => (el as HTMLInputElement).checkValidity());
+    expect(isStepValid).toBe(true);
+
+    // Derived active preset highlight survives switching views and coming back
+    await window.getByTestId('nav-studio').click();
+    await window.getByTestId('nav-factory').click();
+    await expect(window.getByTestId('route-preset-long_balanced')).toHaveClass(/nf-btn-primary/);
+
+    // Configure fallback provider + fallback maxOutputTokens on writer and verify persistence + 1360px layout
+    const mockProviderValue = await window
+      .getByTestId('route-primary-provider-writer')
+      .inputValue();
+    await window.getByTestId('route-fallback-provider-writer').selectOption(mockProviderValue);
+    await window.getByTestId('route-fallback-model-select-writer').selectOption('deepseek-flash');
+    await window.getByTestId('route-fallback-max-tokens-writer').fill('8192');
+    await window.getByTestId('save-route-writer').click();
+    await expect(window.locator('body')).toContainText('已保存 writer 模型路由');
+
+    const persistedRoutes = await window.evaluate(() =>
+      (
+        window as unknown as {
+          novelFactory: {
+            listRoutes: () => Promise<
+              Array<{
+                role: string;
+                primary: { maxOutputTokens?: number; thinking?: { level?: string } };
+                fallback?: { maxOutputTokens?: number };
+              }>
+            >;
+          };
+        }
+      ).novelFactory.listRoutes()
+    );
+    const writerRoute = persistedRoutes.find((r) => r.role === 'writer');
+    const criticRoute = persistedRoutes.find((r) => r.role === 'critic');
+    expect(writerRoute?.primary.maxOutputTokens).toBe(16384);
+    expect(writerRoute?.primary.thinking?.level).toBe('medium');
+    expect(writerRoute?.fallback?.maxOutputTokens).toBe(8192);
+    expect(criticRoute?.primary.maxOutputTokens).toBe(16384);
+    expect(criticRoute?.primary.thinking?.level).toBe('high');
+
+    await window.setViewportSize({ width: 1360, height: 860 });
+    await window.getByTestId('route-fallback-max-tokens-writer').scrollIntoViewIfNeeded();
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'factory-routing-p0-fallback-1360.png') });
+
+    // Restore writer fallback back to none so subsequent steps use primary routing cleanly
+    await window.getByTestId('route-fallback-provider-writer').selectOption('');
+    await window.getByTestId('save-route-writer').click();
+    await expect(window.locator('body')).toContainText('已保存 writer 模型路由');
+
+    // Clearing maxOutputTokens persists as undefined (model default)
+    await window.getByTestId('route-primary-max-tokens-extractor').fill('');
+    await window.getByTestId('save-route-extractor').click();
+    await expect(window.locator('body')).toContainText('已保存 extractor 模型路由');
+    const routesAfterClear = await window.evaluate(() =>
+      (
+        window as unknown as {
+          novelFactory: {
+            listRoutes: () => Promise<Array<{ role: string; primary: { maxOutputTokens?: number } }>>;
+          };
+        }
+      ).novelFactory.listRoutes()
+    );
+    expect(routesAfterClear.find((r) => r.role === 'extractor')?.primary.maxOutputTokens).toBeUndefined();
+
+    await window.setViewportSize({ width: 1080, height: 800 });
+    await window.getByTestId('route-preset-long_balanced').scrollIntoViewIfNeeded();
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'factory-routing-p0-1080.png') });
+    await window.setViewportSize({ width: 1360, height: 860 });
+
     // 3. Import SillyTavern V2 PNG character card in Codex + add second character for relationship graph
     await window.getByTestId('nav-codex').click();
     await window.getByTestId('chara-card-file-input').setInputFiles(cardPngPath);
@@ -1339,6 +1433,214 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await expect(window.getByText('已忽略告警并放行第3章')).toBeVisible();
     await window.getByRole('button', { name: '定向返修' }).click();
     await expect(window.getByText(/已按质检意见完成定向返修并定稿/)).toBeVisible({ timeout: 15_000 });
+
+    // 8e. Verify writer_beat_reset + live streaming progress strip in Studio via real main->renderer IPC events
+    await window.getByTestId('nav-studio').click();
+    await window.getByTestId('studio-chapter-item-1').click();
+    const ch1Meta = await window.evaluate(async () => {
+      const api = (
+        window as unknown as {
+          novelFactory: {
+            listBooks: () => Promise<Array<{ id: string }>>;
+            getBookState: (p: { bookId: string }) => Promise<{
+              chapters: Array<{ id: string; volumeId: string; chapterIndex: number }>;
+            }>;
+          };
+        }
+      ).novelFactory;
+      const books = await api.listBooks();
+      const targetBook = books[0]!;
+      const st = await api.getBookState({ bookId: targetBook.id });
+      const ch1 = st.chapters.find((c) => c.chapterIndex === 1)!;
+      return { bookId: targetBook.id, volumeId: ch1.volumeId, chapterId: ch1.id };
+    });
+    const sendEvt = async (evt: Record<string, unknown>) => {
+      await app.evaluate(async ({ BrowserWindow }, payload) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        win?.webContents.send('pipeline:event', payload);
+      }, evt);
+    };
+    const now = Date.now();
+    await sendEvt({
+      type: 'run_status',
+      runId: 'e2e-stream-demo',
+      bookId: ch1Meta.bookId,
+      volumeId: ch1Meta.volumeId,
+      status: 'running',
+      currentChapterIndex: 1,
+      currentStage: 'write',
+      spentUsd: 0.01,
+      pauseReason: null,
+      timestamp: now
+    });
+    await sendEvt({
+      type: 'stage_change',
+      runId: 'e2e-stream-demo',
+      bookId: ch1Meta.bookId,
+      chapterId: ch1Meta.chapterId,
+      chapterIndex: 1,
+      stage: 'write',
+      attempt: 1,
+      timestamp: now + 1
+    });
+    await sendEvt({
+      type: 'writer_text',
+      runId: 'e2e-stream-demo',
+      bookId: ch1Meta.bookId,
+      chapterId: ch1Meta.chapterId,
+      chapterIndex: 1,
+      beatIndex: 1,
+      totalBeats: 2,
+      delta: '第一拍正文已落定。',
+      timestamp: now + 2
+    });
+    await sendEvt({
+      type: 'writer_text',
+      runId: 'e2e-stream-demo',
+      bookId: ch1Meta.bookId,
+      chapterId: ch1Meta.chapterId,
+      chapterIndex: 1,
+      beatIndex: 2,
+      totalBeats: 2,
+      delta: '\n\n残缺半段',
+      timestamp: now + 3
+    });
+    await expect(window.getByTestId('studio-streaming-progress')).toContainText('第 2/2 拍');
+    await expect(window.getByTestId('studio-streaming-progress')).toContainText('已生成 13 字');
+    await expect(window.getByTestId('studio-prose-textarea')).toHaveValue('第一拍正文已落定。\n\n残缺半段');
+
+    await sendEvt({
+      type: 'writer_beat_reset',
+      runId: 'e2e-stream-demo',
+      bookId: ch1Meta.bookId,
+      chapterId: ch1Meta.chapterId,
+      chapterIndex: 1,
+      beatIndex: 2,
+      totalBeats: 2,
+      attempt: 1,
+      maxAttempts: 2,
+      reason: 'NETWORK_ERROR（unexpected EOF）',
+      timestamp: now + 4
+    });
+    await expect(window.getByTestId('studio-prose-textarea')).toHaveValue('第一拍正文已落定。');
+    await expect(window.getByTestId('studio-streaming-retry')).toContainText('重试 1/2');
+    await expect(window.getByTestId('studio-streaming-retry')).toContainText('unexpected EOF');
+    await window.screenshot({ path: join(SCREENSHOT_DIR, 'studio-streaming-retry.png') });
+
+    await sendEvt({
+      type: 'writer_text',
+      runId: 'e2e-stream-demo',
+      bookId: ch1Meta.bookId,
+      chapterId: ch1Meta.chapterId,
+      chapterIndex: 1,
+      beatIndex: 2,
+      totalBeats: 2,
+      delta: '\n\n第二拍重写完成。',
+      timestamp: now + 5
+    });
+    await expect(window.getByTestId('studio-prose-textarea')).toHaveValue('第一拍正文已落定。\n\n第二拍重写完成。');
+    await expect(window.getByTestId('studio-streaming-progress')).toContainText('已生成 17 字');
+
+    await sendEvt({
+      type: 'chapter_committed',
+      runId: 'e2e-stream-demo',
+      bookId: ch1Meta.bookId,
+      chapterId: ch1Meta.chapterId,
+      chapterIndex: 1,
+      versionId: 'e2e-demo-v',
+      wordCount: 17,
+      timestamp: now + 6
+    });
+    await sendEvt({
+      type: 'run_status',
+      runId: 'e2e-stream-demo',
+      bookId: ch1Meta.bookId,
+      volumeId: ch1Meta.volumeId,
+      status: 'completed',
+      currentChapterIndex: 1,
+      currentStage: 'extract',
+      spentUsd: 0.01,
+      pauseReason: null,
+      timestamp: now + 7
+    });
+    await expect(window.getByTestId('studio-streaming-progress')).toHaveCount(0);
+
+    // Non-committed failed run must also clear stale streaming state so a later run won't flash it
+    await sendEvt({
+      type: 'run_status',
+      runId: 'e2e-stream-abort',
+      bookId: ch1Meta.bookId,
+      volumeId: ch1Meta.volumeId,
+      status: 'running',
+      currentChapterIndex: 1,
+      currentStage: 'write',
+      spentUsd: 0.01,
+      pauseReason: null,
+      timestamp: now + 8
+    });
+    await sendEvt({
+      type: 'stage_change',
+      runId: 'e2e-stream-abort',
+      bookId: ch1Meta.bookId,
+      chapterId: ch1Meta.chapterId,
+      chapterIndex: 1,
+      stage: 'write',
+      attempt: 1,
+      timestamp: now + 9
+    });
+    await sendEvt({
+      type: 'writer_text',
+      runId: 'e2e-stream-abort',
+      bookId: ch1Meta.bookId,
+      chapterId: ch1Meta.chapterId,
+      chapterIndex: 1,
+      beatIndex: 1,
+      totalBeats: 2,
+      delta: '旧中断半截草稿。',
+      timestamp: now + 10
+    });
+    await expect(window.getByTestId('studio-prose-textarea')).toHaveValue('旧中断半截草稿。');
+    await sendEvt({
+      type: 'run_status',
+      runId: 'e2e-stream-abort',
+      bookId: ch1Meta.bookId,
+      volumeId: ch1Meta.volumeId,
+      status: 'failed',
+      currentChapterIndex: 1,
+      currentStage: 'write',
+      spentUsd: 0.01,
+      pauseReason: '模拟中断',
+      timestamp: now + 11
+    });
+    await expect(window.getByTestId('studio-streaming-progress')).toHaveCount(0);
+    await expect(window.getByTestId('studio-prose-textarea')).not.toHaveValue('旧中断半截草稿。');
+    // Starting a new run before stage_change('write') must not resurrect the failed draft
+    await sendEvt({
+      type: 'run_status',
+      runId: 'e2e-stream-next',
+      bookId: ch1Meta.bookId,
+      volumeId: ch1Meta.volumeId,
+      status: 'running',
+      currentChapterIndex: 1,
+      currentStage: 'beat',
+      spentUsd: 0.01,
+      pauseReason: null,
+      timestamp: now + 12
+    });
+    await expect(window.getByTestId('studio-streaming-progress')).toHaveCount(0);
+    await expect(window.getByTestId('studio-prose-textarea')).not.toHaveValue('旧中断半截草稿。');
+    await sendEvt({
+      type: 'run_status',
+      runId: 'e2e-stream-next',
+      bookId: ch1Meta.bookId,
+      volumeId: ch1Meta.volumeId,
+      status: 'completed',
+      currentChapterIndex: 1,
+      currentStage: 'extract',
+      spentUsd: 0.01,
+      pauseReason: null,
+      timestamp: now + 13
+    });
 
     // 9. Right-click rollback confirmation dialog on Chapter 2
     await window.getByTestId('nav-studio').click();

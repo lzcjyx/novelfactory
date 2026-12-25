@@ -37,9 +37,65 @@ export const ModelBindingSchema = z.object({
   providerId: z.string().min(1),
   model: z.string().min(1),
   temperature: z.number().min(0).max(2).optional(),
-  maxOutputTokens: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().max(1_000_000).optional(),
   thinking: ThinkingOptionsSchema.optional()
 });
+
+export interface RoleRoutePresetEntry {
+  thinkingLevel: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  maxOutputTokens: number;
+}
+
+export interface RoutePresetDefinition {
+  id: 'long_balanced' | 'fast_economy' | 'deep_polish';
+  label: string;
+  summary: string;
+  roles: Record<z.infer<typeof AgentRoleSchema>, RoleRoutePresetEntry>;
+}
+
+/**
+ * One-click thinking & output-token presets applied to the 5 agent roles.
+ * Default choice (`long_balanced`) keeps Writer at `medium` and Critic at `high`
+ * so long chapters stay fluid without sacrificing audit rigor or truncating output.
+ */
+export const RECOMMENDED_ROUTE_PRESETS: readonly RoutePresetDefinition[] = [
+  {
+    id: 'long_balanced',
+    label: '长章均衡（推荐）',
+    summary: 'Writer medium / 16384，Critic high / 16384，Architect high / 16384',
+    roles: {
+      architect: { thinkingLevel: 'high', maxOutputTokens: 16384 },
+      planner: { thinkingLevel: 'low', maxOutputTokens: 8192 },
+      writer: { thinkingLevel: 'medium', maxOutputTokens: 16384 },
+      critic: { thinkingLevel: 'high', maxOutputTokens: 16384 },
+      extractor: { thinkingLevel: 'off', maxOutputTokens: 8192 }
+    }
+  },
+  {
+    id: 'fast_economy',
+    label: '省钱疾速',
+    summary: 'Writer low / 12288，Critic medium / 8192，Planner & Extractor off',
+    roles: {
+      architect: { thinkingLevel: 'medium', maxOutputTokens: 12288 },
+      planner: { thinkingLevel: 'off', maxOutputTokens: 4096 },
+      writer: { thinkingLevel: 'low', maxOutputTokens: 12288 },
+      critic: { thinkingLevel: 'medium', maxOutputTokens: 8192 },
+      extractor: { thinkingLevel: 'off', maxOutputTokens: 4096 }
+    }
+  },
+  {
+    id: 'deep_polish',
+    label: '深度精修',
+    summary: 'Architect / Writer / Critic 全部 high / 24576',
+    roles: {
+      architect: { thinkingLevel: 'high', maxOutputTokens: 24576 },
+      planner: { thinkingLevel: 'medium', maxOutputTokens: 12288 },
+      writer: { thinkingLevel: 'high', maxOutputTokens: 24576 },
+      critic: { thinkingLevel: 'high', maxOutputTokens: 24576 },
+      extractor: { thinkingLevel: 'low', maxOutputTokens: 8192 }
+    }
+  }
+];
 
 export const AgentRouteConfigSchema = z.object({
   role: AgentRoleSchema,

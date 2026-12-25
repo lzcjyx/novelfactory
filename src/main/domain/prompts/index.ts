@@ -12,6 +12,7 @@ export {
   buildProseWriterPrompt,
   buildRollingReplanPrompt,
   buildStateExtractorPrompt,
+  buildTargetedPatchRepairPrompt,
   buildVolumeChapterArcsPrompt,
   formatPovLabel,
   formatSceneBeats,
@@ -24,5 +25,6 @@ export {
   type ProseWriterPromptVars,
   type RollingReplanPromptVars,
   type StateExtractorPromptVars,
+  type TargetedPatchRepairPromptVars,
   type VolumeChapterArcsPromptVars
 } from './novelPrompts';

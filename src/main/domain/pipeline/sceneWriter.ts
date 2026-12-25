@@ -4,6 +4,7 @@ import {
   buildBeatExpansionPrompt,
   buildCriticRepairPrompt,
   buildProseWriterPrompt,
+  buildTargetedPatchRepairPrompt,
   formatSceneBeats
 } from '@main/domain/prompts';
 import { analyzeStyle, countProseWords } from '@main/domain/style/styleGuard';
@@ -11,10 +12,26 @@ import { LONG_CHAPTER_WORD_THRESHOLD } from '@shared/presets/genres';
 import type { CriticIssue, SceneBeat } from '@shared/contracts/pipeline';
 import type { BookRecord, ChapterRecord, TokenUsage } from '@shared/types/domain';
 import { abortableSleep, normalizeDelayMs, type SleepFn } from './abortableSleep';
+import {
+  applyTargetedPatches,
+  hasEchoedBoundaryContext,
+  planTargetedRepair,
+  stripOuterCodeFence,
+  type TargetedPatchReplacement
+} from './targetedRepair';
+
+export interface SceneWriterBeatResetInfo {
+  beatIndex: number;
+  totalBeats: number;
+  attempt: number;
+  maxAttempts: number;
+  reason: string;
+}
 
 export interface SceneWriterCallbacks {
   onReasoningDelta?: (delta: string) => void;
-  onTextDelta?: (delta: string, beatIndex?: number) => void;
+  onTextDelta?: (delta: string, beatIndex?: number, totalBeats?: number) => void;
+  onBeatReset?: (info: SceneWriterBeatResetInfo) => void;
   onStyleWarning?: (message: string) => void;
 }
 
@@ -70,6 +87,7 @@ export interface SceneWriterOutput {
   wordCount: number;
   styleWarnings: string[];
   segmented: boolean;
+  repairMode?: 'targeted_patch' | 'full_rewrite';
 }
 
 const MAX_BEAT_EXPAND_ATTEMPTS = 2;
@@ -92,6 +110,34 @@ function isRetryableStreamError(err: unknown, abortSignal?: AbortSignal): boolea
 
 function isTruncatedFinishReason(finishReason?: string): boolean {
   return typeof finishReason === 'string' && /^(length|max_tokens)$/i.test(finishReason);
+}
+
+function redactRetryReasonMessage(input: string): string {
+  return input
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi, '$1***REDACTED***')
+    .replace(
+      /(\b(?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token)\b["']?\s*[:=]\s*["']?)([^\s"',;&}]+)/gi,
+      '$1***REDACTED***'
+    )
+    .replace(/([?&](?:key|api[_-]?key|token)=)([^&\s"']+)/gi, '$1***REDACTED***')
+    .replace(/\bAIza[0-9A-Za-z_-]{12,}\b/g, 'AIza***REDACTED***')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-***REDACTED***')
+    .replace(/\bpk-[A-Za-z0-9_-]{8,}\b/g, 'pk-***REDACTED***');
+}
+
+function formatRetryReason(code: string, err: unknown): string {
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message ?? '')
+        : '';
+  const compact = redactRetryReasonMessage(rawMessage.replace(/\s+/g, ' ').trim());
+  if (!compact || compact === code) {
+    return code;
+  }
+  const clipped = Array.from(compact).slice(0, 80).join('');
+  return `${code}（${clipped}）`;
 }
 
 function makeCallbacksWithoutTextAppend(
@@ -371,6 +417,246 @@ export class SceneWriter {
       input.wordToleranceRatio,
       minChapterWords
     );
+    const worldRulesAndLore = [
+      input.promptVariables.p0_world_rules,
+      input.promptVariables.p2_triggered_lore
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    let accruedReasoning = '';
+    let accruedUsage = emptyUsage();
+    let accruedCostUsd = 0;
+    let accruedModel = 'unknown';
+    let accruedProviderId = 'unknown';
+    const accruedWarnings: string[] = [];
+
+    const plan = planTargetedRepair({
+      originalDraft: input.originalDraft,
+      issues: input.criticIssues,
+      overallRepairPrompt: input.overallRepairPrompt,
+      minChapterWords,
+      maxChapterWords: baseRange.maxWords,
+      prevChapterTailProse: input.promptVariables.prev_chapter_tail_prose
+    });
+
+    let fallbackReason: string | null =
+      plan.mode === 'full_rewrite' ? plan.reason : null;
+
+    if (plan.mode === 'targeted_patch') {
+      const startMsg = `已启用局部定向修补：共 ${plan.hunks.length} 处问题片段（约 ${plan.totalTargetWords}/${originalWords} 字），其余段落原样锁定。`;
+      accruedWarnings.push(startMsg);
+      input.callbacks?.onStyleWarning?.(startMsg);
+
+      if (plan.unmatchedMinorIssues.length > 0) {
+        const minorMsg = `提示：${plan.unmatchedMinorIssues.length} 项 minor 意见未精准定位到原句，已优先定点修补关键问题。`;
+        accruedWarnings.push(minorMsg);
+        input.callbacks?.onStyleWarning?.(minorMsg);
+      }
+
+      const patchCallbacks = makeCallbacksWithoutTextAppend(input.callbacks);
+      const emittedKeys = new Set<string>();
+      const replacements: TargetedPatchReplacement[] = [];
+      let patchAbortedByAnomaly = false;
+
+      for (let i = 0; i < plan.hunks.length; i += 1) {
+        this.throwIfAborted(input.abortSignal);
+        if (i > 0) {
+          await this.sleepInterCall(input.interCallDelayMs, input.abortSignal);
+        }
+        const hunk = plan.hunks[i]!;
+        const minHunkWords = Math.max(1, Math.floor(hunk.targetWords * 0.7));
+        const maxHunkWords = Math.ceil(hunk.targetWords * 1.3) + 60;
+        const prompt = buildTargetedPatchRepairPrompt({
+          povMode: input.book.povMode,
+          bannedPhrasesList: input.promptVariables.banned_phrases_list,
+          chapterIndex: input.chapter.chapterIndex,
+          chapterTitle: input.chapter.title,
+          hunkIndex: hunk.hunkIndex,
+          totalHunks: plan.hunks.length,
+          targetText: hunk.targetText,
+          targetWords: hunk.targetWords,
+          minWords: minHunkWords,
+          maxWords: maxHunkWords,
+          beforeContext: hunk.beforeContext,
+          afterContext: hunk.afterContext,
+          issues: hunk.issues,
+          overallRepairPrompt: input.overallRepairPrompt,
+          localRuleWarnings: input.localRuleWarnings,
+          worldRulesAndLore,
+          characterSnapshots: input.promptVariables.p1_character_cards_and_snapshots,
+          humanFeedback: input.humanFeedback
+        });
+
+        let part:
+          | (Omit<SceneWriterOutput, 'wordCount' | 'segmented'> & { finishReason?: string })
+          | null = null;
+        for (let hunkAttempt = 0; hunkAttempt <= MAX_BEAT_RETRY_ATTEMPTS; hunkAttempt += 1) {
+          this.throwIfAborted(input.abortSignal);
+          let receivedChunk = false;
+          try {
+            part = await this.consumeStream({
+              systemPrompt: prompt.systemPrompt,
+              userPrompt: prompt.userPrompt,
+              book: input.book,
+              chapter: input.chapter,
+              runId: input.runId,
+              abortSignal: input.abortSignal,
+              povCharacterName: input.povCharacterName,
+              nonPovCharacterNames: input.nonPovCharacterNames,
+              customBannedPhrases: input.customBannedPhrases,
+              emittedKeys,
+              callbacks: patchCallbacks,
+              onChunkReceived: () => {
+                receivedChunk = true;
+              }
+            });
+            break;
+          } catch (err) {
+            if (
+              !receivedChunk ||
+              !isRetryableStreamError(err, input.abortSignal) ||
+              hunkAttempt >= MAX_BEAT_RETRY_ATTEMPTS
+            ) {
+              throw err;
+            }
+            const code =
+              err && typeof err === 'object' && 'code' in err
+                ? String((err as { code?: unknown }).code ?? 'ERROR')
+                : 'ERROR';
+            const reason = formatRetryReason(code, err);
+            const retryMsg = `第 ${hunk.hunkIndex}/${plan.hunks.length} 处局部修补流式中断（${reason}），正在重试（第 ${hunkAttempt + 1}/${MAX_BEAT_RETRY_ATTEMPTS} 次）。`;
+            accruedWarnings.push(retryMsg);
+            input.callbacks?.onStyleWarning?.(retryMsg);
+            await this.sleepFn(
+              Math.max(
+                normalizeDelayMs(input.interCallDelayMs),
+                BEAT_RETRY_BASE_DELAY_MS * (hunkAttempt + 1)
+              ),
+              input.abortSignal
+            );
+          }
+        }
+        if (!part) {
+          fallbackReason = `第 ${hunk.hunkIndex} 处局部修补未获得返回`;
+          patchAbortedByAnomaly = true;
+          break;
+        }
+
+        accruedReasoning += part.reasoningText;
+        accruedUsage = addUsage(accruedUsage, part.usage);
+        accruedCostUsd += part.costUsd;
+        if (part.model !== 'unknown') accruedModel = part.model;
+        if (part.providerId !== 'unknown') accruedProviderId = part.providerId;
+        accruedWarnings.push(...part.styleWarnings);
+
+        let patchedText = stripOuterCodeFence(part.contentMd, hunk.targetText);
+        if (hunk.targetText.includes('\r\n') && !patchedText.includes('\r\n')) {
+          patchedText = patchedText.replace(/\n/g, '\r\n');
+        }
+        const patchedWords = countProseWords(patchedText);
+        const hardMin = Math.max(1, Math.floor(hunk.targetWords * 0.35));
+        const hardMax = Math.min(
+          hunk.targetWords + 300,
+          Math.max(hunk.targetWords + 150, Math.ceil(hunk.targetWords * 1.8))
+        );
+
+        if (isTruncatedFinishReason(part.finishReason)) {
+          fallbackReason = `第 ${hunk.hunkIndex} 处局部修补被截断（${part.finishReason}）`;
+          patchAbortedByAnomaly = true;
+          break;
+        }
+        if (!patchedText) {
+          fallbackReason = `第 ${hunk.hunkIndex} 处局部修补返回空内容`;
+          patchAbortedByAnomaly = true;
+          break;
+        }
+        if (
+          hasEchoedBoundaryContext({
+            patchedText,
+            targetText: hunk.targetText,
+            beforeContext: hunk.beforeContext,
+            afterContext: hunk.afterContext
+          })
+        ) {
+          fallbackReason = `第 ${hunk.hunkIndex} 处局部修补疑似重复输出只读前后文`;
+          patchAbortedByAnomaly = true;
+          break;
+        }
+        if (patchedWords < hardMin || patchedWords > hardMax) {
+          fallbackReason = `第 ${hunk.hunkIndex} 处局部修补字数异常（${hunk.targetWords} → ${patchedWords} 字）`;
+          patchAbortedByAnomaly = true;
+          break;
+        }
+
+        replacements.push({
+          start: hunk.start,
+          end: hunk.end,
+          replacement: patchedText
+        });
+      }
+
+      if (!patchAbortedByAnomaly) {
+        let contentMd = applyTargetedPatches(input.originalDraft, replacements);
+        const finalPatchedWords = countProseWords(contentMd);
+        if (
+          finalPatchedWords > baseRange.maxWords &&
+          finalPatchedWords > originalWords + 100
+        ) {
+          fallbackReason = `局部修补累计膨胀导致全章字数超上限（${originalWords} → ${finalPatchedWords} 字，上限 ${baseRange.maxWords} 字）`;
+          patchAbortedByAnomaly = true;
+        } else {
+          const doneMsg = `局部定向修补完成：${originalWords} 字 → ${finalPatchedWords} 字（改动 ${replacements.length} 处，免除整章重吐）。`;
+          accruedWarnings.push(doneMsg);
+          input.callbacks?.onStyleWarning?.(doneMsg);
+
+          if (
+            shouldAutoExpand(input.book.targetChapterWords, input.autoExpandUnderLength) &&
+            finalPatchedWords < minChapterWords
+          ) {
+            const expanded = await this.expandShortProseByChunks({
+              prose: contentMd,
+              minChapterWords,
+              targetChapterWords: input.book.targetChapterWords,
+              maxChapterWords: baseRange.maxWords,
+              input,
+              beatSummary: formatSceneBeats(input.beats)
+            });
+            contentMd = expanded.contentMd;
+            accruedReasoning += expanded.reasoningText;
+            accruedUsage = addUsage(accruedUsage, expanded.usage);
+            accruedCostUsd += expanded.costUsd;
+            if (expanded.model && expanded.model !== 'unknown') accruedModel = expanded.model;
+            if (expanded.providerId && expanded.providerId !== 'unknown') {
+              accruedProviderId = expanded.providerId;
+            }
+            accruedWarnings.push(...expanded.styleWarnings);
+          }
+
+          return {
+            contentMd,
+            reasoningText: accruedReasoning,
+            model: accruedModel,
+            providerId: accruedProviderId,
+            usage: accruedUsage,
+            costUsd: accruedCostUsd,
+            wordCount: countProseWords(contentMd),
+            styleWarnings: accruedWarnings,
+            segmented: false,
+            repairMode: 'targeted_patch'
+          };
+        }
+      }
+
+      await this.sleepInterCall(input.interCallDelayMs, input.abortSignal);
+    }
+
+    if (fallbackReason) {
+      const fallbackMsg = `已安全回退为整章返修：${fallbackReason}。`;
+      accruedWarnings.push(fallbackMsg);
+      input.callbacks?.onStyleWarning?.(fallbackMsg);
+    }
+
     const isOverLength = originalWords > baseRange.maxWords;
     const isUnderLength = originalWords < minChapterWords;
     const repairMinWords = isOverLength
@@ -396,12 +682,7 @@ export class SceneWriter {
       criticIssues: input.criticIssues,
       overallRepairPrompt: input.overallRepairPrompt,
       localRuleWarnings: input.localRuleWarnings,
-      worldRulesAndLore: [
-        input.promptVariables.p0_world_rules,
-        input.promptVariables.p2_triggered_lore
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
+      worldRulesAndLore,
       characterSnapshots: input.promptVariables.p1_character_cards_and_snapshots,
       beatsFormatted: formatSceneBeats(input.beats),
       humanFeedback: input.humanFeedback
@@ -427,12 +708,13 @@ export class SceneWriter {
       );
     }
 
-    let reasoningText = streamed.reasoningText;
-    let model = streamed.model;
-    let providerId = streamed.providerId;
-    let usage = streamed.usage;
-    let costUsd = streamed.costUsd;
-    const styleWarnings = [...streamed.styleWarnings];
+    let reasoningText = accruedReasoning + streamed.reasoningText;
+    let model = streamed.model !== 'unknown' ? streamed.model : accruedModel;
+    let providerId =
+      streamed.providerId !== 'unknown' ? streamed.providerId : accruedProviderId;
+    let usage = addUsage(accruedUsage, streamed.usage);
+    let costUsd = accruedCostUsd + streamed.costUsd;
+    const styleWarnings = [...accruedWarnings, ...streamed.styleWarnings];
 
     if (
       shouldAutoExpand(input.book.targetChapterWords, input.autoExpandUnderLength) &&
@@ -466,7 +748,8 @@ export class SceneWriter {
       costUsd,
       wordCount: countProseWords(contentMd),
       styleWarnings,
-      segmented: false
+      segmented: false,
+      repairMode: 'full_rewrite'
     };
   }
 
@@ -588,15 +871,17 @@ export class SceneWriter {
 
       if (i > 0) {
         await this.sleepInterCall(input.interCallDelayMs, input.abortSignal);
-        input.callbacks?.onTextDelta?.('\n\n', beat.beat_index);
       }
 
+      const totalBeats = input.beats.length;
+      const hasBeatReset = Boolean(input.callbacks?.onBeatReset);
       let beatProse = '';
       let emittedTextForBeat = false;
       for (let beatAttempt = 0; beatAttempt <= MAX_BEAT_RETRY_ATTEMPTS; beatAttempt += 1) {
         this.throwIfAborted(input.abortSignal);
         let receivedChunk = false;
         let emittedTextThisAttempt = false;
+        let emittedSepThisAttempt = false;
         const baseCallbacks = emittedTextForBeat
           ? makeCallbacksWithoutTextAppend(input.callbacks)
           : input.callbacks;
@@ -608,11 +893,22 @@ export class SceneWriter {
                 baseCallbacks.onReasoningDelta?.(delta);
               },
               onTextDelta: baseCallbacks.onTextDelta
-                ? (delta, beatIndex) => {
+                ? (delta, beatIndex, nextTotalBeats) => {
                     receivedChunk = true;
+                    if (!delta) {
+                      return;
+                    }
                     emittedTextThisAttempt = true;
                     emittedTextForBeat = true;
-                    baseCallbacks.onTextDelta?.(delta, beatIndex);
+                    if (i > 0 && !emittedSepThisAttempt) {
+                      emittedSepThisAttempt = true;
+                      baseCallbacks.onTextDelta?.('\n\n', beat.beat_index, totalBeats);
+                    }
+                    baseCallbacks.onTextDelta?.(
+                      delta,
+                      beatIndex,
+                      nextTotalBeats ?? totalBeats
+                    );
                   }
                 : undefined
             }
@@ -626,6 +922,7 @@ export class SceneWriter {
             chapter: input.chapter,
             runId: input.runId,
             beatIndex: beat.beat_index,
+            totalBeats,
             abortSignal: input.abortSignal,
             povCharacterName: input.povCharacterName,
             nonPovCharacterNames: input.nonPovCharacterNames,
@@ -649,11 +946,24 @@ export class SceneWriter {
             break;
           }
           if (beatAttempt < MAX_BEAT_RETRY_ATTEMPTS) {
+            const emptyReason = isTruncatedFinishReason(part.finishReason)
+              ? `输出达 token 上限（${part.finishReason}）`
+              : '返回空正文';
             const emptyMsg = isTruncatedFinishReason(part.finishReason)
               ? `节拍 ${beat.beat_index} 因达到 token 上限未产出正文（finish_reason=${part.finishReason}），正在重试（第 ${beatAttempt + 1}/${MAX_BEAT_RETRY_ATTEMPTS} 次）。`
               : `节拍 ${beat.beat_index} 返回空正文，正在重试（第 ${beatAttempt + 1}/${MAX_BEAT_RETRY_ATTEMPTS} 次）。`;
             allWarnings.push(emptyMsg);
             input.callbacks?.onStyleWarning?.(emptyMsg);
+            if (hasBeatReset) {
+              input.callbacks?.onBeatReset?.({
+                beatIndex: beat.beat_index,
+                totalBeats,
+                attempt: beatAttempt + 1,
+                maxAttempts: MAX_BEAT_RETRY_ATTEMPTS,
+                reason: emptyReason
+              });
+              emittedTextForBeat = false;
+            }
             await this.sleepFn(
               Math.max(
                 normalizeDelayMs(input.interCallDelayMs),
@@ -679,10 +989,20 @@ export class SceneWriter {
             err && typeof err === 'object' && 'code' in err
               ? String((err as { code?: unknown }).code ?? 'ERROR')
               : 'ERROR';
+          const reason = formatRetryReason(code, err);
           const retryMsg = `节拍 ${beat.beat_index} 流式生成中断（${code}），正在单节拍重试（第 ${beatAttempt + 1}/${MAX_BEAT_RETRY_ATTEMPTS} 次）以保留已生成节拍。`;
           allWarnings.push(retryMsg);
           input.callbacks?.onStyleWarning?.(retryMsg);
-          if (emittedTextThisAttempt) {
+          if (hasBeatReset) {
+            input.callbacks?.onBeatReset?.({
+              beatIndex: beat.beat_index,
+              totalBeats,
+              attempt: beatAttempt + 1,
+              maxAttempts: MAX_BEAT_RETRY_ATTEMPTS,
+              reason
+            });
+            emittedTextForBeat = false;
+          } else if (emittedTextThisAttempt) {
             emittedTextForBeat = true;
           }
           await this.sleepFn(
@@ -1049,6 +1369,7 @@ export class SceneWriter {
     chapter: ChapterRecord;
     runId?: string;
     beatIndex?: number;
+    totalBeats?: number;
     abortSignal?: AbortSignal;
     povCharacterName?: string;
     nonPovCharacterNames?: readonly string[];
@@ -1121,7 +1442,11 @@ export class SceneWriter {
       } else if (event.type === 'text') {
         params.onChunkReceived?.();
         contentMd += event.delta;
-        params.callbacks?.onTextDelta?.(event.delta, params.beatIndex);
+        params.callbacks?.onTextDelta?.(
+          event.delta,
+          params.beatIndex,
+          params.totalBeats
+        );
         inspectLiveStyle(false);
       } else if (event.type === 'usage') {
         usage = event.usage;
@@ -1129,7 +1454,11 @@ export class SceneWriter {
       } else if (event.type === 'done') {
         if (!contentMd && event.result.text) {
           contentMd = event.result.text;
-          params.callbacks?.onTextDelta?.(event.result.text, params.beatIndex);
+          params.callbacks?.onTextDelta?.(
+            event.result.text,
+            params.beatIndex,
+            params.totalBeats
+          );
         }
         if (!reasoningText && event.result.reasoningText) {
           reasoningText = event.result.reasoningText;

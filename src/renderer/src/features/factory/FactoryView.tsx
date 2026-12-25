@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Copy,
@@ -19,7 +19,12 @@ import {
   Trash2,
   Wifi
 } from 'lucide-react';
-import { DEFAULT_PROVIDER_ENDPOINTS, supportsEmbeddings } from '@shared/contracts/ai';
+import {
+  DEFAULT_PROVIDER_ENDPOINTS,
+  RECOMMENDED_ROUTE_PRESETS,
+  supportsEmbeddings,
+  type RoutePresetDefinition
+} from '@shared/contracts/ai';
 import type { ResumePipelineAction } from '@shared/contracts/pipeline';
 import type {
   AgentRole,
@@ -63,13 +68,37 @@ interface RouteDraftEntry {
   primaryModel: string;
   primaryThinkingMode: ThinkingModeValue;
   primaryTemperature?: number;
-  primaryMaxOutputTokens?: number;
+  primaryMaxOutputTokensDraft: string;
   primaryThinking?: ThinkingOptions;
   fallbackProviderId: string;
   fallbackModel: string;
   fallbackTemperature?: number;
-  fallbackMaxOutputTokens?: number;
+  fallbackMaxOutputTokensDraft: string;
   fallbackThinking?: ThinkingOptions;
+}
+
+function parseMaxOutputTokensDraft(
+  raw: string,
+  label: string
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, value: undefined };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      error: `${label} 需为 1–1000000 的整数（留空使用模型默认）`
+    };
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < 1 || num > 1_000_000) {
+    return {
+      ok: false,
+      error: `${label} 需为 1–1000000 的整数（留空使用模型默认）`
+    };
+  }
+  return { ok: true, value: num };
 }
 
 function thinkingToMode(thinking?: ThinkingOptions): ThinkingModeValue {
@@ -198,12 +227,14 @@ export function FactoryView() {
 
   // Route draft map
   const [routeDrafts, setRouteDrafts] = useState<Record<AgentRole, RouteDraftEntry>>({
-    architect: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: '', fallbackProviderId: '', fallbackModel: '' },
-    planner: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'off', fallbackProviderId: '', fallbackModel: '' },
-    writer: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: '', fallbackProviderId: '', fallbackModel: '' },
-    critic: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'low', fallbackProviderId: '', fallbackModel: '' },
-    extractor: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'off', fallbackProviderId: '', fallbackModel: '' }
+    architect: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: '', primaryMaxOutputTokensDraft: '', fallbackProviderId: '', fallbackModel: '', fallbackMaxOutputTokensDraft: '' },
+    planner: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'off', primaryMaxOutputTokensDraft: '', fallbackProviderId: '', fallbackModel: '', fallbackMaxOutputTokensDraft: '' },
+    writer: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: '', primaryMaxOutputTokensDraft: '', fallbackProviderId: '', fallbackModel: '', fallbackMaxOutputTokensDraft: '' },
+    critic: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'low', primaryMaxOutputTokensDraft: '', fallbackProviderId: '', fallbackModel: '', fallbackMaxOutputTokensDraft: '' },
+    extractor: { primaryProviderId: '', primaryModel: 'deepseek-flash', primaryThinkingMode: 'off', primaryMaxOutputTokensDraft: '', fallbackProviderId: '', fallbackModel: '', fallbackMaxOutputTokensDraft: '' }
   });
+  const dirtyRolesRef = useRef<Set<AgentRole>>(new Set());
+  const [isSavingAllRoutes, setIsSavingAllRoutes] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [manualPrimary, setManualPrimary] = useState<Partial<Record<AgentRole, boolean>>>({});
   const [manualFallback, setManualFallback] = useState<Partial<Record<AgentRole, boolean>>>({});
@@ -258,18 +289,23 @@ export function FactoryView() {
     setRouteDrafts((prev) => {
       const next = { ...prev };
       for (const r of routes) {
+        if (dirtyRolesRef.current.has(r.role)) {
+          continue;
+        }
         next[r.role] = {
           primaryProviderId: providerIdSet.has(r.primary.providerId) ? r.primary.providerId : '',
           primaryModel: r.primary.model,
           primaryThinkingMode: thinkingToMode(r.primary.thinking),
           primaryTemperature: r.primary.temperature,
-          primaryMaxOutputTokens: r.primary.maxOutputTokens,
+          primaryMaxOutputTokensDraft:
+            r.primary.maxOutputTokens !== undefined ? String(r.primary.maxOutputTokens) : '',
           primaryThinking: r.primary.thinking,
           fallbackProviderId:
             r.fallback && providerIdSet.has(r.fallback.providerId) ? r.fallback.providerId : '',
           fallbackModel: r.fallback?.model ?? '',
           fallbackTemperature: r.fallback?.temperature,
-          fallbackMaxOutputTokens: r.fallback?.maxOutputTokens,
+          fallbackMaxOutputTokensDraft:
+            r.fallback?.maxOutputTokens !== undefined ? String(r.fallback.maxOutputTokens) : '',
           fallbackThinking: r.fallback?.thinking
         };
       }
@@ -281,7 +317,12 @@ export function FactoryView() {
           next[role] = { ...next[role], primaryProviderId: defaultPid };
         }
         if (next[role].fallbackProviderId && !providerIdSet.has(next[role].fallbackProviderId)) {
-          next[role] = { ...next[role], fallbackProviderId: '' };
+          next[role] = {
+            ...next[role],
+            fallbackProviderId: '',
+            fallbackModel: '',
+            fallbackMaxOutputTokensDraft: ''
+          };
         }
       }
       return next;
@@ -493,11 +534,31 @@ export function FactoryView() {
     }
   };
 
-  const handleSaveRoute = async (role: AgentRole) => {
+  const buildRouteFromDraft = (
+    role: AgentRole
+  ): { ok: true; route: AgentRouteConfig } | { ok: false; error: string } => {
     const draft = routeDrafts[role];
     if (!draft.primaryProviderId || !draft.primaryModel.trim()) {
-      pushToast('warn', `请为 ${role} 选择主供应商和模型名称`);
-      return;
+      return { ok: false, error: `请为 ${role} 选择主供应商和模型名称` };
+    }
+    const primaryMaxRes = parseMaxOutputTokensDraft(
+      draft.primaryMaxOutputTokensDraft,
+      `${role} 主模型 maxOutputTokens`
+    );
+    if (!primaryMaxRes.ok) {
+      return primaryMaxRes;
+    }
+    const hasFallback = Boolean(draft.fallbackProviderId && draft.fallbackModel.trim());
+    let fallbackMaxTokens: number | undefined;
+    if (hasFallback) {
+      const fbMaxRes = parseMaxOutputTokensDraft(
+        draft.fallbackMaxOutputTokensDraft,
+        `${role} 备选模型 maxOutputTokens`
+      );
+      if (!fbMaxRes.ok) {
+        return fbMaxRes;
+      }
+      fallbackMaxTokens = fbMaxRes.value;
     }
     const primaryThinking = modeToThinking(draft.primaryThinkingMode, draft.primaryThinking);
     const route: AgentRouteConfig = {
@@ -506,12 +567,10 @@ export function FactoryView() {
         providerId: draft.primaryProviderId,
         model: draft.primaryModel.trim(),
         ...(draft.primaryTemperature !== undefined ? { temperature: draft.primaryTemperature } : {}),
-        ...(draft.primaryMaxOutputTokens !== undefined
-          ? { maxOutputTokens: draft.primaryMaxOutputTokens }
-          : {}),
+        ...(primaryMaxRes.value !== undefined ? { maxOutputTokens: primaryMaxRes.value } : {}),
         ...(primaryThinking ? { thinking: primaryThinking } : {})
       },
-      ...(draft.fallbackProviderId && draft.fallbackModel.trim()
+      ...(hasFallback
         ? {
             fallback: {
               providerId: draft.fallbackProviderId,
@@ -519,20 +578,113 @@ export function FactoryView() {
               ...(draft.fallbackTemperature !== undefined
                 ? { temperature: draft.fallbackTemperature }
                 : {}),
-              ...(draft.fallbackMaxOutputTokens !== undefined
-                ? { maxOutputTokens: draft.fallbackMaxOutputTokens }
-                : {}),
+              ...(fallbackMaxTokens !== undefined ? { maxOutputTokens: fallbackMaxTokens } : {}),
               ...(draft.fallbackThinking ? { thinking: draft.fallbackThinking } : {})
             }
           }
         : {})
     };
+    return { ok: true, route };
+  };
+
+  const activePresetId = useMemo<RoutePresetDefinition['id'] | null>(() => {
+    for (const preset of RECOMMENDED_ROUTE_PRESETS) {
+      const matched = AGENT_ROLES.every(({ role }) => {
+        const draft = routeDrafts[role];
+        const cfg = preset.roles[role];
+        return (
+          draft.primaryThinkingMode === cfg.thinkingLevel &&
+          draft.primaryMaxOutputTokensDraft.trim() === String(cfg.maxOutputTokens)
+        );
+      });
+      if (matched) {
+        return preset.id;
+      }
+    }
+    return null;
+  }, [routeDrafts]);
+
+  const handleApplyRoutePreset = (preset: RoutePresetDefinition) => {
+    setRouteDrafts((prev) => {
+      const next = { ...prev };
+      for (const { role } of AGENT_ROLES) {
+        const cfg = preset.roles[role];
+        dirtyRolesRef.current.add(role);
+        next[role] = {
+          ...prev[role],
+          primaryThinkingMode: cfg.thinkingLevel,
+          primaryThinking:
+            cfg.thinkingLevel === 'off'
+              ? { enabled: false }
+              : { enabled: true, level: cfg.thinkingLevel },
+          primaryMaxOutputTokensDraft: String(cfg.maxOutputTokens)
+        };
+      }
+      return next;
+    });
+    pushToast(
+      'info',
+      `已应用「${preset.label}」预设（${preset.summary}），点击「保存全部」或各角色「保存」生效`
+    );
+  };
+
+  const handleSaveRoute = async (role: AgentRole) => {
+    const built = buildRouteFromDraft(role);
+    if (!built.ok) {
+      pushToast('warn', built.error);
+      return;
+    }
     try {
-      await getApi().saveRoute(route);
+      await getApi().saveRoute(built.route);
+      dirtyRolesRef.current.delete(role);
       await refreshAiConfig();
-      pushToast('ok', `已保存 ${role} 模型路由`);
+      pushToast(
+        'ok',
+        `已保存 ${role} 模型路由${
+          built.route.primary.maxOutputTokens !== undefined
+            ? `（上限 ${built.route.primary.maxOutputTokens}）`
+            : ''
+        }`
+      );
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleSaveAllRoutes = async () => {
+    const toSave: AgentRouteConfig[] = [];
+    for (const { role } of AGENT_ROLES) {
+      const draft = routeDrafts[role];
+      if (!draft.primaryProviderId || !draft.primaryModel.trim()) {
+        continue;
+      }
+      const built = buildRouteFromDraft(role);
+      if (!built.ok) {
+        pushToast('warn', built.error);
+        return;
+      }
+      toSave.push(built.route);
+    }
+    if (toSave.length === 0) {
+      pushToast('warn', '请先为至少一个角色配置主供应商和模型名称');
+      return;
+    }
+    setIsSavingAllRoutes(true);
+    let savedAny = false;
+    try {
+      for (const route of toSave) {
+        await getApi().saveRoute(route);
+        savedAny = true;
+        dirtyRolesRef.current.delete(route.role);
+      }
+      pushToast('ok', `已保存全部 ${toSave.length} 个角色模型路由`);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      if (savedAny) {
+        await refreshAiConfig();
+      }
+      setIsSavingAllRoutes(false);
     }
   };
 
@@ -1669,7 +1821,7 @@ export function FactoryView() {
         <SectionHeading
           icon={Cpu}
           title="五大 Agent 角色模型路由"
-          description="主备模型自动故障转移，按角色独立控制思考强度。"
+          description="主备模型自动故障转移，按角色独立控制思考强度与 maxOutputTokens（留空使用模型默认；长章思考建议 8192–32768）。"
           right={
             <button
               type="button"
@@ -1683,6 +1835,41 @@ export function FactoryView() {
             </button>
           }
         />
+
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              一键预设：
+            </span>
+            {RECOMMENDED_ROUTE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                data-testid={`route-preset-${preset.id}`}
+                title={preset.summary}
+                onClick={() => handleApplyRoutePreset(preset)}
+                className={`px-2.5 py-1 text-[11px] ${
+                  activePresetId === preset.id ? 'nf-btn-primary' : 'nf-btn-secondary'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={isSavingAllRoutes}
+            data-testid="save-all-routes-btn"
+            onClick={() => void handleSaveAllRoutes()}
+            className="nf-btn-primary inline-flex shrink-0 items-center gap-1 px-3 py-1 text-[11px]"
+          >
+            <Save size={11.5} />
+            {isSavingAllRoutes ? '保存中…' : '保存全部'}
+          </button>
+        </div>
 
         <div
           className="rounded-md border"
@@ -1750,6 +1937,7 @@ export function FactoryView() {
                       value={draft.primaryProviderId}
                       onChange={(e) => {
                         const nextProviderId = e.target.value;
+                        dirtyRolesRef.current.add(role);
                         setManualPrimary((prev) => ({ ...prev, [role]: false }));
                         setRouteDrafts((p) => ({
                           ...p,
@@ -1771,12 +1959,13 @@ export function FactoryView() {
                         data-testid={`route-primary-model-select-${role}`}
                         className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
                         value={draft.primaryModel}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          dirtyRolesRef.current.add(role);
                           setRouteDrafts((p) => ({
                             ...p,
                             [role]: { ...p[role], primaryModel: e.target.value }
-                          }))
-                        }
+                          }));
+                        }}
                       >
                         {!draft.primaryModel && <option value="">-- 选择模型 --</option>}
                         {draft.primaryModel && !primaryInList && (
@@ -1798,12 +1987,13 @@ export function FactoryView() {
                         className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
                         placeholder="点击右侧获取模型或手动输入"
                         value={draft.primaryModel}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          dirtyRolesRef.current.add(role);
                           setRouteDrafts((p) => ({
                             ...p,
                             [role]: { ...p[role], primaryModel: e.target.value }
-                          }))
-                        }
+                          }));
+                        }}
                       />
                     )}
                     <button
@@ -1850,13 +2040,16 @@ export function FactoryView() {
                       value={draft.fallbackProviderId}
                       onChange={(e) => {
                         const nextProviderId = e.target.value;
+                        dirtyRolesRef.current.add(role);
                         setManualFallback((prev) => ({ ...prev, [role]: false }));
                         setRouteDrafts((p) => ({
                           ...p,
                           [role]: {
                             ...p[role],
                             fallbackProviderId: nextProviderId,
-                            ...(nextProviderId === '' ? { fallbackModel: '' } : {})
+                            ...(nextProviderId === ''
+                              ? { fallbackModel: '', fallbackMaxOutputTokensDraft: '' }
+                              : {})
                           }
                         }));
                       }}
@@ -1875,12 +2068,13 @@ export function FactoryView() {
                         data-testid={`route-fallback-model-select-${role}`}
                         className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
                         value={draft.fallbackModel}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          dirtyRolesRef.current.add(role);
                           setRouteDrafts((p) => ({
                             ...p,
                             [role]: { ...p[role], fallbackModel: e.target.value }
-                          }))
-                        }
+                          }));
+                        }}
                       >
                         <option value="">-- 不设置备选模型 --</option>
                         {draft.fallbackModel && !fallbackInList && (
@@ -1902,28 +2096,53 @@ export function FactoryView() {
                         className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
                         placeholder={draft.fallbackProviderId ? '获取模型或手动输入' : '备选模型名（可选）'}
                         value={draft.fallbackModel}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          dirtyRolesRef.current.add(role);
                           setRouteDrafts((p) => ({
                             ...p,
                             [role]: { ...p[role], fallbackModel: e.target.value }
-                          }))
-                        }
+                          }));
+                        }}
                       />
                     )}
                     {draft.fallbackProviderId && (
-                      <button
-                        type="button"
-                        data-testid={`fetch-fallback-models-${role}`}
-                        title="从备选供应商获取模型列表"
-                        aria-label={`获取 ${role} 备选供应商模型`}
-                        disabled={!fallbackProvEnabled || isFallbackLoading}
-                        className="nf-btn-secondary shrink-0 p-1.5"
-                        onClick={() =>
-                          void handleFetchModels(draft.fallbackProviderId, { kind: 'fallback', role })
-                        }
-                      >
-                        <RotateCw size={12} className={isFallbackLoading ? 'animate-spin' : undefined} />
-                      </button>
+                      <>
+                        <input
+                          type="number"
+                          min={1}
+                          max={1000000}
+                          step={1}
+                          aria-label={`${role} 备选最大输出 Token`}
+                          title="备选模型 maxOutputTokens（留空使用模型默认）"
+                          data-testid={`route-fallback-max-tokens-${role}`}
+                          className="nf-input font-mono-data w-24 shrink-0 px-2 py-1 text-xs"
+                          placeholder="输出上限"
+                          value={draft.fallbackMaxOutputTokensDraft}
+                          onChange={(e) => {
+                            dirtyRolesRef.current.add(role);
+                            setRouteDrafts((p) => ({
+                              ...p,
+                              [role]: {
+                                ...p[role],
+                                fallbackMaxOutputTokensDraft: e.target.value
+                              }
+                            }));
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid={`fetch-fallback-models-${role}`}
+                          title="从备选供应商获取模型列表"
+                          aria-label={`获取 ${role} 备选供应商模型`}
+                          disabled={!fallbackProvEnabled || isFallbackLoading}
+                          className="nf-btn-secondary shrink-0 p-1.5"
+                          onClick={() =>
+                            void handleFetchModels(draft.fallbackProviderId, { kind: 'fallback', role })
+                          }
+                        >
+                          <RotateCw size={12} className={isFallbackLoading ? 'animate-spin' : undefined} />
+                        </button>
+                      </>
                     )}
                     {draft.fallbackProviderId && fallbackModels.length > 0 && (
                       <button
@@ -1941,22 +2160,39 @@ export function FactoryView() {
                     )}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center justify-end gap-1.5 xl:w-36 xl:flex-col xl:items-stretch">
+                <div className="flex flex-wrap items-center justify-end gap-1.5 xl:w-44 xl:flex-col xl:items-stretch">
                   <select
                     aria-label={`${role} 思考强度`}
                     title={thinkingTooltip}
                     data-testid={`route-thinking-${role}`}
                     className="nf-input px-2 py-1 text-xs"
                     value={draft.primaryThinkingMode}
-                    onChange={(e) =>
-                      setRouteDrafts((p) => ({
-                        ...p,
-                        [role]: {
-                          ...p[role],
-                          primaryThinkingMode: e.target.value as ThinkingModeValue
-                        }
-                      }))
-                    }
+                    onChange={(e) => {
+                      const nextMode = e.target.value as ThinkingModeValue;
+                      dirtyRolesRef.current.add(role);
+                      setRouteDrafts((p) => {
+                        const prevEntry = p[role];
+                        const clearedBudget =
+                          prevEntry.primaryThinking &&
+                          nextMode !== 'on' &&
+                          nextMode !== '' &&
+                          prevEntry.primaryThinking.level !== nextMode
+                            ? {
+                                ...prevEntry.primaryThinking,
+                                budgetTokens: undefined,
+                                level: nextMode === 'off' ? undefined : nextMode
+                              }
+                            : prevEntry.primaryThinking;
+                        return {
+                          ...p,
+                          [role]: {
+                            ...prevEntry,
+                            primaryThinkingMode: nextMode,
+                            primaryThinking: clearedBudget
+                          }
+                        };
+                      });
+                    }}
                   >
                     <option value="">思考: 默认</option>
                     <option value="off">思考: 关闭</option>
@@ -1967,6 +2203,34 @@ export function FactoryView() {
                     <option value="high">high</option>
                     <option value="xhigh">xhigh</option>
                   </select>
+                  <label
+                    className="flex items-center gap-1.5 text-[10.5px]"
+                    style={{ color: 'var(--text-muted)' }}
+                    title="主模型 maxOutputTokens（1–1000000，留空使用模型默认）"
+                  >
+                    <span className="shrink-0">上限</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000000}
+                      step={1}
+                      aria-label={`${role} 主模型最大输出 Token`}
+                      data-testid={`route-primary-max-tokens-${role}`}
+                      className="nf-input font-mono-data min-w-0 flex-1 px-2 py-1 text-xs"
+                      placeholder="模型默认"
+                      value={draft.primaryMaxOutputTokensDraft}
+                      onChange={(e) => {
+                        dirtyRolesRef.current.add(role);
+                        setRouteDrafts((p) => ({
+                          ...p,
+                          [role]: {
+                            ...p[role],
+                            primaryMaxOutputTokensDraft: e.target.value
+                          }
+                        }));
+                      }}
+                    />
+                  </label>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"

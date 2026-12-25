@@ -562,6 +562,81 @@ export function buildCriticRepairPrompt(
   };
 }
 
+export interface TargetedPatchRepairPromptVars {
+  povMode: PovMode;
+  bannedPhrasesList: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  hunkIndex: number;
+  totalHunks: number;
+  targetText: string;
+  targetWords: number;
+  minWords: number;
+  maxWords: number;
+  beforeContext?: string;
+  afterContext?: string;
+  issues: readonly CriticIssue[];
+  overallRepairPrompt?: string | null;
+  localRuleWarnings?: readonly string[];
+  worldRulesAndLore: string;
+  characterSnapshots: string;
+  humanFeedback?: string;
+}
+
+export function buildTargetedPatchRepairPrompt(
+  vars: TargetedPatchRepairPromptVars
+): RenderedPromptPair {
+  const issuesBlock = vars.issues
+    .map(
+      (issue, idx) =>
+        `${idx + 1}. [${issue.severity}/${issue.category}] 原句：「${issue.quote}」\n   问题：${issue.explanation}\n   修改指令：${issue.fix_instruction}`
+    )
+    .join('\n');
+
+  const localBlock =
+    vars.localRuleWarnings && vars.localRuleWarnings.length > 0
+      ? `【同步留意本地规则/禁词提醒（切勿在本片段新引入）】\n${vars.localRuleWarnings.map((w) => `- ${w}`).join('\n')}`
+      : null;
+
+  const userParts = [
+    `请对第 ${vars.chapterIndex} 章《${vars.chapterTitle}》执行【局部定点修补】（第 ${vars.hunkIndex}/${vars.totalHunks} 处问题片段）。`,
+    `【核心纪律（务必严格遵守）】\n1. 你只需要改写下方【待修补片段】本身，其余章节内容已原样锁定，严禁重吐整章。\n2. 绝对不要输出【前文衔接参考】或【后文衔接参考】中的句子，也不要输出说明文字、引号外壳、节拍编号或 Markdown 代码围栏。\n3. 精准解决下方列出的审计问题，保持原片段的叙事语气、人设声线与有效情节细节；字数请贴近原片段（原 ${vars.targetWords} 字，建议控制在 ${vars.minWords} – ${vars.maxWords} 字之间），严禁借机大幅扩写或删减未涉问题的段落。`,
+    vars.worldRulesAndLore.trim()
+      ? `【世界规则与激活设定（事实基准）】\n${vars.worldRulesAndLore.trim()}`
+      : null,
+    vars.characterSnapshots.trim()
+      ? `【出场角色快照与信息边界（事实基准）】\n${vars.characterSnapshots.trim()}`
+      : null,
+    localBlock,
+    `【本处待解决的审计问题】\n${issuesBlock}`,
+    vars.overallRepairPrompt?.trim()
+      ? `【汇总修补参考（仅作用于本处，不要扩及其他段落）】\n${vars.overallRepairPrompt.trim()}`
+      : null,
+    vars.humanFeedback?.trim()
+      ? `【作者额外返修指示】\n${vars.humanFeedback.trim()}`
+      : null,
+    vars.beforeContext?.trim()
+      ? `【前文衔接参考（只读，严禁重复输出）】\n${vars.beforeContext.trim()}`
+      : null,
+    `【待修补片段（原 ${vars.targetWords} 字，仅输出此片段的改写版本）】\n${vars.targetText}`,
+    vars.afterContext?.trim()
+      ? `【后文衔接参考（只读，严禁重复输出）】\n${vars.afterContext.trim()}`
+      : null,
+    `请直接输出替换【待修补片段】后的纯正文（建议 ${vars.minWords} – ${vars.maxWords} 字，严禁重复前后文）：`
+  ].filter(Boolean);
+
+  return {
+    promptId: 'prose_scene_writer_targeted_patch',
+    systemPrompt: renderPromptTemplate(P4_SYSTEM, {
+      pov_mode: formatPovLabel(vars.povMode),
+      banned_phrases_list: vars.bannedPhrasesList || '（无）',
+      min_words: vars.minWords,
+      max_words: vars.maxWords
+    }),
+    userPrompt: userParts.join('\n\n')
+  };
+}
+
 // =============================================================================
 // Prompt 5: consistency_and_style_critic
 // =============================================================================

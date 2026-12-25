@@ -41,6 +41,9 @@ export function ProseEditorPane() {
   const streamingBuffer = useWorkspaceStore((s) =>
     activeChapterId ? s.streamingTextByChapter[activeChapterId] : undefined
   );
+  const streamingProgress = useWorkspaceStore((s) =>
+    activeChapterId ? s.streamingProgressByChapter[activeChapterId] : undefined
+  );
   const styleWarnings = useWorkspaceStore((s) =>
     activeChapterId ? s.styleWarningsByChapter[activeChapterId] : undefined
   );
@@ -103,7 +106,11 @@ export function ProseEditorPane() {
     }
   }, [isStreaming, streamingBuffer]);
 
-  const displayedText = isStreaming ? (streamingBuffer ?? '') : draft;
+  const isStreamingRepairWait = Boolean(
+    isStreaming && streamingProgress?.isRepairPass && !streamingBuffer
+  );
+  const displayedText =
+    isStreaming && !isStreamingRepairWait ? (streamingBuffer ?? '') : draft;
   const wordCount = useMemo(
     () => displayedText.replace(/\s+/g, '').length,
     [displayedText]
@@ -271,6 +278,17 @@ export function ProseEditorPane() {
   };
 
   const warnings = styleWarnings ?? [];
+  const isRetryingBeat = Boolean(
+    isStreaming && streamingProgress && streamingProgress.retryAttempt > 0
+  );
+  const streamingBeatLabel = streamingProgress?.beatIndex
+    ? `第 ${streamingProgress.beatIndex}${
+        streamingProgress.totalBeats ? `/${streamingProgress.totalBeats}` : ''
+      } 拍`
+    : streamingProgress?.isRepairPass
+      ? '返修生成中'
+      : '单次直写';
+  const streamingWordCount = streamingProgress?.wordCount ?? wordCount;
 
   return (
     <div className="paper-surface relative flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -352,13 +370,56 @@ export function ProseEditorPane() {
         </div>
       </header>
 
-      {/* Whisper-quiet Brief / Style Warning Strip */}
-      {((activeChapter.outlineBrief && showBrief) || warnings.length > 0) && (
+      {/* Whisper-quiet Brief / Live Progress / Style Warning Strip */}
+      {(isStreaming || (activeChapter.outlineBrief && showBrief) || warnings.length > 0) && (
         <div
           className="flex items-center justify-between gap-3 border-b px-4 py-1.5 text-[11.5px]"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
         >
           <div className="min-w-0 flex-1 space-y-0.5">
+            {isStreaming && (
+              <div
+                className="flex flex-wrap items-center gap-2 text-[11px]"
+                data-testid="studio-streaming-progress"
+              >
+                <span
+                  className="inline-flex items-center gap-1.5 font-medium"
+                  style={{
+                    color: isRetryingBeat ? 'var(--status-warn)' : 'var(--status-info)'
+                  }}
+                >
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full animate-nf-pulse"
+                    style={{
+                      background: isRetryingBeat ? 'var(--status-warn)' : 'var(--status-info)'
+                    }}
+                  />
+                  {streamingBeatLabel}
+                </span>
+                <span
+                  className="font-mono-data"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {isStreamingRepairWait
+                    ? '定向修补 / 准备输出中'
+                    : `已生成 ${streamingWordCount.toLocaleString()} 字`}
+                </span>
+                {isRetryingBeat && streamingProgress && (
+                  <span
+                    data-testid="studio-streaming-retry"
+                    className="min-w-0 max-w-full truncate rounded px-1.5 py-0.5 font-mono-data text-[10.5px]"
+                    style={{
+                      color: 'var(--status-warn)',
+                      background: 'var(--status-warn-soft)'
+                    }}
+                    title={streamingProgress.retryReason ?? ''}
+                  >
+                    重试 {streamingProgress.retryAttempt}/{streamingProgress.maxRetryAttempts}
+                    {streamingProgress.retryReason ? ` · ${streamingProgress.retryReason}` : ''}
+                  </span>
+                )}
+              </div>
+            )}
             {activeChapter.outlineBrief && showBrief && (
               <p className="truncate" style={{ color: 'var(--text-secondary)' }}>
                 <span style={{ color: 'var(--text-muted)' }}>细纲 · </span>
@@ -375,7 +436,7 @@ export function ProseEditorPane() {
               </div>
             )}
           </div>
-          {activeChapter.outlineBrief && (
+          {activeChapter.outlineBrief && showBrief && (
             <button
               type="button"
               onClick={() => setShowBrief(false)}
@@ -594,13 +655,17 @@ export function ProseEditorPane() {
           {isStreaming && (
             <span
               className="inline-flex items-center gap-1.5"
-              style={{ color: 'var(--status-info)' }}
+              style={{
+                color: isRetryingBeat ? 'var(--status-warn)' : 'var(--status-info)'
+              }}
             >
               <span
                 className="h-1.5 w-1.5 rounded-full animate-nf-pulse"
-                style={{ background: 'var(--status-info)' }}
+                style={{
+                  background: isRetryingBeat ? 'var(--status-warn)' : 'var(--status-info)'
+                }}
               />
-              流式接收中
+              {isRetryingBeat ? '重试中' : '流式接收中'}
             </span>
           )}
 

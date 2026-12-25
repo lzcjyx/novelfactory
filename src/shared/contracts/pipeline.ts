@@ -463,6 +463,20 @@ export const PipelineStreamEventSchema = z.discriminatedUnion('type', [
     chapterIndex: z.number().int().min(1),
     delta: z.string(),
     beatIndex: z.number().int().min(1).optional(),
+    totalBeats: z.number().int().min(1).optional(),
+    timestamp: z.number().int()
+  }),
+  z.object({
+    type: z.literal('writer_beat_reset'),
+    runId: z.string(),
+    bookId: z.string(),
+    chapterId: z.string(),
+    chapterIndex: z.number().int().min(1),
+    beatIndex: z.number().int().min(1),
+    totalBeats: z.number().int().min(1).optional(),
+    attempt: z.number().int().min(1),
+    maxAttempts: z.number().int().min(1),
+    reason: z.string(),
     timestamp: z.number().int()
   }),
   z.object({

@@ -90,9 +90,41 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
       chapterId: 'c1',
       chapterIndex: 1,
       delta: '风起云涌。',
+      beatIndex: 2,
+      totalBeats: 5,
       timestamp: Date.now()
     });
     expect(parsedEvt.type).toBe('writer_text');
+    expect(parsedEvt.type === 'writer_text' && parsedEvt.totalBeats).toBe(5);
+
+    const parsedReset = PipelineStreamEventSchema.parse({
+      type: 'writer_beat_reset',
+      runId: 'r1',
+      bookId: 'b1',
+      chapterId: 'c1',
+      chapterIndex: 1,
+      beatIndex: 2,
+      totalBeats: 5,
+      attempt: 1,
+      maxAttempts: 2,
+      reason: 'NETWORK_ERROR（unexpected EOF）',
+      timestamp: Date.now()
+    });
+    expect(parsedReset.type).toBe('writer_beat_reset');
+    expect(() =>
+      PipelineStreamEventSchema.parse({
+        type: 'writer_beat_reset',
+        runId: 'r1',
+        bookId: 'b1',
+        chapterId: 'c1',
+        chapterIndex: 1,
+        beatIndex: 0,
+        attempt: 1,
+        maxAttempts: 2,
+        reason: 'err',
+        timestamp: Date.now()
+      })
+    ).toThrow();
 
     expect(SaveEmbeddingBindingInputSchema.parse({ binding: null }).binding).toBeNull();
     expect(

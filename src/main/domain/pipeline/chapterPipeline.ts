@@ -453,7 +453,7 @@ export class ChapterPipeline {
               delta,
               timestamp: this.clock.nowMs()
             }),
-          onTextDelta: (delta, beatIndex) =>
+          onTextDelta: (delta, beatIndex, totalBeats) =>
             input.onEvent?.({
               type: 'writer_text',
               runId: input.runId,
@@ -462,6 +462,21 @@ export class ChapterPipeline {
               chapterIndex: chapter.chapterIndex,
               delta,
               ...(beatIndex !== undefined ? { beatIndex } : {}),
+              ...(totalBeats !== undefined ? { totalBeats } : {}),
+              timestamp: this.clock.nowMs()
+            }),
+          onBeatReset: (info) =>
+            input.onEvent?.({
+              type: 'writer_beat_reset',
+              runId: input.runId,
+              bookId: input.book.id,
+              chapterId: chapter.id,
+              chapterIndex: chapter.chapterIndex,
+              beatIndex: info.beatIndex,
+              totalBeats: info.totalBeats,
+              attempt: info.attempt,
+              maxAttempts: info.maxAttempts,
+              reason: info.reason,
               timestamp: this.clock.nowMs()
             }),
           onStyleWarning: (message) =>
@@ -661,7 +676,7 @@ export class ChapterPipeline {
                 delta,
                 timestamp: this.clock.nowMs()
               }),
-            onTextDelta: (delta, beatIndex) =>
+            onTextDelta: (delta, beatIndex, totalBeats) =>
               input.onEvent?.({
                 type: 'writer_text',
                 runId: input.runId,
@@ -670,6 +685,21 @@ export class ChapterPipeline {
                 chapterIndex: chapter.chapterIndex,
                 delta,
                 ...(beatIndex !== undefined ? { beatIndex } : {}),
+                ...(totalBeats !== undefined ? { totalBeats } : {}),
+                timestamp: this.clock.nowMs()
+              }),
+            onBeatReset: (info) =>
+              input.onEvent?.({
+                type: 'writer_beat_reset',
+                runId: input.runId,
+                bookId: input.book.id,
+                chapterId: chapter.id,
+                chapterIndex: chapter.chapterIndex,
+                beatIndex: info.beatIndex,
+                totalBeats: info.totalBeats,
+                attempt: info.attempt,
+                maxAttempts: info.maxAttempts,
+                reason: info.reason,
                 timestamp: this.clock.nowMs()
               }),
             onStyleWarning: (message) =>

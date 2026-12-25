@@ -12,10 +12,22 @@ export {
 export {
   SceneWriter,
   type CriticRepairInput,
+  type SceneWriterBeatResetInfo,
   type SceneWriterCallbacks,
   type SceneWriterInput,
   type SceneWriterOutput
 } from './sceneWriter';
+export {
+  applyTargetedPatches,
+  hasEchoedBoundaryContext,
+  planTargetedRepair,
+  splitProseIntoParagraphSpans,
+  stripOuterCodeFence,
+  type ParagraphSpan,
+  type TargetedPatchReplacement,
+  type TargetedRepairHunk,
+  type TargetedRepairPlan
+} from './targetedRepair';
 export {
   CriticGate,
   type CriticGateInput,
