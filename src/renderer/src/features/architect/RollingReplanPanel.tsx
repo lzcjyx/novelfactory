@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Check, GitBranch, Pencil, RefreshCw, X } from 'lucide-react';
 import type {
   ReplanProposalItem,
@@ -56,6 +56,15 @@ export function RollingReplanPanel({
   const [draftTitle, setDraftTitle] = useState('');
   const [draftBrief, setDraftBrief] = useState('');
   const [confirmOverwriteKey, setConfirmOverwriteKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTab('pending');
+    setNoopRationale(null);
+    setEditingKey(null);
+    setDraftTitle('');
+    setDraftBrief('');
+    setConfirmOverwriteKey(null);
+  }, [bookId, volumeId]);
 
   const chapterById = useMemo(
     () => new Map(chapters.map((c) => [c.id, c])),

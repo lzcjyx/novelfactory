@@ -442,10 +442,39 @@ describe('Draft Character Extraction, Lore Review Queue & Rolling Replanning', (
       sourceChapterIndex: 2
     });
     expect(draftCh2.isDraft).toBe(true);
+    // Attach private lore + indexed memory chunk owned by draft-ch2 at chapter 1 (< rollback target 2)
+    repo.upsertLoreEntry({
+      id: 'draft-ch2-lore',
+      category: 'item',
+      title: '秦二旧印',
+      keysJson: '["旧印"]',
+      secondaryKeysJson: '[]',
+      content: '草稿角色私有词条',
+      constant: false,
+      selective: true,
+      insertionOrder: 50,
+      tokenEstimate: 8,
+      unlockedChapterIndex: 1,
+      enabled: true,
+      ownerCharacterId: draftCh2.id
+    });
+    repo.upsertMemoryChunk({
+      id: 'lore:draft-ch2-lore:0',
+      sourceType: 'lore',
+      sourceId: 'draft-ch2-lore',
+      chapterIndex: 1,
+      chunkText: '秦二旧印 草稿角色私有词条',
+      segmentedTokens: '秦二 旧印 草稿',
+      embeddingModel: null,
+      embeddingDim: null,
+      embeddingBlob: null
+    });
 
     const rb = manager.rollbackToChapter({ bookId: book.id, targetChapterIndex: 2 });
     expect(rb.deletedDraftCharacters).toBe(1);
     expect(repo.getCharacter('draft-ch2')).toBeNull();
+    expect(repo.listMemoryChunks().some((m) => m.sourceId === 'draft-ch2-lore')).toBe(false);
+    expect(repo.searchMemoryChunksFts('秦二', 5)).toEqual([]);
     expect(repo.getCharacter(zhouqi.id)).not.toBeNull();
     expect(repo.getCharacter(linbo.id)).not.toBeNull();
 
@@ -610,7 +639,24 @@ describe('Draft Character Extraction, Lore Review Queue & Rolling Replanning', (
     expect(rejected.loreEntry).toBeNull();
     expect(repo.listLoreEntries()).toHaveLength(2);
 
-    // Re-extracting same chapter must NOT resurrect the rejected candidate
+    // Insert an unreviewed pending candidate for ch1 that will NOT be re-emitted on run 2
+    const keptPending = repo.upsertLoreCandidate({
+      id: 'cand-keep-across-reextract',
+      category: 'location',
+      title: '旧渡口暗栈',
+      keysJson: '["暗栈"]',
+      secondaryKeysJson: '[]',
+      content: '首次抽取后尚未审核，重抽不应静默丢失。',
+      sourceChapterId: ch1.id,
+      sourceChapterIndex: 1,
+      status: 'pending',
+      resolvedLoreId: null,
+      reviewNote: '保留备注'
+    });
+
+    // Re-extracting same chapter must NOT resurrect the rejected candidate,
+    // must preserve unreviewed pending candidates not re-emitted, and must update
+    // matching same-chapter pending candidates in place keeping their ID.
     const out2 = await extractor.extractAndCommit({
       repo,
       book,
@@ -620,11 +666,37 @@ describe('Draft Character Extraction, Lore Review Queue & Rolling Replanning', (
       finalProse: ver1.contentMd,
       enableVolumeSummary: false
     });
-    expect(out2.createdLoreCandidateCount).toBe(2);
+    expect(out2.createdLoreCandidateCount).toBe(1);
     const pendingAfter = manager.listLoreCandidates({ bookId: book.id, status: 'pending' });
     expect(pendingAfter.some((c) => c.title === '幻觉临时碗')).toBe(false);
+    expect(pendingAfter.some((c) => c.id === keptPending.id && c.reviewNote === '保留备注')).toBe(true);
+    const stoneAfter = pendingAfter.find((c) => c.title === '裂纹石碑');
+    expect(stoneAfter?.id).toBe(stoneCand.id);
 
-    // Batch approve handles duplicate formal title gracefully via skipped list
+    // reviewLoreCandidate & batchReviewLoreCandidates must reject punctuation/whitespace duplicate titles
+    // and sanitize blank/duplicate trigger keys (falling back to [finalTitle] when none remain).
+    const punctDupCand = repo.upsertLoreCandidate({
+      id: 'dup-formal-punct',
+      category: 'rule',
+      title: '「既有 铁律」',
+      keysJson: '["  ", ""]',
+      secondaryKeysJson: '[]',
+      content: '标点与空格变体重复词条',
+      sourceChapterId: ch1.id,
+      sourceChapterIndex: 1,
+      status: 'pending',
+      resolvedLoreId: null,
+      reviewNote: ''
+    });
+    await expect(
+      manager.reviewLoreCandidate({
+        bookId: book.id,
+        candidateId: punctDupCand.id,
+        action: 'approve'
+      })
+    ).rejects.toThrow(/已存在同名词条/);
+
+    // Batch approve handles duplicate formal title (including punctuation variant) gracefully via skipped list
     const dupCand = repo.upsertLoreCandidate({
       id: 'dup-formal',
       category: 'rule',
@@ -641,13 +713,27 @@ describe('Draft Character Extraction, Lore Review Queue & Rolling Replanning', (
     const stoneFresh = pendingAfter.find((c) => c.title === '裂纹石碑') ?? stoneCand;
     const batch = await manager.batchReviewLoreCandidates({
       bookId: book.id,
-      candidateIds: [dupCand.id, stoneFresh.id],
+      candidateIds: [dupCand.id, punctDupCand.id, stoneFresh.id],
       action: 'approve'
     });
     expect(batch.reviewedCount).toBe(1);
     expect(batch.createdLoreCount).toBe(1);
-    expect(batch.skipped).toHaveLength(1);
-    expect(batch.skipped[0]?.candidateId).toBe(dupCand.id);
+    expect(batch.skipped).toHaveLength(2);
+    expect(batch.skipped.map((s) => s.candidateId).sort()).toEqual(
+      [dupCand.id, punctDupCand.id].sort()
+    );
+
+    // Approving keptPending with whitespace-only keys falls back cleanly to [title]
+    // and trims/deduplicates secondary keys.
+    const approvedKept = await manager.reviewLoreCandidate({
+      bookId: book.id,
+      candidateId: keptPending.id,
+      action: 'approve',
+      keysJson: '["  ", ""]',
+      secondaryKeysJson: '[" 旧渡口 ", "旧渡口", ""]'
+    });
+    expect(JSON.parse(approvedKept.loreEntry!.keysJson)).toEqual(['旧渡口暗栈']);
+    expect(JSON.parse(approvedKept.loreEntry!.secondaryKeysJson)).toEqual(['旧渡口']);
 
     // Rollback to ch 2 cleans up future lore candidates only
     repo.upsertLoreCandidate({
@@ -1432,6 +1518,51 @@ describe('Draft Character Extraction, Lore Review Queue & Rolling Replanning', (
       reviewNote: ''
     });
 
+    repo.upsertLoreCandidate({
+      id: 'cand-ch1-pending-existing',
+      category: 'item',
+      title: '铜签验牌',
+      keysJson: JSON.stringify(['验牌']),
+      secondaryKeysJson: '[]',
+      content: '本章已有待审条目',
+      sourceChapterId: ch1.id,
+      sourceChapterIndex: 1,
+      status: 'pending',
+      resolvedLoreId: null,
+      reviewNote: ''
+    });
+    // Add 65 extra formal entries + an approved candidate for entry #65 (outside top-60 cap)
+    // to verify seenFormalKeys checks ALL formal entries before deduplicating [已批准/...] hints.
+    for (let i = 1; i <= 65; i += 1) {
+      repo.upsertLoreEntry({
+        id: `lore-extra-${i}`,
+        category: 'history',
+        title: `旧卷档案${i}`,
+        keysJson: '[]',
+        secondaryKeysJson: '[]',
+        content: `无关旧档案内容${i}`,
+        constant: false,
+        selective: true,
+        insertionOrder: 100,
+        tokenEstimate: 5,
+        unlockedChapterIndex: 0,
+        enabled: true
+      });
+    }
+    repo.upsertLoreCandidate({
+      id: 'cand-extra-approved-65',
+      category: 'history',
+      title: '旧卷档案1',
+      keysJson: '[]',
+      secondaryKeysJson: '[]',
+      content: '已正式入库的旧档案',
+      sourceChapterId: ch2.id,
+      sourceChapterIndex: 2,
+      status: 'approved',
+      resolvedLoreId: 'lore-extra-1',
+      reviewNote: ''
+    });
+
     const extractor = new StateExtractor(fakeLlm);
     const result = await extractor.extractAndCommit({
       repo,
@@ -1446,15 +1577,19 @@ describe('Draft Character Extraction, Lore Review Queue & Rolling Replanning', (
     expect(capturedSystem).toContain('严禁改写标题重复提交');
     expect(capturedUser).toContain('[正式/rule] 《雾夜封卷律》与检疫复核机制');
     expect(capturedUser).toContain('[本章已驳回/location] 九号码头旧盐仓');
+    expect(capturedUser).toContain('[本章待审/item] 铜签验牌');
     expect(capturedUser).toContain('[待审/item] 暗炉锑锡铅坠');
     expect(capturedUser).not.toContain('无关废墟');
-    // Already-present approved title should not be duplicated as [已批准/...]
+    // Already-present approved title should not be duplicated as [已批准/...] (even beyond top-60 cap)
     expect(capturedUser).not.toContain('[已批准/rule] 《雾夜封卷律》与检疫复核机制');
+    expect(capturedUser).not.toContain('[已批准/history] 旧卷档案1');
 
     expect(result.createdLoreCandidateCount).toBe(1);
     const ch1Pending = repo
       .listLoreCandidates('pending')
-      .filter((c) => c.sourceChapterIndex === 1);
-    expect(ch1Pending.map((c) => c.title)).toEqual(['青铜残灯']);
+      .filter((c) => c.sourceChapterIndex === 1)
+      .map((c) => c.title)
+      .sort();
+    expect(ch1Pending).toEqual(['铜签验牌', '青铜残灯'].sort());
   });
 });

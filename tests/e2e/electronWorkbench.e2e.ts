@@ -1036,6 +1036,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.getByTestId('codex-tab-lore').click();
     await expect(window.getByTestId('lore-review-queue')).toContainText('灰烬地契');
     await expect(window.getByTestId('lore-review-queue')).toContainText('临时碎石');
+    await window.waitForTimeout(260);
     await window.screenshot({ path: join(SCREENSHOT_DIR, 'codex-lore-review.png') });
     await window.getByTestId('approve-lore-candidate-灰烬地契').click();
     await expect(window.getByText('已批准词条「灰烬地契」并入库正式世界书')).toBeVisible();

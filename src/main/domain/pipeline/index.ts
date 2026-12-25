@@ -23,6 +23,7 @@ export {
   type EvaluatedCriticReport
 } from './criticGate';
 export {
+  normalizeLoreTitleKey,
   StateExtractor,
   type StateExtractorInput,
   type StateExtractorOutput

@@ -1677,6 +1677,12 @@ export class BookRepository implements BookRepositoryPort {
         .all(chapterIndex)
         .map((row) => row.id);
 
+      for (const draftId of draftCharIdsToDelete) {
+        for (const lore of this.listLoreEntriesByCharacter(draftId)) {
+          this.deleteMemoryChunksBySource('lore', lore.id);
+        }
+      }
+
       const deletedDraftCharacters = this.db
         .prepare<[number]>(
           `DELETE FROM characters

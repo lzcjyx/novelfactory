@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ClockPort, GlobalRepositoryPort } from '@main/domain/ports';
 import { LoreMatcher } from '@main/domain/memory/loreMatcher';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
+import { normalizeLoreTitleKey } from '@main/domain/pipeline';
 import { RollbackService } from '@main/domain/state/rollbackService';
 import {
   BOOK_MIGRATIONS,
@@ -756,6 +757,12 @@ export class BookWorkspaceManager {
     const finalSecondaryKeysJson =
       input.secondaryKeysJson ?? existing.secondaryKeysJson;
     const finalContent = (input.content ?? existing.content).trim();
+    if (!finalTitle) {
+      throw new PipelineStateError('词条标题不能为空。');
+    }
+    if (!finalContent) {
+      throw new PipelineStateError('词条内容不能为空。');
+    }
     const finalConstant = input.constant ?? false;
     const finalSelective = input.selective ?? true;
     const finalInsertionOrder = input.insertionOrder ?? 100;
@@ -768,7 +775,14 @@ export class BookWorkspaceManager {
         if (!Array.isArray(parsed)) {
           throw new PipelineStateError('关键词字段必须为 JSON 字符串数组。');
         }
-        return parsed.filter((item): item is string => typeof item === 'string');
+        return Array.from(
+          new Set(
+            parsed
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.trim())
+              .filter(Boolean)
+          )
+        );
       } catch (err) {
         if (err instanceof PipelineStateError) {
           throw err;
@@ -779,11 +793,17 @@ export class BookWorkspaceManager {
 
     const primaryKeys = parseKeysSafe(finalKeysJson);
     const secondaryKeys = parseKeysSafe(finalSecondaryKeysJson);
-    const normalizedTitle = finalTitle.toLowerCase();
+    const normalizedTitleKey = normalizeLoreTitleKey(finalTitle);
+    const isDuplicateTitle = (existingTitle: string): boolean => {
+      if (normalizedTitleKey) {
+        return normalizeLoreTitleKey(existingTitle) === normalizedTitleKey;
+      }
+      return existingTitle.trim().toLowerCase() === finalTitle.toLowerCase();
+    };
 
     const hasDupBeforeAsync = ctx.repo
       .listLoreEntries()
-      .some((entry) => entry.title.trim().toLowerCase() === normalizedTitle);
+      .some((entry) => isDuplicateTitle(entry.title));
     if (hasDupBeforeAsync) {
       throw new PipelineStateError(
         `正式世界书中已存在同名词条「${finalTitle}」，请修改标题后再批准或驳回该候选。`
@@ -809,7 +829,7 @@ export class BookWorkspaceManager {
       }
       const hasDup = ctx.repo
         .listLoreEntries()
-        .some((entry) => entry.title.trim().toLowerCase() === normalizedTitle);
+        .some((entry) => isDuplicateTitle(entry.title));
       if (hasDup) {
         throw new PipelineStateError(
           `正式世界书中已存在同名词条「${finalTitle}」，请修改标题后再批准或驳回该候选。`

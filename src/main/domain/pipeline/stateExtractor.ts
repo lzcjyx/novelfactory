@@ -77,10 +77,10 @@ function normalizeTitleKey(title: string): string {
   return title.trim().toLowerCase();
 }
 
-function normalizeLoreTitleKey(title: string): string {
+export function normalizeLoreTitleKey(title: string): string {
   return title
     .trim()
-    .replace(/[《》「」『』“”"'【】\[\]\s]+/g, '')
+    .replace(/[《》「」『』“”"'‘’【】\[\]\s]+/g, '')
     .toLowerCase();
 }
 
@@ -128,12 +128,15 @@ function formatExistingLoreSummary(
   });
 
   const seenFormalKeys = new Set<string>();
-  const lines: string[] = [];
-  for (const { entry, keys } of formalEntries.slice(0, 60)) {
+  for (const { entry } of formalEntries) {
     const key = normalizeLoreTitleKey(entry.title);
     if (key) {
       seenFormalKeys.add(key);
     }
+  }
+
+  const lines: string[] = [];
+  for (const { entry, keys } of formalEntries.slice(0, 60)) {
     const keyHint = keys.length > 0 ? `（关键词：${keys.slice(0, 4).join('/')}）` : '';
     lines.push(`- [正式/${entry.category}] ${entry.title}${keyHint}`);
   }
@@ -143,7 +146,7 @@ function formatExistingLoreSummary(
     .filter((c) => {
       const sameChapter =
         c.sourceChapterIndex === chapterIndex && c.sourceChapterId === chapterId;
-      if (c.status === 'pending' && !sameChapter) return true;
+      if (c.status === 'pending') return true;
       if (c.status === 'rejected' && sameChapter) return true;
       if (c.status === 'approved') {
         return !seenFormalKeys.has(normalizeLoreTitleKey(c.title));
@@ -155,7 +158,10 @@ function formatExistingLoreSummary(
       return {
         candidate,
         keys,
-        hit: matchesProse(candidate.title, keys)
+        hit: matchesProse(candidate.title, keys),
+        sameChapter:
+          candidate.sourceChapterIndex === chapterIndex &&
+          candidate.sourceChapterId === chapterId
       };
     });
   candidateEntries.sort((a, b) => {
@@ -163,13 +169,15 @@ function formatExistingLoreSummary(
     return b.candidate.sourceChapterIndex - a.candidate.sourceChapterIndex;
   });
 
-  for (const { candidate, keys } of candidateEntries.slice(0, 40)) {
+  for (const { candidate, keys, sameChapter } of candidateEntries.slice(0, 40)) {
     const tag =
       candidate.status === 'rejected'
         ? '本章已驳回'
         : candidate.status === 'approved'
           ? '已批准'
-          : '待审';
+          : sameChapter
+            ? '本章待审'
+            : '待审';
     const keyHint = keys.length > 0 ? `（关键词：${keys.slice(0, 4).join('/')}）` : '';
     lines.push(`- [${tag}/${candidate.category}] ${candidate.title}${keyHint}`);
   }
@@ -886,25 +894,34 @@ export class StateExtractor {
       }
 
       // Queue new lore candidates into the human review zone (never auto-write formal lorebook).
-      // Re-check formal lore and reviewed candidates INSIDE this transaction so approve/reject
-      // actions taken while the async LLM call was in flight are strictly respected.
-      input.repo.deletePendingLoreCandidatesByChapter(
-        input.chapter.chapterIndex,
-        input.chapter.id
-      );
+      // Preserve unreviewed same-chapter pending candidates across re-extraction so LLM variance
+      // cannot silently drop them; update matching titles in place and strictly enforce formal,
+      // approved, other-pending, and same-chapter-rejected dedupe INSIDE this transaction.
       const reservedLoreTitlesInTx = new Set(
         input.repo.listLoreEntries().map((l) => normalizeLoreTitleKey(l.title))
       );
+      const sameChapterPendingByKey = new Map<
+        string,
+        ReturnType<BookRepositoryPort['listLoreCandidates']>[number]
+      >();
       for (const existingCandidate of input.repo.listLoreCandidates()) {
         const sameChapter =
           existingCandidate.sourceChapterIndex === input.chapter.chapterIndex &&
           existingCandidate.sourceChapterId === input.chapter.id;
+        const normalizedKey = normalizeLoreTitleKey(existingCandidate.title);
         if (
           existingCandidate.status === 'approved' ||
           (existingCandidate.status === 'pending' && !sameChapter) ||
           (existingCandidate.status === 'rejected' && sameChapter)
         ) {
-          reservedLoreTitlesInTx.add(normalizeLoreTitleKey(existingCandidate.title));
+          reservedLoreTitlesInTx.add(normalizedKey);
+        } else if (
+          existingCandidate.status === 'pending' &&
+          sameChapter &&
+          normalizedKey &&
+          !sameChapterPendingByKey.has(normalizedKey)
+        ) {
+          sameChapterPendingByKey.set(normalizedKey, existingCandidate);
         }
       }
 
@@ -914,6 +931,23 @@ export class StateExtractor {
           continue;
         }
         reservedLoreTitlesInTx.add(candidate.titleKey);
+        const existingPending = sameChapterPendingByKey.get(candidate.titleKey);
+        if (existingPending) {
+          input.repo.upsertLoreCandidate({
+            id: existingPending.id,
+            category: candidate.category,
+            title: candidate.title,
+            keysJson: JSON.stringify(candidate.keys),
+            secondaryKeysJson: existingPending.secondaryKeysJson,
+            content: candidate.content,
+            sourceChapterId: existingPending.sourceChapterId,
+            sourceChapterIndex: existingPending.sourceChapterIndex,
+            status: 'pending',
+            resolvedLoreId: null,
+            reviewNote: existingPending.reviewNote
+          });
+          continue;
+        }
         input.repo.upsertLoreCandidate({
           id: candidate.id,
           category: candidate.category,
