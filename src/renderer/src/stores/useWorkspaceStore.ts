@@ -15,8 +15,10 @@ import type {
   ProviderProfileMeta,
   ProviderType,
   StorageInfo,
-  UsageLogRecord
+  UsageLogRecord,
+  UsageSummary
 } from '@shared/types/domain';
+import { createEmptyUsageSummary } from '@shared/utils/usageMetrics';
 import {
   PipelineStreamEventSchema,
   type PipelineStreamEvent
@@ -64,6 +66,7 @@ function startOfTodayMs(): number {
 }
 
 const modelFetchSeqByProvider = new Map<string, number>();
+let usageRefreshSeq = 0;
 
 export type ModelListResult = ModelListSummary & { stale?: boolean };
 
@@ -96,8 +99,9 @@ interface WorkspaceState {
   embeddingStatus: EmbeddingBindingStatus | null;
   storageInfo: StorageInfo | null;
   runtimeSettings: AiRuntimeSettings;
-  todayUsage: { totalCalls: number; totalTokens: number; totalCostUsd: number };
-  totalUsage: { totalCalls: number; totalTokens: number; totalCostUsd: number };
+  todayUsage: UsageSummary;
+  totalUsage: UsageSummary;
+  bookUsage: UsageSummary | null;
   usageLogs: UsageLogRecord[];
 
   // Live streaming telemetry
@@ -157,8 +161,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   embeddingStatus: null,
   storageInfo: null,
   runtimeSettings: { sessionLimitCooldownMs: 5000, interStageDelayMs: 0 },
-  todayUsage: { totalCalls: 0, totalTokens: 0, totalCostUsd: 0 },
-  totalUsage: { totalCalls: 0, totalTokens: 0, totalCostUsd: 0 },
+  todayUsage: createEmptyUsageSummary(),
+  totalUsage: createEmptyUsageSummary(),
+  bookUsage: null,
   usageLogs: [],
 
   liveRun: null,
@@ -236,6 +241,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         isLoadingBook: false,
         ...(state.activeBookId !== bookId
           ? {
+              bookUsage: null,
               streamingTextByChapter: {},
               streamingSegmentsByChapter: {},
               streamingProgressByChapter: {},
@@ -247,7 +253,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           : {})
       }));
 
-      await get().refreshBooks();
+      await Promise.all([get().refreshBooks(), get().refreshUsage()]);
       if (firstChapter) {
         await get().refreshChapterDetail(firstChapter.id);
       }
@@ -452,12 +458,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!bridge) {
       return;
     }
-    const [todayUsage, totalUsage, usageLogs] = await Promise.all([
+    const seq = ++usageRefreshSeq;
+    const targetBookId = get().activeBookId;
+    const [todayUsage, totalUsage, usageLogs, bookUsage] = await Promise.all([
       bridge.getUsageSummary({ sinceMs: startOfTodayMs() }),
       bridge.getUsageSummary(),
-      bridge.listUsageLogs({ limit: 80 })
+      bridge.listUsageLogs({ limit: 80 }),
+      targetBookId ? bridge.getUsageSummary({ bookId: targetBookId }) : Promise.resolve(null)
     ]);
-    set({ todayUsage, totalUsage, usageLogs });
+    if (seq !== usageRefreshSeq) {
+      return;
+    }
+    set({
+      todayUsage,
+      totalUsage,
+      usageLogs,
+      bookUsage: get().activeBookId === targetBookId ? bookUsage : get().bookUsage
+    });
   },
 
   clearStreamingLogs: () =>

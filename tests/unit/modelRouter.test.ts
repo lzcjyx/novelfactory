@@ -8,6 +8,7 @@ import type {
 import { AiGatewayError } from '@main/infra/ai/errors';
 import { ModelRouter } from '@main/infra/ai/modelRouter';
 import { RetryPolicy } from '@main/infra/ai/retryPolicy';
+import { createModelRouterEmbeddingClient } from '@main/infra/retrieval/hybridRetriever';
 import type { ProviderType } from '@shared/types/domain';
 
 const PRIMARY_PROVIDER: ProviderRuntimeConfig = {
@@ -715,5 +716,89 @@ describe('ModelRouter', () => {
     const abortedRes = await slowRouter.listModels('slow-prov', preAborted.signal);
     expect(abortedRes.ok).toBe(false);
     expect(abortedRes.errorCode).toBe('ABORTED');
+  });
+
+  it('forwards bookId/chapterId/pipelineRunId metadata on embedding usage logs (success and failure)', async () => {
+    const usageLogs: UsageRecordInput[] = [];
+    let shouldFail = false;
+
+    const router = new ModelRouter({
+      providers: [PRIMARY_PROVIDER],
+      adapters: [
+        {
+          supports: () => true,
+          async generateText() { throw new Error('unused'); },
+          async *generateStream() { throw new Error('unused'); },
+          async generateStructuredJson() { throw new Error('unused'); },
+          async embedContent(_provider, binding) {
+            if (shouldFail) {
+              throw Object.assign(new Error('401 bad embed key'), { status: 401 });
+            }
+            return {
+              vectors: [new Float32Array([0.1, 0.2])],
+              dimensions: 2,
+              model: binding.model,
+              providerId: PRIMARY_PROVIDER.id,
+              usage: {
+                promptTokens: 120,
+                completionTokens: 0,
+                reasoningTokens: 0,
+                cachedTokens: 0,
+                totalTokens: 120
+              },
+              costUsd: 0.001
+            };
+          }
+        }
+      ],
+      usageRecorder: {
+        recordUsage(input) {
+          usageLogs.push(input);
+        }
+      }
+    });
+
+    const binding = { providerId: PRIMARY_PROVIDER.id, model: 'BAAI/bge-m3' };
+    const bookClient = createModelRouterEmbeddingClient(router, binding, { bookId: 'book-embed-1' });
+    await bookClient.embed(['测试文本'], 'RETRIEVAL_DOCUMENT');
+
+    await router.embedContent(binding, {
+      texts: ['章末索引'],
+      taskType: 'RETRIEVAL_DOCUMENT',
+      metadata: {
+        bookId: 'book-embed-2',
+        chapterId: 'ch-9',
+        pipelineRunId: 'run-3'
+      }
+    });
+
+    shouldFail = true;
+    await expect(bookClient.embed(['失败文本'], 'RETRIEVAL_QUERY')).rejects.toMatchObject({
+      code: 'AUTH_ERROR'
+    });
+
+    expect(usageLogs).toHaveLength(3);
+    expect(usageLogs[0]).toMatchObject({
+      agentRole: 'embedding',
+      bookId: 'book-embed-1',
+      chapterId: null,
+      pipelineRunId: null,
+      success: true
+    });
+    expect(usageLogs[1]).toMatchObject({
+      agentRole: 'embedding',
+      bookId: 'book-embed-2',
+      chapterId: 'ch-9',
+      pipelineRunId: 'run-3',
+      success: true
+    });
+    expect(usageLogs[2]).toMatchObject({
+      agentRole: 'embedding',
+      bookId: 'book-embed-1',
+      chapterId: null,
+      pipelineRunId: null,
+      success: false,
+      errorCode: 'AUTH_ERROR'
+    });
   });
 });

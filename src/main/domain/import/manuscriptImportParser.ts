@@ -4,6 +4,7 @@ import type {
   ImportTextFileInput,
   ParsedImportChapter
 } from '@shared/types/domain';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
 export interface ParsedImportSource {
   detectedMode: 'chapters' | 'outline';
@@ -267,7 +268,7 @@ export function parseManuscriptImportSource(input: {
   let totalBytes = 0;
   for (const file of fileList) {
     if (file.content.includes('\0')) {
-      throw new Error(`文件「${file.fileName}」包含非法二进制空字节，请确认它是 UTF-8 纯文本。`);
+      throw new Error(`文件${formatCornerQuotedTitle(file.fileName)}包含非法二进制空字节，请确认它是 UTF-8 纯文本。`);
     }
     totalBytes += Buffer.byteLength(file.content, 'utf8');
     if (totalBytes > MAX_IMPORT_TOTAL_BYTES) {

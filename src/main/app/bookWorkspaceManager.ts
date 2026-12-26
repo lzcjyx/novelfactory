@@ -377,7 +377,7 @@ export class BookWorkspaceManager {
     ) {
       if (existingCtx.pipelineRunner.isBookLocked(bookIdFromProbe)) {
         throw new PipelineLockError(
-          `书籍「${bookIdFromProbe}」正在运行流水线，请等待或暂停后再切换项目文件。`
+          `书籍${formatCornerQuotedTitle(bookIdFromProbe)}正在运行流水线，请等待或暂停后再切换项目文件。`
         );
       }
       if (existingCtx.db.open) {
@@ -434,7 +434,7 @@ export class BookWorkspaceManager {
           ? existingCtx
           : this.registerContext(book.id, dbPath, db, repo);
       if (ctx === existingCtx) {
-        this.refreshEmbeddingClient(ctx.retriever);
+        this.refreshEmbeddingClient(ctx.retriever, ctx.bookId);
       }
     } catch (error) {
       if (!existingCtx || existingCtx.db !== db) {
@@ -451,7 +451,7 @@ export class BookWorkspaceManager {
   ensureOpened(bookId: string): OpenedBookContext {
     const cached = this.opened.get(bookId);
     if (cached && cached.db.open) {
-      this.refreshEmbeddingClient(cached.retriever);
+      this.refreshEmbeddingClient(cached.retriever, cached.bookId);
       return cached;
     }
 
@@ -575,7 +575,7 @@ export class BookWorkspaceManager {
     }
     if (!existing.isDraft) {
       throw new PipelineStateError(
-        `角色「${existing.name}」已是正式角色卡，仅允许直接删除自动提取的草稿卡。`
+        `角色${formatCornerQuotedTitle(existing.name)}已是正式角色卡，仅允许直接删除自动提取的草稿卡。`
       );
     }
     ctx.repo.transaction(() => {
@@ -1374,7 +1374,7 @@ export class BookWorkspaceManager {
       runSqliteMigrations(db, BOOK_MIGRATIONS);
       const repo = new BookRepository(db, this.clock);
       const retriever = new HybridRetriever(repo);
-      this.refreshEmbeddingClient(retriever);
+      this.refreshEmbeddingClient(retriever, bookId);
 
       const summaryByChapterIndex = new Map<number, string>();
       for (const s of payload.chapter_summaries) {
@@ -2001,7 +2001,7 @@ export class BookWorkspaceManager {
       this.startingBatchBooks.has(input.bookId)
     ) {
       throw new PipelineLockError(
-        `书籍「${input.bookId}」当前已有运行中的流水线任务，请勿重复启动。`
+        `书籍${formatCornerQuotedTitle(input.bookId)}当前已有运行中的流水线任务，请勿重复启动。`
       );
     }
     this.startingBatchBooks.add(input.bookId);
@@ -2407,7 +2407,7 @@ export class BookWorkspaceManager {
   refreshAllEmbeddingClients(): void {
     for (const ctx of this.opened.values()) {
       if (ctx.db.open) {
-        this.refreshEmbeddingClient(ctx.retriever);
+        this.refreshEmbeddingClient(ctx.retriever, ctx.bookId);
       }
     }
   }
@@ -2429,7 +2429,7 @@ export class BookWorkspaceManager {
     repo: BookRepository
   ): OpenedBookContext {
     const retriever = new HybridRetriever(repo);
-    this.refreshEmbeddingClient(retriever);
+    this.refreshEmbeddingClient(retriever, bookId);
     const gateService = new BookGateService(this.deps.modelRouter);
     const pipelineRunner = new PipelineRunner({
       llm: this.deps.modelRouter,
@@ -2478,7 +2478,10 @@ export class BookWorkspaceManager {
     return ctx;
   }
 
-  private refreshEmbeddingClient(retriever: HybridRetriever): void {
+  private refreshEmbeddingClient(
+    retriever: HybridRetriever,
+    bookId: string
+  ): void {
     const embeddingBinding =
       this.deps.globalRepo.getSetting<ModelBinding | null>('embedding_binding');
     if (embeddingBinding?.providerId && embeddingBinding?.model) {
@@ -2487,7 +2490,11 @@ export class BookWorkspaceManager {
       );
       if (provider?.isEnabled && supportsEmbeddings(provider.providerType)) {
         retriever.setEmbeddingClient(
-          createModelRouterEmbeddingClient(this.deps.modelRouter, embeddingBinding)
+          createModelRouterEmbeddingClient(
+            this.deps.modelRouter,
+            embeddingBinding,
+            { bookId }
+          )
         );
         return;
       }

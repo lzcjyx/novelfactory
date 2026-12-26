@@ -1,4 +1,5 @@
 import type { PovMode, StyleGuardReport } from '@shared/types/domain';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import { mergeBannedPhrases } from './fewShotBuilder';
 
 export interface StyleGuardInput {
@@ -244,7 +245,7 @@ function scanPovConsistency(
           kind: 'omniscient_mind_read',
           excerpt,
           position: pos,
-          message: `视角越界：在${input.povMode}视角下直接描写他人内心活动「${match[0]}」`
+          message: `视角越界：在${input.povMode}视角下直接描写他人内心活动${formatCornerQuotedTitle(match[0])}`
         });
       }
     }
@@ -387,7 +388,7 @@ export function analyzeStyle(input: StyleGuardInput): StyleGuardReport {
 
   const warnings: string[] = [];
   for (const hit of bannedPhraseHits) {
-    warnings.push(`命中禁词黑名单「${hit.phrase}」${hit.count} 次`);
+    warnings.push(`命中禁词黑名单${formatCornerQuotedTitle(hit.phrase)}${hit.count} 次`);
   }
   for (const issue of povIssues) {
     warnings.push(issue.message);

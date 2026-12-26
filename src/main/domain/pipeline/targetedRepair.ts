@@ -1,5 +1,6 @@
 import type { CriticIssue } from '@shared/contracts/pipeline';
 import { countProseWords } from '@main/domain/style/styleGuard';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
 export interface ParagraphSpan {
   index: number;
@@ -421,8 +422,8 @@ export function planTargetedRepair(params: {
           mode: 'full_rewrite',
           reason:
             located.status === 'ambiguous'
-              ? `关键问题引文「${issue.quote.slice(0, 20)}」匹配过多或有歧义，无法安全定点`
-              : `关键问题引文「${issue.quote.slice(0, 20)}」无法精准定位到原稿段落`
+              ? `关键问题引文${formatCornerQuotedTitle(issue.quote.slice(0, 20))}匹配过多或有歧义，无法安全定点`
+              : `关键问题引文${formatCornerQuotedTitle(issue.quote.slice(0, 20))}无法精准定位到原稿段落`
         };
       }
       unmatchedMinorIssues.push(issue);

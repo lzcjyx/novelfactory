@@ -17,6 +17,7 @@ import {
 } from '@main/infra/db';
 import { ElectronRuntimeInfoAdapter, SystemClockAdapter } from '@main/infra/runtimeInfo';
 import { ElectronSecretVault } from '@main/infra/security/secretVault';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
 let globalDb: SqliteDatabase | null = null;
 let workspaceManager: BookWorkspaceManager | null = null;
@@ -203,14 +204,14 @@ app.whenReady().then(() => {
         }
         const buf = readFileSync(filePath);
         if (buf.includes(0)) {
-          throw new Error(`文件「${basename(filePath)}」包含二进制空字节，仅支持 UTF-8 纯文本。`);
+          throw new Error(`文件${formatCornerQuotedTitle(basename(filePath))}包含二进制空字节，仅支持 UTF-8 纯文本。`);
         }
         let content: string;
         try {
           content = utf8Decoder.decode(buf);
         } catch {
           throw new Error(
-            `文件「${basename(filePath)}」不是有效的 UTF-8 编码（可能是 GBK/ANSI），请另存为 UTF-8 后再导入。`
+            `文件${formatCornerQuotedTitle(basename(filePath))}不是有效的 UTF-8 编码（可能是 GBK/ANSI），请另存为 UTF-8 后再导入。`
           );
         }
         files.push({

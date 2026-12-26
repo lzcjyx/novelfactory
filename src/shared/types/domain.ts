@@ -145,12 +145,40 @@ export interface BookIndexRecord {
   updatedAt: number;
 }
 
+export type UsageRoleKey = AgentRole | 'embedding' | 'connection_test';
+
+export interface UsageRoleBreakdown {
+  role: UsageRoleKey;
+  totalCalls: number;
+  failedCalls: number;
+  promptTokens: number;
+  cachedTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  cacheHitRate: number | null;
+}
+
+export interface UsageSummary {
+  totalCalls: number;
+  failedCalls: number;
+  promptTokens: number;
+  cachedTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  cacheHitRate: number | null;
+  byRole: UsageRoleBreakdown[];
+}
+
 export interface UsageLogRecord {
   id: string;
   bookId: string | null;
   chapterId: string | null;
   pipelineRunId: string | null;
-  agentRole: AgentRole | 'embedding' | 'connection_test';
+  agentRole: UsageRoleKey;
   providerId: string;
   model: string;
   promptTokens: number;
@@ -1344,10 +1372,6 @@ export type NovelFactoryApi = {
   getUsageSummary: (input?: {
     bookId?: string;
     sinceMs?: number;
-  }) => Promise<{
-    totalCalls: number;
-    totalTokens: number;
-    totalCostUsd: number;
-  }>;
+  }) => Promise<UsageSummary>;
   listUsageLogs: (input?: { limit?: number }) => Promise<UsageLogRecord[]>;
 };

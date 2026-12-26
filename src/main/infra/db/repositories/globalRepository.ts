@@ -21,8 +21,15 @@ import type {
   ProviderProfileMeta,
   ProviderType,
   ThinkingOptions,
-  UsageLogRecord
+  UsageLogRecord,
+  UsageRoleBreakdown,
+  UsageRoleKey,
+  UsageSummary
 } from '@shared/types/domain';
+import {
+  compareUsageRoles,
+  computeCacheHitRate
+} from '@shared/utils/usageMetrics';
 import { maskApiKeyPreview } from '@main/infra/security/logRedactor';
 import { runInTransaction, type SqliteDatabase } from '../sqliteConnection';
 
@@ -660,11 +667,7 @@ export class GlobalRepository implements GlobalRepositoryPort {
     }));
   }
 
-  getUsageSummary(filter?: { bookId?: string; sinceMs?: number }): {
-    totalCalls: number;
-    totalTokens: number;
-    totalCostUsd: number;
-  } {
+  getUsageSummary(filter?: { bookId?: string; sinceMs?: number }): UsageSummary {
     const clauses: string[] = [];
     const params: unknown[] = [];
 
@@ -678,23 +681,96 @@ export class GlobalRepository implements GlobalRepositoryPort {
     }
 
     const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const row = this.db
+    const rows = this.db
       .prepare<
         unknown[],
-        { total_calls: number; total_tokens: number | null; total_cost: number | null }
+        {
+          agent_role: string;
+          total_calls: number;
+          failed_calls: number;
+          prompt_tokens: number | null;
+          cached_tokens: number | null;
+          effective_cached_tokens: number | null;
+          completion_tokens: number | null;
+          reasoning_tokens: number | null;
+          total_tokens: number | null;
+          total_cost: number | null;
+        }
       >(
         `SELECT
+          agent_role,
           COUNT(*) AS total_calls,
+          SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failed_calls,
+          SUM(prompt_tokens) AS prompt_tokens,
+          SUM(cached_tokens) AS cached_tokens,
+          SUM(CASE WHEN prompt_tokens > 0 THEN MAX(0, MIN(cached_tokens, prompt_tokens)) ELSE 0 END) AS effective_cached_tokens,
+          SUM(completion_tokens) AS completion_tokens,
+          SUM(reasoning_tokens) AS reasoning_tokens,
           SUM(total_tokens) AS total_tokens,
           SUM(cost_usd) AS total_cost
-         FROM usage_logs ${whereClause}`
+         FROM usage_logs ${whereClause}
+         GROUP BY agent_role`
       )
-      .get(...params);
+      .all(...params);
+
+    let totalCalls = 0;
+    let failedCalls = 0;
+    let promptTokens = 0;
+    let cachedTokens = 0;
+    let effectiveCachedTokens = 0;
+    let completionTokens = 0;
+    let reasoningTokens = 0;
+    let totalTokens = 0;
+    let totalCostUsd = 0;
+
+    const byRole: UsageRoleBreakdown[] = rows
+      .map((row) => {
+        const rCalls = row.total_calls ?? 0;
+        const rFailed = row.failed_calls ?? 0;
+        const rPrompt = row.prompt_tokens ?? 0;
+        const rCached = row.cached_tokens ?? 0;
+        const rEffectiveCached = row.effective_cached_tokens ?? 0;
+        const rCompletion = row.completion_tokens ?? 0;
+        const rReasoning = row.reasoning_tokens ?? 0;
+        const rTotal = row.total_tokens ?? 0;
+        const rCost = row.total_cost ?? 0;
+
+        totalCalls += rCalls;
+        failedCalls += rFailed;
+        promptTokens += rPrompt;
+        cachedTokens += rCached;
+        effectiveCachedTokens += rEffectiveCached;
+        completionTokens += rCompletion;
+        reasoningTokens += rReasoning;
+        totalTokens += rTotal;
+        totalCostUsd += rCost;
+
+        return {
+          role: row.agent_role as UsageRoleKey,
+          totalCalls: rCalls,
+          failedCalls: rFailed,
+          promptTokens: rPrompt,
+          cachedTokens: rCached,
+          completionTokens: rCompletion,
+          reasoningTokens: rReasoning,
+          totalTokens: rTotal,
+          totalCostUsd: Number(rCost.toFixed(8)),
+          cacheHitRate: computeCacheHitRate(rPrompt, rEffectiveCached)
+        };
+      })
+      .sort((a, b) => compareUsageRoles(a.role, b.role));
 
     return {
-      totalCalls: row?.total_calls ?? 0,
-      totalTokens: row?.total_tokens ?? 0,
-      totalCostUsd: Number((row?.total_cost ?? 0).toFixed(8))
+      totalCalls,
+      failedCalls,
+      promptTokens,
+      cachedTokens,
+      completionTokens,
+      reasoningTokens,
+      totalTokens,
+      totalCostUsd: Number(totalCostUsd.toFixed(8)),
+      cacheHitRate: computeCacheHitRate(promptTokens, effectiveCachedTokens),
+      byRole
     };
   }
 

@@ -8,6 +8,7 @@ import { Badge, ForeshadowingStatusBadge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
 export function LedgerTab() {
   const pushToast = useAppStore((s) => s.pushToast);
@@ -93,7 +94,7 @@ export function LedgerTab() {
         lastReferencedChapter: latestChapterIndex
       });
       await refreshActiveBook();
-      pushToast('info', `伏笔「${item.title}」状态已更新为 ${nextStatus}`);
+      pushToast('info', `伏笔${formatCornerQuotedTitle(item.title)}状态已更新为 ${nextStatus}`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     }

@@ -44,7 +44,10 @@ import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { copyTextToClipboard } from '@renderer/lib/pathUtils';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
+import { formatCacheHitRate } from '@shared/utils/usageMetrics';
 import { BookBackupsPanel } from './BookBackupsPanel';
+import { UsageBreakdownPanel } from './UsageBreakdownPanel';
 
 const STAGES: ReadonlyArray<{ id: PipelineStage; label: string; short: string }> = [
   { id: 'beat', label: '1. 节拍编排', short: '节拍' },
@@ -415,7 +418,7 @@ export function FactoryView() {
       setProvApiKey('');
       setProvTimeoutMs(180000);
       setProvEnabled(true);
-      pushToast('ok', `已加密保存供应商「${savedName}」（Windows DPAPI safeStorage）`);
+      pushToast('ok', `已加密保存供应商${formatCornerQuotedTitle(savedName)}（Windows DPAPI safeStorage）`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     }
@@ -625,7 +628,7 @@ export function FactoryView() {
     });
     pushToast(
       'info',
-      `已应用「${preset.label}」预设（${preset.summary}），点击「保存全部」或各角色「保存」生效`
+      `已应用${formatCornerQuotedTitle(preset.label)}预设（${preset.summary}），点击「保存全部」或各角色「保存」生效`
     );
   };
 
@@ -2337,6 +2340,7 @@ export function FactoryView() {
             <div
               className="rounded-md border px-3.5 py-3"
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
+              data-testid="usage-kpi-today"
             >
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 今日花费
@@ -2344,13 +2348,23 @@ export function FactoryView() {
               <div className="font-mono-data mt-1 text-[20px] font-semibold tracking-tight">
                 ${todayUsage.totalCostUsd.toFixed(4)}
               </div>
-              <div className="font-mono-data mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                {todayUsage.totalCalls} 次 · {todayUsage.totalTokens.toLocaleString()} t
+              <div
+                className="font-mono-data mt-0.5 text-[10.5px]"
+                style={{ color: 'var(--text-muted)' }}
+                title={
+                  todayUsage.promptTokens > 0
+                    ? `输入 ${todayUsage.promptTokens.toLocaleString()} t · 缓存 ${todayUsage.cachedTokens.toLocaleString()} t`
+                    : '暂无输入 Token 记录'
+                }
+              >
+                {todayUsage.totalCalls} 次 · {todayUsage.totalTokens.toLocaleString()} t · 缓存{' '}
+                {formatCacheHitRate(todayUsage.cacheHitRate)}
               </div>
             </div>
             <div
               className="rounded-md border px-3.5 py-3"
               style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
+              data-testid="usage-kpi-total"
             >
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 累计总花费
@@ -2358,11 +2372,22 @@ export function FactoryView() {
               <div className="font-mono-data mt-1 text-[20px] font-semibold tracking-tight">
                 ${totalUsage.totalCostUsd.toFixed(4)}
               </div>
-              <div className="font-mono-data mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                {totalUsage.totalCalls} 次 · {totalUsage.totalTokens.toLocaleString()} t
+              <div
+                className="font-mono-data mt-0.5 text-[10.5px]"
+                style={{ color: 'var(--text-muted)' }}
+                title={
+                  totalUsage.promptTokens > 0
+                    ? `输入 ${totalUsage.promptTokens.toLocaleString()} t · 缓存 ${totalUsage.cachedTokens.toLocaleString()} t`
+                    : '暂无输入 Token 记录'
+                }
+              >
+                {totalUsage.totalCalls} 次 · {totalUsage.totalTokens.toLocaleString()} t · 缓存{' '}
+                {formatCacheHitRate(totalUsage.cacheHitRate)}
               </div>
             </div>
           </div>
+
+          <UsageBreakdownPanel />
 
           <div
             className="pane-scroll max-h-56 overflow-auto rounded-md border"

@@ -11,6 +11,7 @@ import { analyzeStyle, countProseWords } from '@main/domain/style/styleGuard';
 import { LONG_CHAPTER_WORD_THRESHOLD } from '@shared/presets/genres';
 import type { CriticIssue, SceneBeat } from '@shared/contracts/pipeline';
 import type { BookRecord, ChapterRecord, TokenUsage } from '@shared/types/domain';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import { abortableSleep, normalizeDelayMs, type SleepFn } from './abortableSleep';
 import {
   applyTargetedPatches,
@@ -1407,7 +1408,7 @@ export class SceneWriter {
         const key = `banned:${hit.phrase}:${hit.count}`;
         if (!emittedKeys.has(key)) {
           emittedKeys.add(key);
-          const message = `实时文风监测：命中禁词「${hit.phrase}」（累计 ${hit.count} 次）`;
+          const message = `实时文风监测：命中禁词${formatCornerQuotedTitle(hit.phrase)}（累计 ${hit.count} 次）`;
           styleWarnings.push(message);
           params.callbacks?.onStyleWarning?.(message);
         }

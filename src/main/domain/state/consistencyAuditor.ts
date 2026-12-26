@@ -410,8 +410,8 @@ export function auditBookConsistency(
         severity: retrospectiveOnly ? 'info' : 'critical',
         title: `已死亡角色出现在第 ${chapter.chapterIndex} 章未写细纲：${char.name}`,
         description: retrospectiveOnly
-          ? `角色「${char.name}」自第 ${latestSnapBefore.effectiveChapterIndex} 章快照起已标记死亡，但在第 ${chapter.chapterIndex} 章《${chapter.title}》细纲中出现（疑似追忆/遗物提及，请人工复核）。`
-          : `角色「${char.name}」自第 ${latestSnapBefore.effectiveChapterIndex} 章快照起已标记死亡，却仍出现在未写章节第 ${chapter.chapterIndex} 章《${chapter.title}》的${matchedFeatured ? '出场角色名单 / ' : ''}细纲中。`,
+          ? `角色${formatCornerQuotedTitle(char.name)}自第 ${latestSnapBefore.effectiveChapterIndex} 章快照起已标记死亡，但在第 ${chapter.chapterIndex} 章《${chapter.title}》细纲中出现（疑似追忆/遗物提及，请人工复核）。`
+          : `角色${formatCornerQuotedTitle(char.name)}自第 ${latestSnapBefore.effectiveChapterIndex} 章快照起已标记死亡，却仍出现在未写章节第 ${chapter.chapterIndex} 章《${chapter.title}》的${matchedFeatured ? '出场角色名单 / ' : ''}细纲中。`,
         suggestion: retrospectiveOnly
           ? '如确属回忆/遗物/悼念描写可忽略；否则请调整细纲或触发滚动重规划。'
           : '请修改该章细纲移除该角色，或在「策划向导」执行滚动重规划修正后续章节。',
@@ -444,7 +444,7 @@ export function auditBookConsistency(
       kind: 'missing_voice_sample',
       severity: 'warning',
       title: `核心角色缺少对白声线样本：${char.name}${char.isDraft ? '（草稿）' : ''}`,
-      description: `${tierLabel}「${char.name}」的 V2 角色卡中对白样本（mes_example）与开场白（first_mes）均为空或占位文本，容易导致长篇对话趋同、人物失声。`,
+      description: `${tierLabel}${formatCornerQuotedTitle(char.name)}的 V2 角色卡中对白样本（mes_example）与开场白（first_mes）均为空或占位文本，容易导致长篇对话趋同、人物失声。`,
       suggestion: '请在「角色卡」中补充 2–3 句代表性口癖或典型情境对白，并可顺便确认是否为草稿卡。',
       entityType: 'character',
       entityId: char.id

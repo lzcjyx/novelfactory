@@ -34,7 +34,8 @@ export const FTS_FALLBACK_NOTICE =
 
 export function createModelRouterEmbeddingClient(
   router: ModelRouter,
-  binding: ModelBinding
+  binding: ModelBinding,
+  context?: { bookId?: string }
 ): EmbeddingClientPort {
   return {
     model: binding.model,
@@ -42,7 +43,8 @@ export function createModelRouterEmbeddingClient(
       const response = await router.embedContent(binding, {
         texts,
         taskType,
-        abortSignal
+        abortSignal,
+        ...(context?.bookId ? { metadata: { bookId: context.bookId } } : {})
       });
       return response.vectors;
     }

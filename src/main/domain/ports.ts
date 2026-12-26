@@ -30,6 +30,7 @@ import type {
   TimelineEventRecord,
   TokenUsage,
   UsageLogRecord,
+  UsageSummary,
   VolumeRecord
 } from '@shared/types/domain';
 
@@ -151,6 +152,11 @@ export interface LlmEmbedRequest {
   taskType?: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY' | 'SEMANTIC_SIMILARITY';
   outputDimensionality?: number;
   abortSignal?: AbortSignal;
+  metadata?: {
+    bookId?: string;
+    chapterId?: string;
+    pipelineRunId?: string;
+  };
 }
 
 export interface LlmEmbedResponse {
@@ -244,11 +250,7 @@ export interface GlobalRepositoryPort extends UsageRecorderPort, PricingLookupPo
   deleteBookIndex(bookId: string): void;
 
   listUsageLogs(limit?: number): UsageLogRecord[];
-  getUsageSummary(filter?: { bookId?: string; sinceMs?: number }): {
-    totalCalls: number;
-    totalTokens: number;
-    totalCostUsd: number;
-  };
+  getUsageSummary(filter?: { bookId?: string; sinceMs?: number }): UsageSummary;
 }
 
 export interface BookRepositoryPort {

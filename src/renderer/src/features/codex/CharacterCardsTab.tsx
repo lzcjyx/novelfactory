@@ -22,6 +22,7 @@ import {
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
 interface ParsedV2CardFields {
   description: string;
@@ -235,7 +236,7 @@ export function CharacterCardsTab() {
       });
       await refreshActiveBook();
       selectCharacter(saved.id);
-      pushToast('ok', `已保存角色卡「${saved.name}」`);
+      pushToast('ok', `已保存角色卡${formatCornerQuotedTitle(saved.name)}`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -253,7 +254,7 @@ export function CharacterCardsTab() {
       });
       await refreshActiveBook();
       selectCharacter(promoted.id);
-      pushToast('ok', `角色「${promoted.name}」已确认为正式角色卡`);
+      pushToast('ok', `角色${formatCornerQuotedTitle(promoted.name)}已确认为正式角色卡`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -274,7 +275,7 @@ export function CharacterCardsTab() {
       setSubTab('static');
       selectCharacter(null);
       await refreshActiveBook();
-      pushToast('ok', `已删除草稿角色卡「${deletedName}」`);
+      pushToast('ok', `已删除草稿角色卡${formatCornerQuotedTitle(deletedName)}`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -294,7 +295,7 @@ export function CharacterCardsTab() {
         selectCharacter(res.character.id);
         pushToast(
           'ok',
-          `已导入 V2 PNG 角色卡「${res.character.name}」（同步 ${res.importedLoreCount} 条私有世界书）`
+          `已导入 V2 PNG 角色卡${formatCornerQuotedTitle(res.character.name)}（同步 ${res.importedLoreCount} 条私有世界书）`
         );
       } else if (lower.endsWith('.json')) {
         const jsonText = await file.text();
@@ -303,7 +304,7 @@ export function CharacterCardsTab() {
         selectCharacter(res.character.id);
         pushToast(
           'ok',
-          `已导入 V2 JSON 角色卡「${res.character.name}」（同步 ${res.importedLoreCount} 条私有世界书）`
+          `已导入 V2 JSON 角色卡${formatCornerQuotedTitle(res.character.name)}（同步 ${res.importedLoreCount} 条私有世界书）`
         );
       } else {
         pushToast('warn', '仅支持导入 SillyTavern V2 .png 或 .json 角色卡文件');
@@ -336,7 +337,7 @@ export function CharacterCardsTab() {
         });
         triggerTextDownload(res.jsonText, `${activeChar.name}-v2.json`);
       }
-      pushToast('ok', `已导出「${activeChar.name}」V2 ${kind.toUpperCase()} 角色卡`);
+      pushToast('ok', `已导出${formatCornerQuotedTitle(activeChar.name)} V2 ${kind.toUpperCase()} 角色卡`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {

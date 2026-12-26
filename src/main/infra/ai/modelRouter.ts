@@ -347,6 +347,9 @@ export class ModelRouter {
 
       const durationMs = Math.max(0, this.clock.nowMs() - startedAt);
       this.usageRecorder?.recordUsage({
+        bookId: request.metadata?.bookId ?? null,
+        chapterId: request.metadata?.chapterId ?? null,
+        pipelineRunId: request.metadata?.pipelineRunId ?? null,
         agentRole: 'embedding',
         providerId: response.providerId,
         model: response.model,
@@ -366,6 +369,9 @@ export class ModelRouter {
       });
       const durationMs = Math.max(0, this.clock.nowMs() - startedAt);
       this.usageRecorder?.recordUsage({
+        bookId: request.metadata?.bookId ?? null,
+        chapterId: request.metadata?.chapterId ?? null,
+        pipelineRunId: request.metadata?.pipelineRunId ?? null,
         agentRole: 'embedding',
         providerId: provider.id,
         model: binding.model,
