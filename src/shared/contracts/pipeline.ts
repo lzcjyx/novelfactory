@@ -715,15 +715,79 @@ export const PartialRewriteInputSchema = z.object({
   instruction: z.string().default('')
 });
 
-export const ExportManuscriptInputSchema = z.object({
+export const ExportManuscriptInputSchema = z
+  .object({
+    bookId: z.string().min(1),
+    format: z.enum(['md', 'txt', 'epub', 'bible_md']),
+    volumeId: z.string().min(1).optional(),
+    includeUnwrittenOutline: z.boolean().optional(),
+    splitByVolume: z.boolean().optional(),
+    splitByChapter: z.boolean().optional(),
+    indentParagraphs: z.boolean().optional(),
+    authorName: z.string().trim().max(80).optional(),
+    coverImageBase64: z.string().max(14_000_000).optional(),
+    coverImageMimeType: z.enum(['image/png', 'image/jpeg']).optional()
+  })
+  .superRefine((data, ctx) => {
+    if (data.splitByVolume && data.splitByChapter) {
+      ctx.addIssue({
+        code: 'custom',
+        message: '按卷拆包与按章拆包不能同时启用。'
+      });
+    }
+    if (data.splitByChapter && data.format !== 'txt') {
+      ctx.addIssue({
+        code: 'custom',
+        message: '按章拆分压缩包仅支持纯文本 TXT 格式。'
+      });
+    }
+    if (data.format === 'bible_md' && (data.splitByVolume || data.splitByChapter)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: '全书设定圣经仅支持导出单个 Markdown 文件。'
+      });
+    }
+  });
+
+export const BookBackupListInputSchema = z.object({
+  bookId: z.string().min(1)
+});
+
+export const BookCreateBackupInputSchema = z.object({
   bookId: z.string().min(1),
-  format: z.enum(['md', 'txt', 'epub']),
-  volumeId: z.string().min(1).optional(),
-  includeUnwrittenOutline: z.boolean().optional(),
-  splitByVolume: z.boolean().optional(),
-  authorName: z.string().trim().max(80).optional(),
-  coverImageBase64: z.string().max(14_000_000).optional(),
-  coverImageMimeType: z.enum(['image/png', 'image/jpeg']).optional()
+  reason: z.literal('manual').optional()
+});
+
+export const BookRestoreBackupInputSchema = z.object({
+  bookId: z.string().min(1),
+  fileName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .regex(
+      /^novel-\d{8}-\d{6}-\d{3}-(manual|pre_batch|quit|pre_restore)-[0-9a-f]{6}\.sqlite$/,
+      '备份文件名格式非法'
+    )
+});
+
+export const SearchAcrossChaptersInputSchema = z.object({
+  bookId: z.string().min(1),
+  query: z.string().min(1).max(200),
+  matchCase: z.boolean().optional(),
+  includeTitles: z.boolean().optional(),
+  includeOutlines: z.boolean().optional()
+});
+
+export const ReplaceAcrossChaptersInputSchema = z.object({
+  bookId: z.string().min(1),
+  query: z.string().min(1).max(200),
+  replaceWith: z.string().max(200),
+  matchCase: z.boolean().optional(),
+  includeTitles: z.boolean().optional(),
+  includeOutlines: z.boolean().optional(),
+  chapterIds: z.array(z.string().min(1)).min(1).max(500),
+  expectedVersionIds: z.record(z.string(), z.string().nullable()).optional()
 });
 
 export const SaveEmbeddingBindingInputSchema = z.object({

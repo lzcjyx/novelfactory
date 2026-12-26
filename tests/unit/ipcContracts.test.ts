@@ -6,6 +6,7 @@ import {
   resolveAiRuntimeSettings
 } from '@shared/contracts/ai';
 import {
+  BookRestoreBackupInputSchema,
   CreateBookInputSchema,
   CreateChapterInputSchema,
   CreateVolumeInputSchema,
@@ -14,8 +15,10 @@ import {
   PartialRewriteInputSchema,
   PipelineRuntimeOptionsSchema,
   PipelineStreamEventSchema,
+  ReplaceAcrossChaptersInputSchema,
   ResumePipelineInputSchema,
   SaveEmbeddingBindingInputSchema,
+  SearchAcrossChaptersInputSchema,
   StartPipelineInputSchema,
   UpsertLoreInputSchema
 } from '@shared/contracts/pipeline';
@@ -624,5 +627,65 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
     expect(listModelsSpy).toHaveBeenCalledWith('p1');
     expect(listRes.ok).toBe(true);
     expect(listRes.models[0]?.id).toBe('gpt-6.1-sol');
+
+    // P2 contract validation: export mutual exclusions, backup filename regex, search/replace schemas
+    expect(() =>
+      ExportManuscriptInputSchema.parse({
+        bookId: 'b1',
+        format: 'txt',
+        splitByVolume: true,
+        splitByChapter: true
+      })
+    ).toThrow();
+    expect(() =>
+      ExportManuscriptInputSchema.parse({
+        bookId: 'b1',
+        format: 'md',
+        splitByChapter: true
+      })
+    ).toThrow();
+    expect(() =>
+      ExportManuscriptInputSchema.parse({
+        bookId: 'b1',
+        format: 'bible_md',
+        splitByVolume: true
+      })
+    ).toThrow();
+    expect(
+      ExportManuscriptInputSchema.parse({
+        bookId: 'b1',
+        format: 'txt',
+        splitByChapter: true,
+        indentParagraphs: true
+      }).indentParagraphs
+    ).toBe(true);
+    expect(
+      ExportManuscriptInputSchema.parse({
+        bookId: 'b1',
+        format: 'bible_md'
+      }).format
+    ).toBe('bible_md');
+
+    expect(() =>
+      BookRestoreBackupInputSchema.parse({ bookId: 'b1', fileName: '../global.sqlite' })
+    ).toThrow();
+    expect(
+      BookRestoreBackupInputSchema.parse({
+        bookId: 'b1',
+        fileName: 'novel-20261226-101112-345-manual-a1b2c3.sqlite'
+      }).fileName
+    ).toBe('novel-20261226-101112-345-manual-a1b2c3.sqlite');
+
+    expect(() =>
+      SearchAcrossChaptersInputSchema.parse({ bookId: 'b1', query: '' })
+    ).toThrow();
+    expect(() =>
+      ReplaceAcrossChaptersInputSchema.parse({
+        bookId: 'b1',
+        query: 'a',
+        replaceWith: 'b',
+        chapterIds: []
+      })
+    ).toThrow();
   });
 });

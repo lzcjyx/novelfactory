@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 import {
   accessSync,
   constants,
+  copyFileSync,
   existsSync,
   mkdirSync,
+  renameSync,
   rmSync,
-  statSync
+  statSync,
+  unlinkSync
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ClockPort, GlobalRepositoryPort } from '@main/domain/ports';
@@ -18,6 +21,10 @@ import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
 import { normalizeLoreTitleKey } from '@main/domain/pipeline';
 import { buildReverseImportPrompt } from '@main/domain/prompts';
 import {
+  buildReplacementPlan,
+  searchChapters
+} from '@main/domain/search';
+import {
   auditBookConsistency,
   buildDraftCharaCardV2Object
 } from '@main/domain/state';
@@ -26,8 +33,14 @@ import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import {
   BOOK_MIGRATIONS,
   BookRepository,
+  DEFAULT_MAX_BOOK_BACKUPS,
+  createSqliteBackup,
+  getBookBackupsDir,
+  listSqliteBackups,
   openSqliteDatabase,
+  resolveSafeBackupPath,
   runSqliteMigrations,
+  validateNovelBackupFile,
   type SqliteDatabase
 } from '@main/infra/db';
 import type { ModelRouter } from '@main/infra/ai/modelRouter';
@@ -40,13 +53,20 @@ import {
   parseCharaCardV2Json
 } from '@main/infra/formats';
 import {
+  chunkTextForMemory,
   createModelRouterEmbeddingClient,
-  HybridRetriever
-} from '@main/infra/retrieval/hybridRetriever';
+  HybridRetriever,
+  segmentChineseForFts
+} from '@main/infra/retrieval';
 import type {
+  BookBackupReason,
+  BookBackupRecord,
+  BookBackupsListResult,
   BookIndexRecord,
   BookWorkspaceState,
   ConsistencyAuditReport,
+  CrossChapterReplaceResult,
+  CrossChapterSearchResult,
   EmbeddingBindingStatus,
   ImportPreviewResult,
   LoreCandidateRecord,
@@ -57,7 +77,9 @@ import type {
   ManuscriptExportResult,
   MemoryChunkRecord,
   ModelBinding,
+  PipelineRunRecord,
   ReplanProposalStatus,
+  RestoreBookBackupResult,
   ReverseBookImportResult,
   StorageInfo
 } from '@shared/types/domain';
@@ -76,6 +98,7 @@ import {
   type PreviewBookImportInput,
   type ResolveReplanProposalInput,
   type ReviewLoreCandidateInput,
+  type StartPipelineInput,
   type UpsertCharacterInput,
   type UpsertForeshadowingInput,
   type UpsertLoreInput
@@ -132,6 +155,18 @@ function validateAndEnsureWritableDir(rawDir: string): string {
   return resolved;
 }
 
+function parseStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 function buildBookSlug(title: string, bookId: string): string {
   const sanitized = title
     .toLowerCase()
@@ -144,6 +179,9 @@ function buildBookSlug(title: string, bookId: string): string {
 
 export class BookWorkspaceManager {
   private readonly opened = new Map<string, OpenedBookContext>();
+  private readonly restoringBooks = new Set<string>();
+  private readonly startingBatchBooks = new Set<string>();
+  private readonly backingUpBooks = new Map<string, number>();
   private readonly clock: ClockPort;
   private readonly loreMatcher = new LoreMatcher();
   private readonly rollbackService = new RollbackService();
@@ -194,6 +232,7 @@ export class BookWorkspaceManager {
       if (book.dbPath) {
         allowed.add(normalizePathForCompare(book.dbPath));
         allowed.add(normalizePathForCompare(dirname(book.dbPath)));
+        allowed.add(normalizePathForCompare(getBookBackupsDir(book.dbPath)));
       }
     }
     return allowed.has(normalized);
@@ -1864,16 +1903,447 @@ export class BookWorkspaceManager {
 
   exportManuscript(input: {
     bookId: string;
-    format: 'md' | 'txt' | 'epub';
+    format: 'md' | 'txt' | 'epub' | 'bible_md';
     volumeId?: string;
     includeUnwrittenOutline?: boolean;
     splitByVolume?: boolean;
+    splitByChapter?: boolean;
+    indentParagraphs?: boolean;
     authorName?: string;
     coverImageBase64?: string;
     coverImageMimeType?: 'image/png' | 'image/jpeg';
   }): ManuscriptExportResult {
     const ctx = this.ensureOpened(input.bookId);
     return exportBookManuscript(ctx.repo, input);
+  }
+
+  listBookBackups(bookId: string): BookBackupsListResult {
+    const ctx = this.ensureOpened(bookId);
+    return {
+      backupsDir: getBookBackupsDir(ctx.dbPath),
+      maxKeep: DEFAULT_MAX_BOOK_BACKUPS,
+      backups: listSqliteBackups(ctx.dbPath)
+    };
+  }
+
+  hasOpenedBooks(): boolean {
+    for (const ctx of this.opened.values()) {
+      if (ctx.db.open) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async createBookBackup(
+    bookId: string,
+    reason: BookBackupReason = 'manual',
+    options: { maxKeep?: number } = {}
+  ): Promise<{ backup: BookBackupRecord; backups: BookBackupRecord[]; maxKeep: number }> {
+    const ctx = this.ensureOpened(bookId);
+    if (this.restoringBooks.has(bookId)) {
+      throw new PipelineLockError('当前书库正在执行备份恢复，请稍后再创建备份。');
+    }
+    const maxKeep = options.maxKeep ?? DEFAULT_MAX_BOOK_BACKUPS;
+    this.backingUpBooks.set(bookId, (this.backingUpBooks.get(bookId) ?? 0) + 1);
+    try {
+      const backup = await createSqliteBackup(ctx.db, ctx.dbPath, reason, {
+        maxKeep,
+        nowMs: this.clock.nowMs()
+      });
+      return {
+        backup,
+        backups: listSqliteBackups(ctx.dbPath),
+        maxKeep
+      };
+    } finally {
+      const next = (this.backingUpBooks.get(bookId) ?? 1) - 1;
+      if (next <= 0) {
+        this.backingUpBooks.delete(bookId);
+      } else {
+        this.backingUpBooks.set(bookId, next);
+      }
+    }
+  }
+
+  async backupAllOpened(reason: BookBackupReason = 'quit'): Promise<void> {
+    const contexts = [...this.opened.values()];
+    await Promise.allSettled(
+      contexts.map(async (ctx) => {
+        if (!ctx.db.open || this.restoringBooks.has(ctx.bookId)) {
+          return;
+        }
+        try {
+          await createSqliteBackup(ctx.db, ctx.dbPath, reason, {
+            maxKeep: DEFAULT_MAX_BOOK_BACKUPS,
+            nowMs: this.clock.nowMs()
+          });
+        } catch (err) {
+          console.error(`[backup] failed for book ${ctx.bookId} (${reason}):`, err);
+        }
+      })
+    );
+  }
+
+  abortActiveRuns(): void {
+    for (const ctx of this.opened.values()) {
+      ctx.pipelineRunner.abortActiveRuns();
+    }
+  }
+
+  async startPipelineWithBackup(input: StartPipelineInput): Promise<PipelineRunRecord> {
+    const ctx = this.ensureOpened(input.bookId);
+    if (this.restoringBooks.has(input.bookId)) {
+      throw new PipelineLockError('当前书库正在执行备份恢复，请稍后再启动批跑。');
+    }
+    if (
+      ctx.pipelineRunner.isBookLocked(input.bookId) ||
+      this.startingBatchBooks.has(input.bookId)
+    ) {
+      throw new PipelineLockError(
+        `书籍「${input.bookId}」当前已有运行中的流水线任务，请勿重复启动。`
+      );
+    }
+    this.startingBatchBooks.add(input.bookId);
+    try {
+      // Check readiness before creating a backup so rejected runs do not churn rolling backups.
+      ctx.gateService.assertVolumeReadyForBatch(ctx.repo, input.bookId, input.volumeId);
+      if (input.startChapterIndex <= input.endChapterIndex) {
+        await createSqliteBackup(ctx.db, ctx.dbPath, 'pre_batch', {
+          maxKeep: DEFAULT_MAX_BOOK_BACKUPS,
+          nowMs: this.clock.nowMs()
+        });
+      }
+      return await ctx.pipelineRunner.startVolumeRun({
+        repo: ctx.repo,
+        bookId: input.bookId,
+        volumeId: input.volumeId,
+        startChapterIndex: input.startChapterIndex,
+        endChapterIndex: input.endChapterIndex,
+        options: input.options
+      });
+    } finally {
+      this.startingBatchBooks.delete(input.bookId);
+    }
+  }
+
+  async restoreBookBackup(input: {
+    bookId: string;
+    fileName: string;
+  }): Promise<RestoreBookBackupResult> {
+    const { bookId, fileName } = input;
+    const ctx = this.ensureOpened(bookId);
+    if (
+      ctx.pipelineRunner.isBookLocked(bookId) ||
+      this.startingBatchBooks.has(bookId) ||
+      this.restoringBooks.has(bookId) ||
+      (this.backingUpBooks.get(bookId) ?? 0) > 0
+    ) {
+      throw new PipelineLockError(
+        '当前有运行中的流水线、备份或恢复任务，请先暂停并等待完成后再恢复备份。'
+      );
+    }
+
+    this.restoringBooks.add(bookId);
+    const dbPath = ctx.dbPath;
+    const stagePath = `${dbPath}.restore-stage.sqlite`;
+    const swapPaths = [
+      { orig: dbPath, bak: `${dbPath}.bak-swap` },
+      { orig: `${dbPath}-wal`, bak: `${dbPath}-wal.bak-swap` },
+      { orig: `${dbPath}-shm`, bak: `${dbPath}-shm.bak-swap` }
+    ];
+    let safetyBackup: BookBackupRecord | null = null;
+    const renamedPairs: Array<{ orig: string; bak: string }> = [];
+    let stageMovedToDb = false;
+
+    try {
+      const backupPath = resolveSafeBackupPath(dbPath, fileName);
+      validateNovelBackupFile(backupPath, bookId);
+
+      // Copy the selected backup out BEFORE taking pre_restore backup, so rolling pruning
+      // can never delete the source backup if the user restores the oldest slot (#5).
+      copyFileSync(backupPath, stagePath);
+
+      if (ctx.db.open) {
+        safetyBackup = await createSqliteBackup(ctx.db, dbPath, 'pre_restore', {
+          maxKeep: DEFAULT_MAX_BOOK_BACKUPS,
+          nowMs: this.clock.nowMs()
+        });
+        ctx.db.close();
+      }
+      this.opened.delete(bookId);
+
+      // Remove stale .bak-swap files if any exist from a prior crash.
+      for (const pair of swapPaths) {
+        if (existsSync(pair.bak)) {
+          unlinkSync(pair.bak);
+        }
+      }
+
+      for (const pair of swapPaths) {
+        if (existsSync(pair.orig)) {
+          renameSync(pair.orig, pair.bak);
+          renamedPairs.push(pair);
+        }
+      }
+
+      renameSync(stagePath, dbPath);
+      stageMovedToDb = true;
+
+      const restoredDb = openSqliteDatabase(dbPath, { fileMustExist: true });
+      let newCtx: OpenedBookContext;
+      try {
+        runSqliteMigrations(restoredDb, BOOK_MIGRATIONS);
+        const repo = new BookRepository(restoredDb, this.clock);
+        newCtx = this.registerContext(bookId, dbPath, restoredDb, repo);
+        const workspace = this.readWorkspaceState(newCtx);
+
+        // Success: clean up safety swap files and update index.
+        for (const pair of swapPaths) {
+          if (existsSync(pair.bak)) {
+            try {
+              unlinkSync(pair.bak);
+            } catch {
+              // ignore cleanup failure
+            }
+          }
+        }
+        this.syncBookIndex(bookId);
+        return {
+          workspace,
+          restoredFrom: basename(backupPath),
+          safetyBackup,
+          backups: listSqliteBackups(dbPath)
+        };
+      } catch (reopenErr) {
+        if (restoredDb.open) {
+          restoredDb.close();
+        }
+        this.opened.delete(bookId);
+        throw reopenErr;
+      }
+    } catch (error) {
+      if (stageMovedToDb && existsSync(dbPath)) {
+        try {
+          unlinkSync(dbPath);
+        } catch {
+          // ignore
+        }
+      }
+      for (const pair of [...renamedPairs].reverse()) {
+        if (existsSync(pair.bak)) {
+          if (existsSync(pair.orig)) {
+            try {
+              unlinkSync(pair.orig);
+            } catch {
+              // ignore
+            }
+          }
+          try {
+            renameSync(pair.bak, pair.orig);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      // Always attempt to reopen original DB if it was closed before the error.
+      if (!this.opened.has(bookId) && existsSync(dbPath)) {
+        try {
+          const origDb = openSqliteDatabase(dbPath, { fileMustExist: true });
+          runSqliteMigrations(origDb, BOOK_MIGRATIONS);
+          const origRepo = new BookRepository(origDb, this.clock);
+          this.registerContext(bookId, dbPath, origDb, origRepo);
+        } catch {
+          // caller will see original error
+        }
+      }
+      throw error;
+    } finally {
+      if (existsSync(stagePath)) {
+        try {
+          unlinkSync(stagePath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      this.restoringBooks.delete(bookId);
+    }
+  }
+
+  searchAcrossChapters(input: {
+    bookId: string;
+    query: string;
+    matchCase?: boolean;
+    includeTitles?: boolean;
+    includeOutlines?: boolean;
+  }): CrossChapterSearchResult {
+    const ctx = this.ensureOpened(input.bookId);
+    const volumes = ctx.repo.listVolumes(input.bookId);
+    const chapters = ctx.repo.listChaptersByBook(input.bookId);
+    const activeContentByVersionId = new Map<string, string>();
+    for (const ch of chapters) {
+      if (ch.activeVersionId) {
+        const ver = ctx.repo.getChapterVersion(ch.activeVersionId);
+        if (ver) {
+          activeContentByVersionId.set(ch.activeVersionId, ver.contentMd);
+        }
+      }
+    }
+    return searchChapters({
+      volumes,
+      chapters,
+      activeContentByVersionId,
+      query: input.query,
+      matchCase: input.matchCase,
+      includeTitles: input.includeTitles,
+      includeOutlines: input.includeOutlines
+    });
+  }
+
+  replaceAcrossChapters(input: {
+    bookId: string;
+    query: string;
+    replaceWith: string;
+    matchCase?: boolean;
+    includeTitles?: boolean;
+    includeOutlines?: boolean;
+    chapterIds: string[];
+    expectedVersionIds?: Record<string, string | null>;
+  }): CrossChapterReplaceResult {
+    const ctx = this.ensureOpened(input.bookId);
+    if (
+      ctx.pipelineRunner.isBookLocked(input.bookId) ||
+      this.startingBatchBooks.has(input.bookId) ||
+      this.restoringBooks.has(input.bookId)
+    ) {
+      throw new PipelineLockError(
+        '当前有运行中的流水线任务，请先暂停或等待完成后再执行跨章批量替换。'
+      );
+    }
+
+    const result = ctx.repo.transaction(() => {
+      const chapters = ctx.repo.listChaptersByBook(input.bookId);
+      const activeContentByVersionId = new Map<string, string>();
+      for (const ch of chapters) {
+        if (ch.activeVersionId) {
+          const ver = ctx.repo.getChapterVersion(ch.activeVersionId);
+          if (ver) {
+            activeContentByVersionId.set(ch.activeVersionId, ver.contentMd);
+          }
+        }
+      }
+
+      const plan = buildReplacementPlan({
+        chapters,
+        activeContentByVersionId,
+        query: input.query,
+        replaceWith: input.replaceWith,
+        matchCase: input.matchCase,
+        includeTitles: input.includeTitles,
+        includeOutlines: input.includeOutlines,
+        selectedChapterIds: input.chapterIds,
+        expectedVersionIds: input.expectedVersionIds
+      });
+
+      const entityTermSet = new Set<string>();
+      if (input.replaceWith.trim()) {
+        entityTermSet.add(input.replaceWith.trim());
+      }
+      for (const char of ctx.repo.listCharacters()) {
+        if (char.name.trim()) entityTermSet.add(char.name.trim());
+        for (const alias of parseStringArray(char.aliasesJson)) {
+          if (alias.trim()) entityTermSet.add(alias.trim());
+        }
+      }
+      for (const lore of ctx.repo.listLoreEntries()) {
+        if (lore.title.trim()) entityTermSet.add(lore.title.trim());
+        for (const key of parseStringArray(lore.keysJson)) {
+          if (key.trim()) entityTermSet.add(key.trim());
+        }
+      }
+      const extraTerms = entityTermSet.size > 0 ? [...entityTermSet] : undefined;
+
+      const updatedChapterIds: string[] = [];
+      const newVersionIds: Record<string, string> = {};
+      let proseChaptersUpdated = 0;
+      let metadataChaptersUpdated = 0;
+
+      for (const item of plan.updates) {
+        const ch = item.chapter;
+        if (item.titleChanged || item.outlineChanged) {
+          ctx.repo.updateChapter(ch.id, {
+            ...(item.titleChanged ? { title: item.nextTitle } : {}),
+            ...(item.outlineChanged ? { outlineBrief: item.nextOutlineBrief } : {})
+          });
+          metadataChaptersUpdated += 1;
+        }
+
+        if (item.proseChanged && item.nextProse !== null) {
+          const priorVersion = ch.activeVersionId
+            ? ctx.repo.getChapterVersion(ch.activeVersionId)
+            : null;
+          const version = ctx.repo.createChapterVersion({
+            id: randomUUID(),
+            chapterId: ch.id,
+            source: 'human_edit',
+            contentMd: item.nextProse,
+            contextManifestJson: priorVersion?.contextManifestJson ?? '{}',
+            criticReportJson: null,
+            modelUsed: 'batch_replace',
+            tokenUsageJson: JSON.stringify({
+              promptTokens: 0,
+              completionTokens: 0,
+              reasoningTokens: 0,
+              cachedTokens: 0,
+              totalTokens: 0
+            })
+          });
+          ctx.repo.setActiveChapterVersion(ch.id, version.id);
+          newVersionIds[ch.id] = version.id;
+          proseChaptersUpdated += 1;
+
+          // Keep FTS5 prose chunks synchronized atomically without network calls.
+          ctx.repo.deleteMemoryChunksBySource('chapter_prose', ch.id);
+          const pieces = chunkTextForMemory(item.nextProse);
+          pieces.forEach((piece, idx) => {
+            const segmented = segmentChineseForFts(piece, {
+              includeBigrams: true,
+              extraTerms
+            });
+            ctx.repo.upsertMemoryChunk({
+              id: `chapter_prose:${ch.id}:${idx}`,
+              sourceType: 'chapter_prose',
+              sourceId: ch.id,
+              chapterIndex: ch.chapterIndex,
+              chunkText: piece,
+              segmentedTokens: segmented || piece,
+              embeddingModel: null,
+              embeddingDim: null,
+              embeddingBlob: null
+            });
+          });
+        }
+
+        updatedChapterIds.push(ch.id);
+      }
+
+      return {
+        query: plan.query,
+        replaceWith: plan.replaceWith,
+        chaptersUpdated: updatedChapterIds.length,
+        proseChaptersUpdated,
+        metadataChaptersUpdated,
+        totalReplacements: plan.totalReplacements,
+        updatedChapterIds,
+        newVersionIds,
+        skippedChapters: plan.skipped
+      };
+    });
+
+    if (result.chaptersUpdated > 0) {
+      this.syncBookIndex(input.bookId);
+    }
+    return result;
   }
 
   getEmbeddingBindingStatus(): EmbeddingBindingStatus {

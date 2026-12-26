@@ -24,6 +24,11 @@ export const IPC_CHANNELS = {
   BOOK_GET_STATE: 'book:getState',
   BOOK_UPDATE: 'book:update',
   BOOK_EXPORT_MANUSCRIPT: 'book:exportManuscript',
+  BOOK_LIST_BACKUPS: 'book:listBackups',
+  BOOK_CREATE_BACKUP: 'book:createBackup',
+  BOOK_RESTORE_BACKUP: 'book:restoreBackup',
+  BOOK_SEARCH_CHAPTERS: 'book:searchChapters',
+  BOOK_REPLACE_CHAPTERS: 'book:replaceChapters',
 
   // Architect & approval gates
   ARCHITECT_GENERATE_BLUEPRINT: 'architect:generateBlueprint',

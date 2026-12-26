@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { BookMarked, Network, ScrollText, ShieldCheck, Users } from 'lucide-react';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
@@ -6,10 +5,12 @@ import { CharacterCardsTab } from './CharacterCardsTab';
 import { LorebookTab } from './LorebookTab';
 import { LedgerTab } from './LedgerTab';
 import { RelationshipGraphTab } from './RelationshipGraphTab';
-import { ConsistencyAuditTab, type CodexSubTab } from './ConsistencyAuditTab';
+import { ConsistencyAuditTab } from './ConsistencyAuditTab';
 
 export function CodexView() {
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
+  const tab = useAppStore((s) => s.codexSubTab);
+  const setTab = useAppStore((s) => s.setCodexSubTab);
   const hasBook = useWorkspaceStore((s) => Boolean(s.bookState));
   const charCount = useWorkspaceStore((s) => s.bookState?.characters.length ?? 0);
   const draftCharCount = useWorkspaceStore(
@@ -20,7 +21,6 @@ export function CodexView() {
     (s) => s.bookState?.loreCandidates.filter((c) => c.status === 'pending').length ?? 0
   );
   const foreshadowCount = useWorkspaceStore((s) => s.bookState?.foreshadowing.length ?? 0);
-  const [tab, setTab] = useState<CodexSubTab>('cards');
 
   if (!hasBook) {
     return (

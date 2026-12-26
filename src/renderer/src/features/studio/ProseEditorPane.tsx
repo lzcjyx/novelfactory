@@ -29,6 +29,7 @@ export function ProseEditorPane() {
   const editorFontSize = useAppStore((s) => s.editorFontSize);
   const toggleEditorFont = useAppStore((s) => s.toggleEditorFont);
   const setEditorFontSize = useAppStore((s) => s.setEditorFontSize);
+  const setStudioEditorDirty = useAppStore((s) => s.setStudioEditorDirty);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
   const targetChapterWords = useWorkspaceStore(
@@ -99,6 +100,13 @@ export function ProseEditorPane() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChapter?.id, activeVersion?.id]);
+
+  useEffect(() => {
+    setStudioEditorDirty(isDirty);
+    return () => {
+      setStudioEditorDirty(false);
+    };
+  }, [isDirty, setStudioEditorDirty]);
 
   useEffect(() => {
     if (isStreaming && textareaRef.current) {

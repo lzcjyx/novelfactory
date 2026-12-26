@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type { HealthPingResponse, AppInfoResponse } from '@shared/contracts/health';
 
 export type WorkbenchView = 'architect' | 'studio' | 'codex' | 'factory';
+export type CodexSubTabId = 'cards' | 'lore' | 'ledger' | 'graph' | 'audit';
+export type CommandPaletteMode = 'jump' | 'replace';
 export type ThemeMode = 'dark' | 'light';
 export type EditorFontFamily = 'sans' | 'serif';
 
@@ -77,6 +79,14 @@ interface AppState {
   showBookModal: boolean;
   showImportModal: boolean;
   showExportModal: boolean;
+  showCommandPalette: boolean;
+  commandPaletteMode: CommandPaletteMode;
+  codexSubTab: CodexSubTabId;
+  focusLoreId: string | null;
+  focusReplanSignal: number;
+  backupsRevision: number;
+  restoreRevision: number;
+  isStudioEditorDirty: boolean;
   setActiveView: (view: WorkbenchView) => void;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -87,6 +97,16 @@ interface AppState {
   setShowBookModal: (open: boolean) => void;
   setShowImportModal: (open: boolean) => void;
   setShowExportModal: (open: boolean) => void;
+  openCommandPalette: (mode?: CommandPaletteMode) => void;
+  setShowCommandPalette: (open: boolean) => void;
+  setCommandPaletteMode: (mode: CommandPaletteMode) => void;
+  setCodexSubTab: (tab: CodexSubTabId) => void;
+  setFocusLoreId: (id: string | null) => void;
+  triggerFocusReplan: () => void;
+  clearFocusReplan: () => void;
+  bumpBackupsRevision: () => void;
+  bumpRestoreRevision: () => void;
+  setStudioEditorDirty: (dirty: boolean) => void;
   pushToast: (tone: ToastItem['tone'], message: string) => void;
   dismissToast: (id: string) => void;
   checkIpcHealth: () => Promise<void>;
@@ -110,6 +130,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   showBookModal: false,
   showImportModal: false,
   showExportModal: false,
+  showCommandPalette: false,
+  commandPaletteMode: 'jump',
+  codexSubTab: 'cards',
+  focusLoreId: null,
+  focusReplanSignal: 0,
+  backupsRevision: 0,
+  restoreRevision: 0,
+  isStudioEditorDirty: false,
   setActiveView: (activeView) => set({ activeView }),
   setTheme: (theme) => {
     applyThemeToDom(theme);
@@ -148,6 +176,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   setShowBookModal: (showBookModal) => set({ showBookModal }),
   setShowImportModal: (showImportModal) => set({ showImportModal }),
   setShowExportModal: (showExportModal) => set({ showExportModal }),
+  openCommandPalette: (mode = 'jump') =>
+    set({ showCommandPalette: true, commandPaletteMode: mode }),
+  setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
+  setCommandPaletteMode: (commandPaletteMode) => set({ commandPaletteMode }),
+  setCodexSubTab: (codexSubTab) => set({ codexSubTab }),
+  setFocusLoreId: (focusLoreId) => set({ focusLoreId }),
+  triggerFocusReplan: () =>
+    set((s) => ({ activeView: 'architect', focusReplanSignal: s.focusReplanSignal + 1 })),
+  clearFocusReplan: () => set({ focusReplanSignal: 0 }),
+  bumpBackupsRevision: () =>
+    set((s) => ({ backupsRevision: s.backupsRevision + 1 })),
+  bumpRestoreRevision: () =>
+    set((s) => ({
+      restoreRevision: s.restoreRevision + 1,
+      backupsRevision: s.backupsRevision + 1
+    })),
+  setStudioEditorDirty: (isStudioEditorDirty) => set({ isStudioEditorDirty }),
   pushToast: (tone, message) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     set((state) => ({

@@ -17,3 +17,15 @@ export {
   BookRepository,
   countNonWhitespaceChars
 } from './repositories/bookRepository';
+export {
+  BACKUP_FILE_NAME_RE,
+  DEFAULT_MAX_BOOK_BACKUPS,
+  cleanupStaleBackupTempFiles,
+  createSqliteBackup,
+  getBookBackupsDir,
+  isValidBackupFileName,
+  listSqliteBackups,
+  pruneSqliteBackups,
+  resolveSafeBackupPath,
+  validateNovelBackupFile
+} from './backupManager';

@@ -11,12 +11,14 @@ import {
   PanelLeft,
   PanelRight,
   PenTool,
+  Search,
   Sun,
   X
 } from 'lucide-react';
 import { useAppStore, type WorkbenchView } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { BookManagerModal } from '@renderer/components/BookManagerModal';
+import { CommandPaletteModal } from '@renderer/components/CommandPaletteModal';
 import { ImportBookModal } from '@renderer/components/ImportBookModal';
 import { ExportModal } from '@renderer/components/ExportModal';
 import { ArchitectView } from '@renderer/features/architect/ArchitectView';
@@ -58,6 +60,7 @@ export function App() {
   const toggleStudioInspector = useAppStore((s) => s.toggleStudioInspector);
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
   const setShowExportModal = useAppStore((s) => s.setShowExportModal);
+  const openCommandPalette = useAppStore((s) => s.openCommandPalette);
   const dismissToast = useAppStore((s) => s.dismissToast);
   const pushToast = useAppStore((s) => s.pushToast);
   const checkIpcHealth = useAppStore((s) => s.checkIpcHealth);
@@ -100,6 +103,29 @@ export function App() {
       unsubscribe();
     };
   }, [checkIpcHealth, bootstrap, subscribePipelineEvents]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'k' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        const st = useAppStore.getState();
+        if (st.showCommandPalette && st.commandPaletteMode === 'jump') {
+          st.setShowCommandPalette(false);
+        } else {
+          st.openCommandPalette('jump');
+        }
+      } else if (key === 'h' && e.shiftKey && !e.altKey) {
+        if (!useWorkspaceStore.getState().activeBookId) return;
+        e.preventDefault();
+        useAppStore.getState().openCommandPalette('replace');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleRevealActiveBook = async () => {
     if (!activeBookDbPath) {
@@ -209,6 +235,30 @@ export function App() {
               />
             </>
           )}
+          <button
+            type="button"
+            onClick={() => openCommandPalette('jump')}
+            title="打开命令面板与跨章查找替换 (Ctrl+K)"
+            aria-label="打开命令面板"
+            data-testid="open-command-palette-btn"
+            className="nf-btn-ghost inline-flex h-6 items-center gap-1.5 px-2 text-[11px]"
+          >
+            <Search size={12.5} strokeWidth={1.6} />
+            <span className="hidden sm:inline">命令</span>
+            <kbd
+              className="font-mono-data hidden rounded px-1 text-[9.5px] leading-tight sm:inline"
+              style={{
+                background: 'var(--bg-surface-active)',
+                color: 'var(--text-muted)'
+              }}
+            >
+              Ctrl+K
+            </kbd>
+          </button>
+          <span
+            className="mx-0.5 h-3.5 w-px"
+            style={{ background: 'var(--border-subtle)' }}
+          />
           <button
             type="button"
             onClick={toggleTheme}
@@ -446,6 +496,7 @@ export function App() {
       <BookManagerModal />
       <ImportBookModal />
       <ExportModal />
+      <CommandPaletteModal />
 
       {/* Compact Non-Blocking Toast Stack (bottom-right above footer strip, never blocks headers/tabs) */}
       {toasts.length > 0 && (

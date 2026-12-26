@@ -32,6 +32,16 @@ const api: NovelFactoryApi = {
   updateBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_UPDATE, input),
   exportManuscript: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_EXPORT_MANUSCRIPT, input),
+  listBookBackups: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_LIST_BACKUPS, input),
+  createBookBackup: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_CREATE_BACKUP, input),
+  restoreBookBackup: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_RESTORE_BACKUP, input),
+  searchAcrossChapters: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_SEARCH_CHAPTERS, input),
+  replaceAcrossChapters: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_REPLACE_CHAPTERS, input),
 
   // Architect & approval gates
   generateBlueprint: (input) =>

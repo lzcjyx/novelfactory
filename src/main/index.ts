@@ -256,6 +256,34 @@ app.whenReady().then(() => {
   });
 });
 
+let isQuitBackupDone = false;
+let isQuitBackupInFlight = false;
+
+app.on('before-quit', (event) => {
+  if (isQuitBackupDone || !workspaceManager || !workspaceManager.hasOpenedBooks()) {
+    return;
+  }
+  event.preventDefault();
+  if (isQuitBackupInFlight) {
+    return;
+  }
+  isQuitBackupInFlight = true;
+  const wm = workspaceManager;
+  wm.abortActiveRuns();
+  const timeout = new Promise<void>((resolveTimeout) => {
+    const timer = setTimeout(resolveTimeout, 4000);
+    timer.unref?.();
+  });
+  void Promise.race([wm.backupAllOpened('quit'), timeout])
+    .catch((err) => {
+      console.error('[backup] quit online backup failed:', err);
+    })
+    .finally(() => {
+      isQuitBackupDone = true;
+      app.quit();
+    });
+});
+
 app.on('will-quit', () => {
   workspaceManager?.closeAll();
   workspaceManager = null;

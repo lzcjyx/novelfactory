@@ -735,11 +735,91 @@ export interface ManuscriptExportResult {
   byteLength: number;
   chapterCount: number;
   totalWords: number;
-  format: 'md' | 'txt' | 'epub';
+  format: 'md' | 'txt' | 'epub' | 'bible_md';
   volumeCount?: number;
   fileCount?: number;
   isArchive?: boolean;
   archiveEntries?: string[];
+  bibleStats?: {
+    characterCount: number;
+    loreCount: number;
+    foreshadowingCount: number;
+    timelineCount: number;
+  };
+}
+
+export type BookBackupReason = 'manual' | 'pre_batch' | 'quit' | 'pre_restore';
+
+export interface BookBackupRecord {
+  fileName: string;
+  filePath: string;
+  reason: BookBackupReason;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface BookBackupsListResult {
+  backupsDir: string;
+  maxKeep: number;
+  backups: BookBackupRecord[];
+}
+
+export interface RestoreBookBackupResult {
+  workspace: BookWorkspaceState;
+  restoredFrom: string;
+  safetyBackup: BookBackupRecord | null;
+  backups: BookBackupRecord[];
+}
+
+export type SearchMatchField = 'prose' | 'title' | 'outline';
+
+export interface CrossChapterMatchSnippet {
+  field: SearchMatchField;
+  index: number;
+  matchLength: number;
+  before: string;
+  matchText: string;
+  after: string;
+}
+
+export interface CrossChapterSearchHit {
+  chapterId: string;
+  volumeId: string;
+  volumeIndex: number;
+  volumeTitle: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  status: ChapterStatus;
+  activeVersionId: string | null;
+  wordCount: number;
+  proseMatches: number;
+  titleMatches: number;
+  outlineMatches: number;
+  totalMatches: number;
+  snippets: CrossChapterMatchSnippet[];
+  truncatedSnippets: number;
+}
+
+export interface CrossChapterSearchResult {
+  query: string;
+  matchCase: boolean;
+  includeTitles: boolean;
+  includeOutlines: boolean;
+  totalChaptersMatched: number;
+  totalMatches: number;
+  hits: CrossChapterSearchHit[];
+}
+
+export interface CrossChapterReplaceResult {
+  query: string;
+  replaceWith: string;
+  chaptersUpdated: number;
+  proseChaptersUpdated: number;
+  metadataChaptersUpdated: number;
+  totalReplacements: number;
+  updatedChapterIds: string[];
+  newVersionIds: Record<string, string>;
+  skippedChapters: Array<{ chapterId: string; chapterIndex: number; reason: string }>;
 }
 
 export interface PartialRewriteResult {
@@ -839,14 +919,42 @@ export type NovelFactoryApi = {
   }) => Promise<BookRecord>;
   exportManuscript: (input: {
     bookId: string;
-    format: 'md' | 'txt' | 'epub';
+    format: 'md' | 'txt' | 'epub' | 'bible_md';
     volumeId?: string;
     includeUnwrittenOutline?: boolean;
     splitByVolume?: boolean;
+    splitByChapter?: boolean;
+    indentParagraphs?: boolean;
     authorName?: string;
     coverImageBase64?: string;
     coverImageMimeType?: 'image/png' | 'image/jpeg';
   }) => Promise<ManuscriptExportResult>;
+  listBookBackups: (input: { bookId: string }) => Promise<BookBackupsListResult>;
+  createBookBackup: (input: {
+    bookId: string;
+    reason?: 'manual';
+  }) => Promise<{ backup: BookBackupRecord; backups: BookBackupRecord[]; maxKeep: number }>;
+  restoreBookBackup: (input: {
+    bookId: string;
+    fileName: string;
+  }) => Promise<RestoreBookBackupResult>;
+  searchAcrossChapters: (input: {
+    bookId: string;
+    query: string;
+    matchCase?: boolean;
+    includeTitles?: boolean;
+    includeOutlines?: boolean;
+  }) => Promise<CrossChapterSearchResult>;
+  replaceAcrossChapters: (input: {
+    bookId: string;
+    query: string;
+    replaceWith: string;
+    matchCase?: boolean;
+    includeTitles?: boolean;
+    includeOutlines?: boolean;
+    chapterIds: string[];
+    expectedVersionIds?: Record<string, string | null>;
+  }) => Promise<CrossChapterReplaceResult>;
 
   // Architect & approval gates
   generateBlueprint: (input: {

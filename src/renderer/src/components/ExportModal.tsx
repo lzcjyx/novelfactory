@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Download, FileCode2, FileText, ImagePlus, Trash2, X } from 'lucide-react';
+import {
+  BookMarked,
+  BookOpen,
+  Download,
+  FileCode2,
+  FileText,
+  ImagePlus,
+  Trash2,
+  X
+} from 'lucide-react';
+import type { ManuscriptExportResult } from '@shared/types/domain';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { triggerBase64Download, uint8ArrayToBase64 } from './download';
 
+type ExportFormatId = 'md' | 'txt' | 'epub' | 'bible_md';
+
 const FORMAT_OPTIONS: ReadonlyArray<{
-  id: 'md' | 'txt' | 'epub';
+  id: ExportFormatId;
   title: string;
   desc: string;
   icon: typeof FileText;
@@ -20,7 +32,7 @@ const FORMAT_OPTIONS: ReadonlyArray<{
   {
     id: 'txt',
     title: '纯文本 (.txt)',
-    desc: '纯净去格式阅读稿，适合导入网文平台或电子阅读器。',
+    desc: '纯净去格式阅读稿，支持按章拆包与段首全角缩进，适配番茄/起点/飞卢后台。',
     icon: FileText
   },
   {
@@ -28,6 +40,12 @@ const FORMAT_OPTIONS: ReadonlyArray<{
     title: 'EPUB 3 电子书 (.epub)',
     desc: '含封面图、分卷嵌套目录 (nav.xhtml + toc.ncx) 与卷扉页。',
     icon: BookOpen
+  },
+  {
+    id: 'bible_md',
+    title: '全书设定圣经（Bible · .md）',
+    desc: '零 Token 汇总世界观、总纲、卷章、角色快照、世界书与伏笔时间线。',
+    icon: BookMarked
   }
 ];
 
@@ -40,9 +58,11 @@ export function ExportModal() {
   const bookState = useWorkspaceStore((s) => s.bookState);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [format, setFormat] = useState<'md' | 'txt' | 'epub'>('md');
+  const [format, setFormat] = useState<ExportFormatId>('md');
   const [volumeId, setVolumeId] = useState<string>('');
   const [splitByVolume, setSplitByVolume] = useState(false);
+  const [splitByChapter, setSplitByChapter] = useState(false);
+  const [indentParagraphs, setIndentParagraphs] = useState(true);
   const [includeUnwrittenOutline, setIncludeUnwrittenOutline] = useState(false);
   const [authorName, setAuthorName] = useState('');
   const [coverFileName, setCoverFileName] = useState<string | null>(null);
@@ -51,16 +71,21 @@ export function ExportModal() {
   const [isExporting, setIsExporting] = useState(false);
   const [lastResult, setLastResult] = useState<{
     fileName: string;
+    format: ExportFormatId;
     chapterCount: number;
     totalWords: number;
     byteLength: number;
     volumeCount?: number;
+    fileCount?: number;
     isArchive?: boolean;
+    bibleStats?: ManuscriptExportResult['bibleStats'];
   } | null>(null);
 
   useEffect(() => {
     setVolumeId('');
     setSplitByVolume(false);
+    setSplitByChapter(false);
+    setIndentParagraphs(true);
     setCoverFileName(null);
     setCoverBase64(null);
     setCoverMimeType(null);
@@ -70,6 +95,17 @@ export function ExportModal() {
   if (!showExportModal || !bookState) {
     return null;
   }
+
+  const handleSelectFormat = (next: ExportFormatId) => {
+    setFormat(next);
+    if (next !== 'txt') {
+      setSplitByChapter(false);
+    }
+    if (next === 'bible_md') {
+      setSplitByVolume(false);
+      setSplitByChapter(false);
+    }
+  };
 
   const handleCoverPick = async (file: File) => {
     if (file.size > MAX_COVER_BYTES) {
@@ -113,9 +149,11 @@ export function ExportModal() {
       const result = await getApi().exportManuscript({
         bookId: bookState.book.id,
         format,
-        ...(volumeId ? { volumeId } : {}),
-        includeUnwrittenOutline,
-        ...(splitByVolume ? { splitByVolume: true } : {}),
+        ...(format !== 'bible_md' && volumeId ? { volumeId } : {}),
+        ...(format !== 'bible_md' ? { includeUnwrittenOutline } : {}),
+        ...(format !== 'bible_md' && splitByVolume ? { splitByVolume: true } : {}),
+        ...(format === 'txt' && splitByChapter ? { splitByChapter: true } : {}),
+        ...(format === 'txt' && indentParagraphs ? { indentParagraphs: true } : {}),
         ...(authorName.trim() ? { authorName: authorName.trim() } : {}),
         ...(format === 'epub' && coverBase64 && coverMimeType
           ? { coverImageBase64: coverBase64, coverImageMimeType: coverMimeType }
@@ -124,18 +162,33 @@ export function ExportModal() {
       triggerBase64Download(result.contentBase64, result.fileName, result.mimeType);
       setLastResult({
         fileName: result.fileName,
+        format: result.format,
         chapterCount: result.chapterCount,
         totalWords: result.totalWords,
         byteLength: result.byteLength,
         volumeCount: result.volumeCount,
-        isArchive: result.isArchive
+        fileCount: result.fileCount,
+        isArchive: result.isArchive,
+        bibleStats: result.bibleStats
       });
-      pushToast(
-        'ok',
-        result.isArchive
-          ? `已分卷导出 ${result.fileName}（${result.volumeCount ?? 0} 卷 · ${result.chapterCount} 章）`
-          : `已导出 ${result.fileName}（${result.chapterCount} 章 · 约 ${result.totalWords} 字）`
-      );
+      if (result.format === 'bible_md') {
+        const stats = result.bibleStats;
+        pushToast(
+          'ok',
+          `已导出设定圣经 ${result.fileName}` +
+            (stats ? `（${stats.characterCount} 角色 · ${stats.loreCount} 词条 · ${stats.foreshadowingCount} 伏笔）` : '')
+        );
+      } else if (result.isArchive) {
+        pushToast(
+          'ok',
+          `已打包导出 ${result.fileName}（${result.fileCount ?? 0} 个文件 · ${result.chapterCount} 章）`
+        );
+      } else {
+        pushToast(
+          'ok',
+          `已导出 ${result.fileName}（${result.chapterCount} 章 · 约 ${result.totalWords} 字）`
+        );
+      }
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -164,7 +217,7 @@ export function ExportModal() {
               导出书稿 · 《{bookState.book.title}》
             </h2>
             <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-              从 SQLite 当前采纳版本导出，支持分卷拆包与 EPUB 3 封面目录
+              从 SQLite 当前采纳版本导出，支持网文分章 TXT 包、EPUB 3 与设定圣经
             </p>
           </div>
           <button
@@ -185,7 +238,7 @@ export function ExportModal() {
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setFormat(opt.id)}
+                onClick={() => handleSelectFormat(opt.id)}
                 data-testid={`export-format-${opt.id}`}
                 className="flex w-full items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors duration-150"
                 style={{
@@ -211,25 +264,27 @@ export function ExportModal() {
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-              导出范围
-            </label>
-            <select
-              className="nf-input w-full px-2.5 py-1.5 text-[12.5px]"
-              value={volumeId}
-              onChange={(e) => setVolumeId(e.target.value)}
-              data-testid="export-volume-select"
-            >
-              <option value="">全书所有卷 ({bookState.volumes.length} 卷)</option>
-              {bookState.volumes.map((v) => (
-                <option key={v.id} value={v.id}>
-                  第{v.volumeIndex}卷 {v.title}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
+          {format !== 'bible_md' && (
+            <div className="space-y-1">
+              <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                导出范围
+              </label>
+              <select
+                className="nf-input w-full px-2.5 py-1.5 text-[12.5px]"
+                value={volumeId}
+                onChange={(e) => setVolumeId(e.target.value)}
+                data-testid="export-volume-select"
+              >
+                <option value="">全书所有卷 ({bookState.volumes.length} 卷)</option>
+                {bookState.volumes.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    第{v.volumeIndex}卷 {v.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className={`space-y-1 ${format === 'bible_md' ? 'sm:col-span-2' : ''}`}>
             <label className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
               作者署名（可选）
             </label>
@@ -243,31 +298,71 @@ export function ExportModal() {
           </div>
         </div>
 
-        <div
-          className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px]"
-          style={{ color: 'var(--text-secondary)' }}
-        >
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={splitByVolume}
-              onChange={(e) => setSplitByVolume(e.target.checked)}
-              data-testid="export-split-volume-checkbox"
-              className="nf-checkbox h-3.5 w-3.5"
-            />
-            按卷拆包导出 (.zip 清单 + 单卷独立文件)
-          </label>
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={includeUnwrittenOutline}
-              onChange={(e) => setIncludeUnwrittenOutline(e.target.checked)}
-              data-testid="export-include-outline-checkbox"
-              className="nf-checkbox h-3.5 w-3.5"
-            />
-            包含未生成正文的细纲占位
-          </label>
-        </div>
+        {format !== 'bible_md' && (
+          <div
+            className="flex flex-col gap-2 text-[12px]"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {format === 'txt' && (
+              <div
+                className="flex flex-col gap-2 rounded-md border px-3 py-2.5"
+                style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
+              >
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={splitByChapter}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setSplitByChapter(next);
+                      if (next) setSplitByVolume(false);
+                    }}
+                    data-testid="export-split-chapter-checkbox"
+                    className="nf-checkbox h-3.5 w-3.5"
+                  />
+                  按章拆分 TXT 压缩包（.zip 清单 + 单章独立 TXT，适配网文后台）
+                </label>
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={indentParagraphs}
+                    onChange={(e) => setIndentParagraphs(e.target.checked)}
+                    data-testid="export-indent-paragraphs-checkbox"
+                    className="nf-checkbox h-3.5 w-3.5"
+                  />
+                  段首两格全角空格缩进（首行空两字）
+                </label>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={splitByVolume}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setSplitByVolume(next);
+                    if (next) setSplitByChapter(false);
+                  }}
+                  data-testid="export-split-volume-checkbox"
+                  className="nf-checkbox h-3.5 w-3.5"
+                />
+                按卷拆包导出 (.zip 清单 + 单卷独立文件)
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={includeUnwrittenOutline}
+                  onChange={(e) => setIncludeUnwrittenOutline(e.target.checked)}
+                  data-testid="export-include-outline-checkbox"
+                  className="nf-checkbox h-3.5 w-3.5"
+                />
+                包含未生成正文的细纲占位
+              </label>
+            </div>
+          </div>
+        )}
 
         {format === 'epub' && (
           <div
@@ -323,8 +418,12 @@ export function ExportModal() {
             data-testid="export-result-summary"
           >
             已导出：{lastResult.fileName}
-            {lastResult.isArchive ? ` · ${lastResult.volumeCount ?? 0} 卷` : ''} ·{' '}
-            {lastResult.chapterCount} 章 · 约 {lastResult.totalWords} 字 ·{' '}
+            {lastResult.format === 'bible_md' && lastResult.bibleStats
+              ? ` · ${lastResult.bibleStats.characterCount} 角色 · ${lastResult.bibleStats.loreCount} 词条 · ${lastResult.bibleStats.foreshadowingCount} 伏笔 · ${lastResult.bibleStats.timelineCount} 事件`
+              : lastResult.isArchive
+                ? ` · ${lastResult.fileCount ?? 0} 个文件 · ${lastResult.chapterCount} 章`
+                : ` · ${lastResult.chapterCount} 章 · 约 ${lastResult.totalWords} 字`}
+            {' · '}
             {(lastResult.byteLength / 1024).toFixed(1)} KB
           </div>
         )}

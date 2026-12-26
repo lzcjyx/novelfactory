@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -44,6 +44,8 @@ function parseKeys(raw: string): string[] {
 
 export function LorebookTab() {
   const pushToast = useAppStore((s) => s.pushToast);
+  const focusLoreId = useAppStore((s) => s.focusLoreId);
+  const setFocusLoreId = useAppStore((s) => s.setFocusLoreId);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
   const loreEntries = useWorkspaceStore((s) => s.bookState?.loreEntries ?? []);
   const loreCandidates = useWorkspaceStore((s) => s.bookState?.loreCandidates ?? []);
@@ -108,6 +110,26 @@ export function LorebookTab() {
     () => loreCandidates.filter((c) => c.status === candidateFilter),
     [loreCandidates, candidateFilter]
   );
+
+  useEffect(() => {
+    if (!focusLoreId) return;
+    const target = loreEntries.find((entry) => entry.id === focusLoreId);
+    if (target) {
+      setCategoryFilter('all');
+      setEditing(target);
+      setTitle(target.title);
+      setCategory(target.category);
+      setKeysText(parseKeys(target.keysJson).join(', '));
+      setSecondaryKeysText(parseKeys(target.secondaryKeysJson).join(', '));
+      setContent(target.content);
+      setConstant(target.constant);
+      setSelective(target.selective);
+      setInsertionOrder(target.insertionOrder);
+      setUnlockedChapterIndex(target.unlockedChapterIndex);
+      setEnabled(target.enabled);
+    }
+    setFocusLoreId(null);
+  }, [focusLoreId, loreEntries, setFocusLoreId]);
 
   if (!bookId) return null;
 

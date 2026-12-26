@@ -320,6 +320,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const bookId = get().activeBookId;
     const chapterId = explicitChapterId ?? get().selectedChapterId;
     if (!bridge || !bookId || !chapterId) {
+      if (!chapterId) {
+        set({ chapterDetail: null, isLoadingChapter: false });
+      }
       return;
     }
     set({ isLoadingChapter: true });

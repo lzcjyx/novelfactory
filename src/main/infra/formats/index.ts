@@ -24,3 +24,5 @@ export {
   generateDefaultCoverPng,
   type ExportManuscriptOptions
 } from './manuscriptExporter';
+
+export { exportBookBibleMarkdown } from './bibleExporter';

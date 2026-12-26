@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Compass,
@@ -66,6 +66,9 @@ export function ArchitectView() {
   const pushToast = useAppStore((s) => s.pushToast);
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const focusReplanSignal = useAppStore((s) => s.focusReplanSignal);
+  const clearFocusReplan = useAppStore((s) => s.clearFocusReplan);
+  const restoreRevision = useAppStore((s) => s.restoreRevision);
 
   const bookState = useWorkspaceStore((s) => s.bookState);
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
@@ -101,6 +104,8 @@ export function ArchitectView() {
   const [editChBrief, setEditChBrief] = useState('');
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [highlightReplan, setHighlightReplan] = useState(false);
+  const replanSectionRef = useRef<HTMLDivElement | null>(null);
 
   const activeBookId = bookState?.book.id ?? null;
 
@@ -121,9 +126,9 @@ export function ArchitectView() {
     setWorldRulesJson(book.worldRulesJson || '{}');
     setMasterOutlineJson(book.masterOutlineJson || '{}');
     setEditingChapterId(null);
-    // Reset local draft fields only when switching books so background refreshes never clobber unsaved edits.
+    // Reset local draft fields only when switching books or restoring a backup so background refreshes never clobber unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeBookId]);
+  }, [activeBookId, restoreRevision]);
 
   const parsedWorld = useMemo(
     () => safeParseJson<Partial<WorldRules>>(worldRulesJson),
@@ -149,6 +154,35 @@ export function ArchitectView() {
       .filter((c) => c.volumeId === activeVolume.id)
       .sort((a, b) => a.chapterIndex - b.chapterIndex);
   }, [bookState, activeVolume]);
+
+  useEffect(() => {
+    if (focusReplanSignal === 0) return;
+    if (!bookState) {
+      clearFocusReplan();
+      return;
+    }
+    if (!activeVolume) {
+      pushToast('warn', '请先创建或选择分卷，再触发滚动重规划');
+      clearFocusReplan();
+      return;
+    }
+    setHighlightReplan(true);
+    clearFocusReplan();
+  }, [focusReplanSignal, bookState, activeVolume, clearFocusReplan, pushToast]);
+
+  useEffect(() => {
+    if (!highlightReplan) return;
+    const scrollTimer = window.setTimeout(() => {
+      replanSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightReplan(false);
+    }, 1800);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightReplan]);
 
   if (!bookState) {
     return (
@@ -967,7 +1001,18 @@ export function ArchitectView() {
                   )}
                 </div>
 
-                <RollingReplanPanel bookId={book.id} volumeId={activeVolume.id} />
+                <div
+                  ref={replanSectionRef}
+                  data-testid="architect-replan-anchor"
+                  className="rounded-lg transition-shadow duration-300"
+                  style={
+                    highlightReplan
+                      ? { boxShadow: '0 0 0 2px var(--mark-warm)' }
+                      : undefined
+                  }
+                >
+                  <RollingReplanPanel bookId={book.id} volumeId={activeVolume.id} />
+                </div>
 
                 <div>
                   {volumeChapters.map((ch, idx) => (

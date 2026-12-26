@@ -13,6 +13,9 @@ import {
   ApproveVolumeInputSchema,
   AuditConsistencyInputSchema,
   BatchReviewLoreCandidatesInputSchema,
+  BookBackupListInputSchema,
+  BookCreateBackupInputSchema,
+  BookRestoreBackupInputSchema,
   ChapterIdInputSchema,
   CharacterIdInputSchema,
   CheckLoreCandidateSimilaritiesInputSchema,
@@ -43,6 +46,7 @@ import {
   PreviewBookImportInputSchema,
   PromoteCharacterDraftInputSchema,
   ProviderConfigInputSchema,
+  ReplaceAcrossChaptersInputSchema,
   ResolveReplanProposalInputSchema,
   ResumePipelineInputSchema,
   RevealPathInputSchema,
@@ -52,6 +56,7 @@ import {
   SaveEmbeddingBindingInputSchema,
   SaveHumanEditInputSchema,
   SavePricingInputSchema,
+  SearchAcrossChaptersInputSchema,
   SelectBookFileInputSchema,
   SelectFolderInputSchema,
   SelectTextFilesInputSchema,
@@ -311,6 +316,29 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.BOOK_EXPORT_MANUSCRIPT, (payload) => {
     const input = ExportManuscriptInputSchema.parse(payload);
     return requireWorkspace().exportManuscript(input);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_LIST_BACKUPS, (payload) => {
+    const input = BookBackupListInputSchema.parse(payload);
+    return requireWorkspace().listBookBackups(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_CREATE_BACKUP, (payload) => {
+    const input = BookCreateBackupInputSchema.parse(payload);
+    return requireWorkspace().createBookBackup(input.bookId, input.reason ?? 'manual');
+  });
+  handleSafe(IPC_CHANNELS.BOOK_RESTORE_BACKUP, (payload) => {
+    const input = BookRestoreBackupInputSchema.parse(payload);
+    return requireWorkspace().restoreBookBackup({
+      bookId: input.bookId,
+      fileName: input.fileName
+    });
+  });
+  handleSafe(IPC_CHANNELS.BOOK_SEARCH_CHAPTERS, (payload) => {
+    const input = SearchAcrossChaptersInputSchema.parse(payload);
+    return requireWorkspace().searchAcrossChapters(input);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_REPLACE_CHAPTERS, (payload) => {
+    const input = ReplaceAcrossChaptersInputSchema.parse(payload);
+    return requireWorkspace().replaceAcrossChapters(input);
   });
 
   // Architect & approval gates
@@ -682,15 +710,7 @@ export function registerIpcHandlers(services: IpcServices): void {
   // Batch pipeline runner
   handleSafe(IPC_CHANNELS.PIPELINE_START, async (payload) => {
     const input = StartPipelineInputSchema.parse(payload);
-    const ctx = requireWorkspace().ensureOpened(input.bookId);
-    return ctx.pipelineRunner.startVolumeRun({
-      repo: ctx.repo,
-      bookId: input.bookId,
-      volumeId: input.volumeId,
-      startChapterIndex: input.startChapterIndex,
-      endChapterIndex: input.endChapterIndex,
-      options: input.options
-    });
+    return requireWorkspace().startPipelineWithBackup(input);
   });
   handleSafe(IPC_CHANNELS.PIPELINE_PAUSE, (payload) => {
     const input = PausePipelineInputSchema.parse(payload);

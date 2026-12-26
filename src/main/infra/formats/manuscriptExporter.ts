@@ -9,14 +9,17 @@ import type {
   ManuscriptExportResult,
   VolumeRecord
 } from '@shared/types/domain';
+import { exportBookBibleMarkdown } from './bibleExporter';
 import { computePngChunkCrc, crc32, parsePngChunks } from './charaCardV2';
 
 export interface ExportManuscriptOptions {
   bookId: string;
-  format: 'md' | 'txt' | 'epub';
+  format: 'md' | 'txt' | 'epub' | 'bible_md';
   volumeId?: string;
   includeUnwrittenOutline?: boolean;
   splitByVolume?: boolean;
+  splitByChapter?: boolean;
+  indentParagraphs?: boolean;
   authorName?: string;
   coverImageBase64?: string;
   coverImageMimeType?: 'image/png' | 'image/jpeg';
@@ -755,12 +758,33 @@ function renderMarkdownDocument(params: {
   return Buffer.from(lines.join('\n'), 'utf8');
 }
 
+function applyFullWidthParagraphIndent(txt: string): string {
+  return txt
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => {
+      if (line.trim().length === 0) {
+        return '';
+      }
+      if (/^-{6,}$/.test(line.trim())) {
+        return line;
+      }
+      if (line.startsWith('\u3000\u3000')) {
+        return line;
+      }
+      const trimmedLeft = line.replace(/^[ \t\u3000]+/, '');
+      return `\u3000\u3000${trimmedLeft}`;
+    })
+    .join('\n');
+}
+
 function renderTxtDocument(params: {
   groups: GroupedVolume[];
   headingTitle: string;
   authorName: string;
   totalChapters: number;
   totalWords: number;
+  indentParagraphs?: boolean;
 }): Buffer {
   const lines: string[] = [
     `《${params.headingTitle}》`,
@@ -781,10 +805,14 @@ function renderTxtDocument(params: {
       lines.push(`本卷主线：${group.volume.arcGoal.trim()}`, '');
     }
     for (const item of group.chapters) {
+      const cleanBody = stripMarkdownForTxt(item.contentMd);
+      const formattedBody = params.indentParagraphs
+        ? applyFullWidthParagraphIndent(cleanBody)
+        : cleanBody;
       lines.push(
         `第${item.chapter.chapterIndex}章 ${item.chapter.title}`,
         '',
-        stripMarkdownForTxt(item.contentMd),
+        formattedBody,
         '',
         ''
       );
@@ -1141,6 +1169,22 @@ export function exportBookManuscript(
   repo: BookRepositoryPort,
   options: ExportManuscriptOptions
 ): ManuscriptExportResult {
+  if (options.splitByVolume && options.splitByChapter) {
+    throw new Error('按卷拆包与按章拆包不能同时启用。');
+  }
+  if (options.splitByChapter && options.format !== 'txt') {
+    throw new Error('按章拆分压缩包仅支持纯文本 TXT 格式。');
+  }
+  if (options.format === 'bible_md') {
+    if (options.splitByVolume || options.splitByChapter) {
+      throw new Error('全书设定圣经仅支持导出单个 Markdown 文件。');
+    }
+    return exportBookBibleMarkdown(repo, {
+      bookId: options.bookId,
+      authorName: options.authorName
+    });
+  }
+
   const book = repo.getBook(options.bookId);
   if (!book) {
     throw new Error(`Book "${options.bookId}" not found.`);
@@ -1157,6 +1201,76 @@ export function exportBookManuscript(
   const scopeSuffix = options.volumeId ? '-vol' : '';
   const coverAsset =
     options.format === 'epub' ? resolveCoverAsset(book, options) : null;
+
+  // Split-by-chapter TXT ZIP bundle (platform batch upload ready: Fanqie / Qidian / Feilu)
+  if (options.splitByChapter) {
+    const zipEntries: ZipEntry[] = [];
+    const archiveEntryNames: string[] = [];
+    const usedNames = new Set<string>();
+
+    const indexLines: string[] = [
+      `《${book.title}》按章拆分 TXT 导出清单`,
+      `作者：${authorName}`,
+      `排版：${options.indentParagraphs ? '段首两格全角空格' : '原始段落排版'}`,
+      `导出卷数：${groups.length} 卷`,
+      `总章节数：${chapters.length} 章`,
+      `总字数：约 ${totalWords} 字`,
+      '----------------------------------------'
+    ];
+
+    for (const item of chapters) {
+      const chSlug = sanitizeFileSlug(item.chapter.title, 40);
+      const padIdx = String(item.chapter.chapterIndex).padStart(4, '0');
+      let entryName = `${padIdx}-第${item.chapter.chapterIndex}章_${chSlug}.txt`;
+      let collision = 2;
+      while (usedNames.has(entryName)) {
+        entryName = `${padIdx}-第${item.chapter.chapterIndex}章_${chSlug}_${collision}.txt`;
+        collision += 1;
+      }
+      usedNames.add(entryName);
+
+      const cleanBody = stripMarkdownForTxt(item.contentMd);
+      const formattedBody = options.indentParagraphs
+        ? applyFullWidthParagraphIndent(cleanBody)
+        : cleanBody;
+      const chWords = item.contentMd.replace(/\s+/g, '').length;
+      const chapterTxt =
+        `第${item.chapter.chapterIndex}章 ${item.chapter.title}\n\n` +
+        `${formattedBody}\n`;
+
+      zipEntries.push({
+        name: entryName,
+        data: Buffer.from(chapterTxt, 'utf8')
+      });
+      archiveEntryNames.push(entryName);
+      indexLines.push(`${entryName}  (第${item.volume.volumeIndex}卷 · 约 ${chWords} 字)`);
+    }
+
+    if (chapters.length === 0) {
+      indexLines.push('（当前筛选范围内暂无可导出的已生成章节）');
+    }
+
+    zipEntries.unshift({
+      name: '00-导出清单.txt',
+      data: Buffer.from(indexLines.join('\n') + '\n', 'utf8')
+    });
+    archiveEntryNames.unshift('00-导出清单.txt');
+
+    const zipBuf = buildZipArchive(zipEntries);
+    return {
+      fileName: `${baseName}${scopeSuffix}-chapters-txt.zip`,
+      mimeType: 'application/zip',
+      contentBase64: zipBuf.toString('base64'),
+      byteLength: zipBuf.byteLength,
+      chapterCount: chapters.length,
+      totalWords,
+      format: 'txt',
+      volumeCount: groups.length,
+      fileCount: chapters.length,
+      isArchive: true,
+      archiveEntries: archiveEntryNames
+    };
+  }
 
   // Split-volume ZIP bundle export
   if (options.splitByVolume) {
@@ -1202,7 +1316,8 @@ export function exportBookManuscript(
           headingTitle: volDisplayTitle,
           authorName,
           totalChapters: group.chapters.length,
-          totalWords: group.wordCount
+          totalWords: group.wordCount,
+          indentParagraphs: options.indentParagraphs
         });
       } else {
         payload = buildEpubBuffer({
@@ -1284,7 +1399,8 @@ export function exportBookManuscript(
       headingTitle: book.title,
       authorName,
       totalChapters: chapters.length,
-      totalWords
+      totalWords,
+      indentParagraphs: options.indentParagraphs
     });
     return {
       fileName: `${baseName}${scopeSuffix}.txt`,

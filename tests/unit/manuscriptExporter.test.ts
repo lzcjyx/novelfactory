@@ -598,4 +598,285 @@ describe('Manuscript Exporter (MD / TXT / EPUB 3 Cover+TOC / Split-Volume ZIP)',
       expect(entries.map((e) => e.name)).toEqual(['00-导出清单.txt']);
     }
   });
+
+  it('exports split-by-chapter TXT ZIP with idempotent full-width two-space paragraph indentation', () => {
+    const db = openSqliteDatabase(':memory:');
+    openDbs.push(db);
+    runSqliteMigrations(db, BOOK_MIGRATIONS);
+    const repo = new BookRepository(db);
+    repo.createBook({
+      id: 'b-webnovel',
+      title: '东海问道录',
+      genrePreset: 'cn_xuanhuan',
+      povMode: 'third_limited',
+      targetTotalWords: 1000000,
+      targetChapterWords: 4000,
+      worldRulesJson: '{}',
+      masterOutlineJson: '{}',
+      masterOutlineStatus: 'approved',
+      styleProfileJson: '{}'
+    });
+    const vol = repo.createVolume({
+      id: 'v-1',
+      bookId: 'b-webnovel',
+      volumeIndex: 1,
+      title: '潜龙起渊',
+      arcGoal: '走出东海',
+      outlineJson: '{}',
+      outlineStatus: 'approved',
+      summaryText: '',
+      budgetLimitUsd: null
+    });
+    const ch1 = repo.createChapter({
+      id: 'c-1',
+      volumeId: vol.id,
+      chapterIndex: 1,
+      title: '雨夜执秤',
+      outlineBrief: '细纲一',
+      beatsJson: '[]',
+      activeVersionId: null,
+      status: 'finalized',
+      summaryShort: '雨夜偶得青铜秤',
+      wordCount: 40
+    });
+    const ver1 = repo.createChapterVersion({
+      id: 'ver-1',
+      chapterId: ch1.id,
+      source: 'ai_initial',
+      contentMd: '第一段没有缩进。\n\n\u3000\u3000第二段已有两格全角。\n\n\u3000第三段只有一格全角。\n\n---',
+      contextManifestJson: '{}',
+      criticReportJson: null,
+      modelUsed: 'mock',
+      tokenUsageJson: '{}'
+    });
+    repo.setActiveChapterVersion(ch1.id, ver1.id);
+
+    const ch2 = repo.createChapter({
+      id: 'c-2',
+      volumeId: vol.id,
+      chapterIndex: 2,
+      title: '潮声入剑',
+      outlineBrief: '细纲二',
+      beatsJson: '[]',
+      activeVersionId: null,
+      status: 'finalized',
+      summaryShort: '剑意初成',
+      wordCount: 20
+    });
+    const ver2 = repo.createChapterVersion({
+      id: 'ver-2',
+      chapterId: ch2.id,
+      source: 'ai_initial',
+      contentMd: '**粗体开篇**与*斜体*，浪潮拍打礁石。',
+      contextManifestJson: '{}',
+      criticReportJson: null,
+      modelUsed: 'mock',
+      tokenUsageJson: '{}'
+    });
+    repo.setActiveChapterVersion(ch2.id, ver2.id);
+
+    // Single TXT with indentation
+    const singleTxt = exportBookManuscript(repo, {
+      bookId: 'b-webnovel',
+      format: 'txt',
+      indentParagraphs: true
+    });
+    const singleText = Buffer.from(singleTxt.contentBase64, 'base64').toString('utf8');
+    expect(singleText).toContain('\u3000\u3000第一段没有缩进。');
+    expect(singleText).toContain('\n\u3000\u3000第二段已有两格全角。');
+    expect(singleText).not.toContain('\u3000\u3000\u3000\u3000第二段已有两格全角。');
+    expect(singleText).toContain('\n\u3000\u3000第三段只有一格全角。');
+
+    // Split-by-chapter TXT ZIP
+    const splitRes = exportBookManuscript(repo, {
+      bookId: 'b-webnovel',
+      format: 'txt',
+      splitByChapter: true,
+      indentParagraphs: true
+    });
+    expect(splitRes.isArchive).toBe(true);
+    expect(splitRes.fileName).toBe('东海问道录-chapters-txt.zip');
+    expect(splitRes.fileCount).toBe(2);
+    expect(splitRes.chapterCount).toBe(2);
+
+    const entries = parseAndValidateZip(Buffer.from(splitRes.contentBase64, 'base64'));
+    expect(entries.map((e) => e.name)).toEqual([
+      '00-导出清单.txt',
+      '0001-第1章_雨夜执秤.txt',
+      '0002-第2章_潮声入剑.txt'
+    ]);
+    const ch1Txt = entries[1]!.data.toString('utf8');
+    expect(ch1Txt.startsWith('第1章 雨夜执秤\n\n')).toBe(true);
+    expect(ch1Txt).toContain('\u3000\u3000第一段没有缩进。');
+    expect(ch1Txt).toContain('\n----------------------------------------');
+    expect(ch1Txt).not.toContain('\u3000\u3000----------------------------------------');
+
+    const ch2Txt = entries[2]!.data.toString('utf8');
+    expect(ch2Txt).toContain('\u3000\u3000粗体开篇与斜体，浪潮拍打礁石。');
+
+    // Mutually exclusive flags & non-TXT rejection
+    expect(() =>
+      exportBookManuscript(repo, {
+        bookId: 'b-webnovel',
+        format: 'txt',
+        splitByVolume: true,
+        splitByChapter: true
+      })
+    ).toThrow(/不能同时启用/);
+    expect(() =>
+      exportBookManuscript(repo, {
+        bookId: 'b-webnovel',
+        format: 'md',
+        splitByChapter: true
+      })
+    ).toThrow(/仅支持纯文本 TXT/);
+  });
+
+  it('exports Story Bible Markdown (bible_md) including world rules, characters with latest snapshots, lore, foreshadowing, and timeline', () => {
+    const db = openSqliteDatabase(':memory:');
+    openDbs.push(db);
+    runSqliteMigrations(db, BOOK_MIGRATIONS);
+    const repo = new BookRepository(db);
+    repo.createBook({
+      id: 'b-bible',
+      title: '青铜纪年',
+      genrePreset: 'cn_xuanhuan',
+      povMode: 'third_limited',
+      targetTotalWords: 500000,
+      targetChapterWords: 4500,
+      worldRulesJson: JSON.stringify({
+        era_and_geography: '灰烬纪元，九域割据。',
+        power_or_tech_system: [
+          { tier_order: 1, name: '听潮境', capability_boundary: '感知暗流', scarce_resource: '潮珠' }
+        ],
+        factions: [{ name: '渡海盟', alignment: '中立', core_interest: '守卫航线', keys: ['渡海盟'] }],
+        hard_taboos: ['不可逆潮强渡']
+      }),
+      masterOutlineJson: JSON.stringify({
+        logline: '孤舟少年寻回海图。',
+        central_conflict: '迷雾封海。',
+        volumes: [{ volume_index: 1, title: '起航', estimated_chapters: 30, arc_goal: '出海' }]
+      }),
+      masterOutlineStatus: 'approved',
+      styleProfileJson: JSON.stringify({
+        toneDescription: '冷峻克制',
+        bannedPhrases: ['不由得'],
+        fewShotSamples: ['雨打青石。']
+      })
+    });
+    const vol = repo.createVolume({
+      id: 'v-1',
+      bookId: 'b-bible',
+      volumeIndex: 1,
+      title: '起航',
+      arcGoal: '走出青石港',
+      outlineJson: '{}',
+      outlineStatus: 'approved',
+      summaryText: '少年启程。',
+      budgetLimitUsd: null
+    });
+    repo.createChapter({
+      id: 'c-1',
+      volumeId: vol.id,
+      chapterIndex: 1,
+      title: '断舵',
+      outlineBrief: '修复旧舟',
+      beatsJson: '[]',
+      activeVersionId: null,
+      status: 'finalized',
+      summaryShort: '顾舟修好旧舟',
+      wordCount: 3200
+    });
+    const char = repo.upsertCharacter({
+      id: 'char-1',
+      name: '顾舟',
+      aliasesJson: JSON.stringify(['孤客']),
+      roleTier: 'protagonist',
+      coreCardV2Json: JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+          description: '海港少年。',
+          personality: '沉静坚韧',
+          mes_example: '顾舟：风向变了。\n```text\n[罗盘刻度：北三]\n```'
+        }
+      }),
+      avatarPng: null,
+      arcPlanJson: '{}',
+      isActive: true
+    });
+    repo.upsertCharacterSnapshot({
+      id: 'snap-1',
+      characterId: char.id,
+      effectiveChapterIndex: 1,
+      location: '青石港',
+      powerRealm: '听潮初期',
+      physicalMentalStatus: '健康',
+      inventoryJson: JSON.stringify(['铜罗盘']),
+      relationshipsJson: JSON.stringify([]),
+      knownSecretsJson: JSON.stringify(['半枚海图下落']),
+      isAlive: true,
+      sourceChapterId: 'c-1'
+    });
+    repo.upsertLoreEntry({
+      id: 'lore-1',
+      category: 'item',
+      title: '铜罗盘',
+      keysJson: JSON.stringify(['罗盘']),
+      secondaryKeysJson: '[]',
+      content: '能指向古航道的残器。',
+      constant: false,
+      selective: true,
+      insertionOrder: 100,
+      tokenEstimate: 10,
+      unlockedChapterIndex: 0,
+      enabled: true
+    });
+    repo.upsertForeshadowing({
+      id: 'fs-1',
+      title: '沉船坐标',
+      description: '罗盘背面刻有数字。',
+      importance: 'main_arc',
+      plantedChapterIndex: 1,
+      targetResolveVolume: 2,
+      resolvedChapterIndex: null,
+      status: 'open',
+      relatedCharacterIdsJson: JSON.stringify([char.id]),
+      lastReferencedChapter: 1
+    });
+    repo.createTimelineEvent({
+      id: 'tl-1',
+      chapterIndex: 1,
+      storyTimeLabel: '冬至夜',
+      location: '青石港',
+      eventSummary: '顾舟启动旧罗盘。',
+      participantsJson: JSON.stringify([char.id])
+    });
+
+    const bible = exportBookManuscript(repo, {
+      bookId: 'b-bible',
+      format: 'bible_md',
+      authorName: '测试作者'
+    });
+    expect(bible.format).toBe('bible_md');
+    expect(bible.fileName).toBe('青铜纪年-bible.md');
+    expect(bible.bibleStats).toEqual({
+      characterCount: 1,
+      loreCount: 1,
+      foreshadowingCount: 1,
+      timelineCount: 1
+    });
+    const text = Buffer.from(bible.contentBase64, 'base64').toString('utf8');
+    expect(text).toContain('# 《青铜纪年》全书设定圣经（Story Bible）');
+    expect(text).toContain('灰烬纪元，九域割据');
+    expect(text).toContain('听潮境');
+    expect(text).toContain('孤舟少年寻回海图');
+    expect(text).toContain('顾舟');
+    expect(text).toContain('铜罗盘');
+    expect(text).toContain('沉船坐标');
+    expect(text).toContain('冬至夜');
+    expect(text).toContain('测试作者');
+    // Dynamic Markdown fence prevents embedded ```text from breaking the dialogue sample block
+    expect(text).toContain('````text\n顾舟：风向变了。\n```text\n[罗盘刻度：北三]\n```\n````');
+  });
 });

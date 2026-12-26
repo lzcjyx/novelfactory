@@ -44,6 +44,7 @@ import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { copyTextToClipboard } from '@renderer/lib/pathUtils';
+import { BookBackupsPanel } from './BookBackupsPanel';
 
 const STAGES: ReadonlyArray<{ id: PipelineStage; label: string; short: string }> = [
   { id: 'beat', label: '1. 节拍编排', short: '节拍' },
@@ -1389,6 +1390,8 @@ export function FactoryView() {
               </div>
             )}
           </div>
+
+          <BookBackupsPanel />
 
           {/* Global config DB */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t px-3.5 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
