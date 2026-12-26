@@ -42,6 +42,24 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_SEARCH_CHAPTERS, input),
   replaceAcrossChapters: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_REPLACE_CHAPTERS, input),
+  getVectorIndexStatus: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_GET_VECTOR_INDEX_STATUS, input),
+  rebuildVectorIndex: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_REBUILD_VECTOR_INDEX, input),
+  cancelVectorIndexRebuild: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_CANCEL_VECTOR_INDEX_REBUILD, input),
+  onVectorIndexProgress: (listener) => {
+    const wrapped = (
+      _event: IpcRendererEvent,
+      data: Parameters<typeof listener>[0]
+    ) => {
+      listener(data);
+    };
+    ipcRenderer.on(IPC_CHANNELS.BOOK_VECTOR_INDEX_PROGRESS, wrapped);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.BOOK_VECTOR_INDEX_PROGRESS, wrapped);
+    };
+  },
 
   // Architect & approval gates
   generateBlueprint: (input) =>
@@ -74,6 +92,8 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_SAVE_HUMAN_EDIT, input),
   partialRewrite: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_PARTIAL_REWRITE, input),
+  reextractChapterState: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_REEXTRACT_STATE, input),
   switchChapterVersion: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_SWITCH_VERSION, input),
   rollbackToChapter: (input) =>

@@ -1009,6 +1009,8 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
       textarea.setSelectionRange(idx, idx + needle.length);
       textarea.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
+    await expect(window.getByTestId('selection-floating-toolbar')).toBeVisible();
+    await window.getByTestId('selection-action-rewrite').click();
     await expect(window.getByTestId('partial-rewrite-popover')).toBeVisible();
     await window.getByTestId('partial-rewrite-generate-btn').click();
     await expect(window.getByTestId('partial-rewrite-popover')).toContainText('烙铁般滚烫');

@@ -192,7 +192,31 @@ describe('Phase 3 Prompt Suite, Pipeline Stages & BookGateService', () => {
       humanFeedback: '加强对话潜台词'
     });
     expect(p4.userPrompt).toContain('加强对话潜台词');
-    expect(p4.systemPrompt).toContain('2250 – 3750');
+    expect(p4.userPrompt).toContain('2250 – 3750');
+    expect(p4.systemPrompt).not.toContain('2250');
+    expect(p4.systemPrompt).not.toContain('3750');
+    expect(p4.systemPrompt).toContain('雨落在青石上。');
+    expect(p4.systemPrompt).toContain('铁律');
+
+    const p4NextChapter = buildProseWriterPrompt({
+      povMode: 'third_limited',
+      bannedPhrasesList: '嘴角勾起一抹弧度',
+      minWords: 900,
+      maxWords: 1400,
+      styleFewShotSamples: '雨落在青石上。',
+      p0WorldRules: '铁律',
+      p2TriggeredLore: '黑市码头',
+      p1CharacterCardsAndSnapshots: '陆青（第3章快照）',
+      p2RollingSummaries: '第2章摘要',
+      p3RagMemories: '远期伏笔',
+      p1OpenForeshadowing: '旧信封',
+      prevChapterTailProse: '第2章尾段',
+      chapterIndex: 3,
+      chapterTitle: '雨夜渡口',
+      chapterBeatsFormatted: '节拍2'
+    });
+    expect(p4NextChapter.systemPrompt).toBe(p4.systemPrompt);
+    expect(p4NextChapter.userPrompt).toContain('900 – 1400');
 
     const p4Repair = buildCriticRepairPrompt({
       povMode: 'third_limited',
@@ -230,8 +254,22 @@ describe('Phase 3 Prompt Suite, Pipeline Stages & BookGateService', () => {
       chapterIndex: 2,
       draftProse: '草稿'
     });
-    expect(p5.systemPrompt).toContain('< 78 分');
+    expect(p5.userPrompt).toContain('>= 78 分');
+    expect(p5.systemPrompt).not.toContain('78');
     expect(p5.userPrompt).toContain('严禁把 `dimension_scores` 的键名');
+
+    const p5NextChapter = buildCriticPrompt({
+      passThreshold: 85,
+      povMode: 'third_limited',
+      worldAndLoreFacts: '新设定',
+      characterSnapshotsFacts: '新快照',
+      chapterBeatsFormatted: '新节拍',
+      prevChapterTailSummary: '第2章',
+      localRuleWarnings: '无',
+      chapterIndex: 3,
+      draftProse: '第3章草稿'
+    });
+    expect(p5NextChapter.systemPrompt).toBe(p5.systemPrompt);
 
     const p6 = buildStateExtractorPrompt({
       chapterIndex: 2,
@@ -240,8 +278,18 @@ describe('Phase 3 Prompt Suite, Pipeline Stages & BookGateService', () => {
       preChapterSnapshotsSummary: '陆青在青崖峰',
       finalChapterProse: '正文'
     });
-    expect(p6.systemPrompt).toContain('第 2 章正文');
+    expect(p6.systemPrompt).not.toContain('第 2 章');
+    expect(p6.userPrompt).toContain('【第 2 章已定稿正文】');
     expect(p6.userPrompt).toContain('location | item | faction | rule | magic_tech | history');
+
+    const p6NextChapter = buildStateExtractorPrompt({
+      chapterIndex: 3,
+      characterIdNameMap: 'c1: 陆青\nc2: 沈烬',
+      openForeshadowingIdMap: 'f2: 黑铁令',
+      preChapterSnapshotsSummary: '陆青在渡口',
+      finalChapterProse: '第3章正文'
+    });
+    expect(p6NextChapter.systemPrompt).toBe(p6.systemPrompt);
 
     const p7Arc = buildHierarchicalSummarizerPrompt({
       mode: 'arc_chunk',

@@ -29,6 +29,10 @@ export const IPC_CHANNELS = {
   BOOK_RESTORE_BACKUP: 'book:restoreBackup',
   BOOK_SEARCH_CHAPTERS: 'book:searchChapters',
   BOOK_REPLACE_CHAPTERS: 'book:replaceChapters',
+  BOOK_GET_VECTOR_INDEX_STATUS: 'book:getVectorIndexStatus',
+  BOOK_REBUILD_VECTOR_INDEX: 'book:rebuildVectorIndex',
+  BOOK_CANCEL_VECTOR_INDEX_REBUILD: 'book:cancelVectorIndexRebuild',
+  BOOK_VECTOR_INDEX_PROGRESS: 'book:vectorIndexProgress',
 
   // Architect & approval gates
   ARCHITECT_GENERATE_BLUEPRINT: 'architect:generateBlueprint',
@@ -51,6 +55,7 @@ export const IPC_CHANNELS = {
   CHAPTER_FORCE_APPROVE: 'chapter:forceApprove',
   CHAPTER_RUN_SINGLE: 'chapter:runSingle',
   CHAPTER_PARTIAL_REWRITE: 'chapter:partialRewrite',
+  CHAPTER_REEXTRACT_STATE: 'chapter:reextractState',
 
   // Codex, dual-layer character cards & ledgers
   CHARACTER_LIST: 'character:list',

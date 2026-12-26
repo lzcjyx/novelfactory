@@ -47,16 +47,17 @@ export interface RoleRoutePresetEntry {
 }
 
 export interface RoutePresetDefinition {
-  id: 'long_balanced' | 'fast_economy' | 'deep_polish';
+  id: 'long_balanced' | 'heterogeneous_economy' | 'fast_economy' | 'deep_polish';
   label: string;
   summary: string;
+  recommendationNote?: string;
+  roleModelHints?: Partial<Record<z.infer<typeof AgentRoleSchema>, string>>;
   roles: Record<z.infer<typeof AgentRoleSchema>, RoleRoutePresetEntry>;
 }
 
 /**
  * One-click thinking & output-token presets applied to the 5 agent roles.
- * Default choice (`long_balanced`) keeps Writer at `medium` and Critic at `high`
- * so long chapters stay fluid without sacrificing audit rigor or truncating output.
+ * Never overwrites the user's bound providers or model IDs.
  */
 export const RECOMMENDED_ROUTE_PRESETS: readonly RoutePresetDefinition[] = [
   {
@@ -69,6 +70,27 @@ export const RECOMMENDED_ROUTE_PRESETS: readonly RoutePresetDefinition[] = [
       writer: { thinkingLevel: 'medium', maxOutputTokens: 16384 },
       critic: { thinkingLevel: 'high', maxOutputTokens: 16384 },
       extractor: { thinkingLevel: 'off', maxOutputTokens: 8192 }
+    }
+  },
+  {
+    id: 'heterogeneous_economy',
+    label: '异构省钱（推荐混搭）',
+    summary: 'Planner / Extractor off / 6144（建议绑非推理轻量模型），Writer medium / 16384，Critic high / 16384',
+    recommendationNote:
+      '提示：部分推理模型（如经代理网关的 gemini-4-hydrogen）即使设置 thinking: false 仍会产生隐式内部推理 Token。将 Planner / Extractor 手动切换为非推理轻量模型（如 deepseek-flash），仅让 Writer / Critic 使用主力模型，可显著降低批跑费用。本预设不会覆盖已绑定的供应商与模型 ID。',
+    roleModelHints: {
+      architect: '建议：主力策划模型',
+      planner: '建议：轻量非推理模型（如 deepseek-flash）',
+      writer: '建议：主力写作模型',
+      critic: '建议：强逻辑审计模型',
+      extractor: '建议：轻量非推理模型（如 deepseek-flash）'
+    },
+    roles: {
+      architect: { thinkingLevel: 'high', maxOutputTokens: 16384 },
+      planner: { thinkingLevel: 'off', maxOutputTokens: 6144 },
+      writer: { thinkingLevel: 'medium', maxOutputTokens: 16384 },
+      critic: { thinkingLevel: 'high', maxOutputTokens: 16384 },
+      extractor: { thinkingLevel: 'off', maxOutputTokens: 6144 }
     }
   },
   {

@@ -19,6 +19,7 @@ import {
 import { LoreMatcher } from '@main/domain/memory/loreMatcher';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
 import { normalizeLoreTitleKey } from '@main/domain/pipeline';
+import { StateExtractor } from '@main/domain/pipeline/stateExtractor';
 import { buildReverseImportPrompt } from '@main/domain/prompts';
 import {
   buildReplacementPlan,
@@ -78,10 +79,15 @@ import type {
   MemoryChunkRecord,
   ModelBinding,
   PipelineRunRecord,
+  ReextractChapterStateResult,
   ReplanProposalStatus,
   RestoreBookBackupResult,
   ReverseBookImportResult,
-  StorageInfo
+  StorageInfo,
+  VectorIndexRebuildMode,
+  VectorIndexRebuildProgressEvent,
+  VectorIndexRebuildResult,
+  VectorIndexStatus
 } from '@shared/types/domain';
 import {
   AI_RUNTIME_SETTINGS_KEY,
@@ -127,6 +133,7 @@ export interface BookWorkspaceManagerDeps {
   modelRouter: ModelRouter;
   clock?: ClockPort;
   onPipelineEvent?: (event: PipelineStreamEvent) => void;
+  onVectorIndexProgress?: (event: VectorIndexRebuildProgressEvent) => void;
 }
 
 function normalizePathForCompare(target: string): string {
@@ -182,6 +189,8 @@ export class BookWorkspaceManager {
   private readonly restoringBooks = new Set<string>();
   private readonly startingBatchBooks = new Set<string>();
   private readonly backingUpBooks = new Map<string, number>();
+  private readonly rebuildingBooks = new Map<string, AbortController>();
+  private readonly reextractingBooks = new Set<string>();
   private readonly clock: ClockPort;
   private readonly loreMatcher = new LoreMatcher();
   private readonly rollbackService = new RollbackService();
@@ -375,9 +384,13 @@ export class BookWorkspaceManager {
       existingCtx &&
       normalizePathForCompare(existingCtx.dbPath) !== normalizePathForCompare(dbPath)
     ) {
-      if (existingCtx.pipelineRunner.isBookLocked(bookIdFromProbe)) {
+      if (
+        existingCtx.pipelineRunner.isBookLocked(bookIdFromProbe) ||
+        this.rebuildingBooks.has(bookIdFromProbe) ||
+        this.reextractingBooks.has(bookIdFromProbe)
+      ) {
         throw new PipelineLockError(
-          `书籍${formatCornerQuotedTitle(bookIdFromProbe)}正在运行流水线，请等待或暂停后再切换项目文件。`
+          `书籍${formatCornerQuotedTitle(bookIdFromProbe)}正在运行流水线或重建向量索引，请等待或暂停后再切换项目文件。`
         );
       }
       if (existingCtx.db.open) {
@@ -1996,6 +2009,12 @@ export class BookWorkspaceManager {
     if (this.restoringBooks.has(input.bookId)) {
       throw new PipelineLockError('当前书库正在执行备份恢复，请稍后再启动批跑。');
     }
+    if (this.rebuildingBooks.has(input.bookId)) {
+      throw new PipelineLockError('当前书库正在重建向量索引，请等待或取消后再启动批跑。');
+    }
+    if (this.reextractingBooks.has(input.bookId)) {
+      throw new PipelineLockError('当前书库正在重抽章节状态，请等待完成后再启动批跑。');
+    }
     if (
       ctx.pipelineRunner.isBookLocked(input.bookId) ||
       this.startingBatchBooks.has(input.bookId)
@@ -2037,6 +2056,8 @@ export class BookWorkspaceManager {
       ctx.pipelineRunner.isBookLocked(bookId) ||
       this.startingBatchBooks.has(bookId) ||
       this.restoringBooks.has(bookId) ||
+      this.rebuildingBooks.has(bookId) ||
+      this.reextractingBooks.has(bookId) ||
       (this.backingUpBooks.get(bookId) ?? 0) > 0
     ) {
       throw new PipelineLockError(
@@ -2214,7 +2235,9 @@ export class BookWorkspaceManager {
     if (
       ctx.pipelineRunner.isBookLocked(input.bookId) ||
       this.startingBatchBooks.has(input.bookId) ||
-      this.restoringBooks.has(input.bookId)
+      this.restoringBooks.has(input.bookId) ||
+      this.rebuildingBooks.has(input.bookId) ||
+      this.reextractingBooks.has(input.bookId)
     ) {
       throw new PipelineLockError(
         '当前有运行中的流水线任务，请先暂停或等待完成后再执行跨章批量替换。'
@@ -2343,7 +2366,184 @@ export class BookWorkspaceManager {
     if (result.chaptersUpdated > 0) {
       this.syncBookIndex(input.bookId);
     }
+    const embeddingStatus = this.getEmbeddingBindingStatus();
+    if (embeddingStatus.effectiveMode === 'hybrid' && result.proseChaptersUpdated > 0) {
+      return {
+        ...result,
+        vectorReindexNeededChapterIds: Object.keys(result.newVersionIds)
+      };
+    }
     return result;
+  }
+
+  getVectorIndexStatus(bookId: string): VectorIndexStatus {
+    const ctx = this.ensureOpened(bookId);
+    const embeddingStatus = this.getEmbeddingBindingStatus();
+    const providerMeta = embeddingStatus.binding?.providerId
+      ? this.deps.globalRepo.getProviderMeta(embeddingStatus.binding.providerId)
+      : null;
+    return ctx.retriever.inspectVectorIndexStatus(
+      bookId,
+      embeddingStatus.effectiveMode,
+      providerMeta?.name ?? null,
+      this.rebuildingBooks.has(bookId)
+    );
+  }
+
+  async rebuildVectorIndex(input: {
+    bookId: string;
+    mode?: VectorIndexRebuildMode;
+    chapterIds?: string[];
+  }): Promise<VectorIndexRebuildResult> {
+    const { bookId } = input;
+    const mode: VectorIndexRebuildMode = input.mode ?? 'missing_or_stale';
+    const ctx = this.ensureOpened(bookId);
+
+    if (
+      ctx.pipelineRunner.isBookLocked(bookId) ||
+      this.startingBatchBooks.has(bookId) ||
+      this.restoringBooks.has(bookId) ||
+      this.rebuildingBooks.has(bookId) ||
+      this.reextractingBooks.has(bookId)
+    ) {
+      throw new PipelineLockError(
+        '当前书库有运行中的流水线、备份恢复、状态重抽或向量重建任务，请等待完成后重试。'
+      );
+    }
+
+    const embeddingStatus = this.getEmbeddingBindingStatus();
+    if (embeddingStatus.effectiveMode !== 'hybrid') {
+      throw new PipelineStateError(
+        '当前未启用有效的 Embedding 模型（处于 Mode B FTS5 模式），请先在「工厂与设置」绑定可用向量模型。'
+      );
+    }
+
+    const jobId = randomUUID();
+    const controller = new AbortController();
+    this.rebuildingBooks.set(bookId, controller);
+    try {
+      const res = await ctx.retriever.rebuildVectorIndex({
+        mode,
+        chapterIds: input.chapterIds,
+        abortSignal: controller.signal,
+        onProgress: (progress) => {
+          this.deps.onVectorIndexProgress?.({
+            bookId,
+            jobId,
+            mode,
+            ...progress,
+            timestamp: this.clock.nowMs()
+          });
+        }
+      });
+      return {
+        bookId,
+        jobId,
+        mode,
+        ...res
+      };
+    } catch (error) {
+      this.deps.onVectorIndexProgress?.({
+        bookId,
+        jobId,
+        mode,
+        status: 'failed',
+        totalChunks: 0,
+        processedChunks: 0,
+        updatedChunks: 0,
+        failedBatches: 1,
+        message: error instanceof Error ? error.message : String(error),
+        timestamp: this.clock.nowMs()
+      });
+      throw error;
+    } finally {
+      if (this.rebuildingBooks.get(bookId) === controller) {
+        this.rebuildingBooks.delete(bookId);
+      }
+    }
+  }
+
+  cancelVectorIndexRebuild(bookId: string): { ok: true; cancelled: boolean } {
+    const controller = this.rebuildingBooks.get(bookId);
+    if (!controller) {
+      return { ok: true, cancelled: false };
+    }
+    controller.abort();
+    return { ok: true, cancelled: true };
+  }
+
+  /**
+   * Re-runs StateExtractor against a chapter's currently saved active version.
+   * Preserves all approved formal lore entries and existing pending review notes,
+   * and skips volume-summary rewriting so manual edits never overwrite curated volume summaries.
+   */
+  async reextractChapterState(input: {
+    bookId: string;
+    chapterId: string;
+  }): Promise<ReextractChapterStateResult> {
+    const { bookId, chapterId } = input;
+    const ctx = this.ensureOpened(bookId);
+    if (
+      ctx.pipelineRunner.isBookLocked(bookId) ||
+      this.startingBatchBooks.has(bookId) ||
+      this.restoringBooks.has(bookId) ||
+      this.rebuildingBooks.has(bookId) ||
+      this.reextractingBooks.has(bookId)
+    ) {
+      throw new PipelineLockError(
+        '当前书库有运行中的流水线、备份恢复、状态重抽或向量重建任务，请等待完成后重试。'
+      );
+    }
+
+    const book = ctx.repo.getBook(bookId);
+    const chapter = ctx.repo.getChapter(chapterId);
+    if (!book || !chapter) {
+      throw new PipelineStateError('未找到目标书籍或章节。');
+    }
+    const volume = ctx.repo.getVolume(chapter.volumeId);
+    if (!volume) {
+      throw new PipelineStateError('未找到目标章节所属卷记录。');
+    }
+    if (!chapter.activeVersionId) {
+      throw new PipelineStateError('该章节尚无已保存正文，请先写作并保存后再重抽状态。');
+    }
+    const activeVersion = ctx.repo.getChapterVersion(chapter.activeVersionId);
+    if (!activeVersion || !activeVersion.contentMd.trim()) {
+      throw new PipelineStateError('该章节当前正文为空，无法抽取状态。');
+    }
+
+    this.reextractingBooks.add(bookId);
+    try {
+      const extractor = new StateExtractor(this.deps.modelRouter, {
+        chunkBuilder: ctx.retriever,
+        loreSimilarity: ctx.retriever
+      });
+      const res = await extractor.extractAndCommit({
+        repo: ctx.repo,
+        book,
+        volume,
+        chapter,
+        versionId: activeVersion.id,
+        finalProse: activeVersion.contentMd,
+        enableVolumeSummary: false
+      });
+      this.syncBookIndex(bookId);
+      return {
+        chapter: res.chapter,
+        updatedSnapshotCount: res.updatedSnapshotCount,
+        createdDraftCharacterCount: res.createdDraftCharacterCount,
+        plantedForeshadowingCount: res.plantedForeshadowingCount,
+        updatedForeshadowingCount: res.updatedForeshadowingCount,
+        createdLoreCandidateCount: res.createdLoreCandidateCount,
+        createdLoreUpdateCandidateCount: res.createdLoreUpdateCandidateCount ?? 0,
+        indexedChunkCount: res.indexedChunkCount,
+        skippedReferences: res.skippedReferences,
+        costUsd: res.costUsd,
+        usage: res.usage
+      };
+    } finally {
+      this.reextractingBooks.delete(bookId);
+    }
   }
 
   getEmbeddingBindingStatus(): EmbeddingBindingStatus {
@@ -2413,6 +2613,10 @@ export class BookWorkspaceManager {
   }
 
   closeAll(): void {
+    for (const controller of this.rebuildingBooks.values()) {
+      controller.abort();
+    }
+    this.rebuildingBooks.clear();
     for (const ctx of this.opened.values()) {
       ctx.pipelineRunner.abortActiveRuns();
       if (ctx.db.open) {

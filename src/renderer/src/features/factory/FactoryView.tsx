@@ -48,6 +48,7 @@ import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import { formatCacheHitRate } from '@shared/utils/usageMetrics';
 import { BookBackupsPanel } from './BookBackupsPanel';
 import { UsageBreakdownPanel } from './UsageBreakdownPanel';
+import { VectorIndexPanel } from './VectorIndexPanel';
 
 const STAGES: ReadonlyArray<{ id: PipelineStage; label: string; short: string }> = [
   { id: 'beat', label: '1. 节拍编排', short: '节拍' },
@@ -607,6 +608,11 @@ export function FactoryView() {
     }
     return null;
   }, [routeDrafts]);
+
+  const activePreset = useMemo<RoutePresetDefinition | null>(
+    () => RECOMMENDED_ROUTE_PRESETS.find((p) => p.id === activePresetId) ?? null,
+    [activePresetId]
+  );
 
   const handleApplyRoutePreset = (preset: RoutePresetDefinition) => {
     setRouteDrafts((prev) => {
@@ -1820,6 +1826,7 @@ export function FactoryView() {
             当前暂无支持 Embedding 的供应商（DeepSeek 不提供 Embedding 接口）；可添加 SiliconFlow / OpenAI / Gemini / Ollama，或保持 Mode B。
           </p>
         )}
+        <VectorIndexPanel />
       </section>
 
       {/* 5-Role Routing */}
@@ -1843,38 +1850,49 @@ export function FactoryView() {
         />
 
         <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2"
+          className="space-y-2 rounded-md border px-3 py-2"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
         >
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              一键预设：
-            </span>
-            {RECOMMENDED_ROUTE_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                data-testid={`route-preset-${preset.id}`}
-                title={preset.summary}
-                onClick={() => handleApplyRoutePreset(preset)}
-                className={`px-2.5 py-1 text-[11px] ${
-                  activePresetId === preset.id ? 'nf-btn-primary' : 'nf-btn-secondary'
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                一键预设：
+              </span>
+              {RECOMMENDED_ROUTE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`route-preset-${preset.id}`}
+                  title={preset.summary}
+                  onClick={() => handleApplyRoutePreset(preset)}
+                  className={`px-2.5 py-1 text-[11px] ${
+                    activePresetId === preset.id ? 'nf-btn-primary' : 'nf-btn-secondary'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={isSavingAllRoutes}
+              data-testid="save-all-routes-btn"
+              onClick={() => void handleSaveAllRoutes()}
+              className="nf-btn-primary inline-flex shrink-0 items-center gap-1 px-3 py-1 text-[11px]"
+            >
+              <Save size={11.5} />
+              {isSavingAllRoutes ? '保存中…' : '保存全部'}
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={isSavingAllRoutes}
-            data-testid="save-all-routes-btn"
-            onClick={() => void handleSaveAllRoutes()}
-            className="nf-btn-primary inline-flex shrink-0 items-center gap-1 px-3 py-1 text-[11px]"
-          >
-            <Save size={11.5} />
-            {isSavingAllRoutes ? '保存中…' : '保存全部'}
-          </button>
+          {activePreset?.recommendationNote && (
+            <p
+              className="text-[11px] leading-relaxed"
+              style={{ color: 'var(--text-secondary)' }}
+              data-testid="route-preset-note"
+            >
+              {activePreset.recommendationNote}
+            </p>
+          )}
         </div>
 
         <div
@@ -1925,6 +1943,15 @@ export function FactoryView() {
                   <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
                     {hint}
                   </div>
+                  {activePreset?.roleModelHints?.[role] && (
+                    <div
+                      className="mt-0.5 text-[10px]"
+                      style={{ color: 'var(--mark-warm)' }}
+                      data-testid={`route-role-hint-${role}`}
+                    >
+                      {activePreset.roleModelHints[role]}
+                    </div>
+                  )}
                 </div>
                 <div className="min-w-0 space-y-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">

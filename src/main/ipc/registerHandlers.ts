@@ -16,6 +16,7 @@ import {
   BookBackupListInputSchema,
   BookCreateBackupInputSchema,
   BookRestoreBackupInputSchema,
+  CancelVectorIndexRebuildInputSchema,
   ChapterIdInputSchema,
   CharacterIdInputSchema,
   CheckLoreCandidateSimilaritiesInputSchema,
@@ -74,6 +75,9 @@ import {
   UpsertForeshadowingInputSchema,
   UpsertLoreInputSchema,
   UsageFilterInputSchema,
+  VectorIndexStatusInputSchema,
+  RebuildVectorIndexInputSchema,
+  ReextractChapterStateInputSchema,
   WindowSetThemeInputSchema,
   type PipelineStreamEvent
 } from '@shared/contracts/pipeline';
@@ -105,6 +109,24 @@ export interface IpcServices {
   }>;
   revealPath?: (targetPath: string) => Promise<void> | void;
   setWindowTheme?: (theme: 'dark' | 'light') => void;
+}
+
+import type { VectorIndexRebuildProgressEvent } from '@shared/types/domain';
+
+export function createVectorIndexProgressBroadcaster(
+  getTargets: () => readonly WebContents[]
+): (event: VectorIndexRebuildProgressEvent) => void {
+  return (event) => {
+    for (const target of getTargets()) {
+      if (!target.isDestroyed()) {
+        try {
+          target.send(IPC_CHANNELS.BOOK_VECTOR_INDEX_PROGRESS, event);
+        } catch {
+          // Window may close between isDestroyed() and send()
+        }
+      }
+    }
+  };
 }
 
 export function createPipelineBroadcaster(
@@ -340,6 +362,18 @@ export function registerIpcHandlers(services: IpcServices): void {
     const input = ReplaceAcrossChaptersInputSchema.parse(payload);
     return requireWorkspace().replaceAcrossChapters(input);
   });
+  handleSafe(IPC_CHANNELS.BOOK_GET_VECTOR_INDEX_STATUS, (payload) => {
+    const input = VectorIndexStatusInputSchema.parse(payload);
+    return requireWorkspace().getVectorIndexStatus(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_REBUILD_VECTOR_INDEX, (payload) => {
+    const input = RebuildVectorIndexInputSchema.parse(payload);
+    return requireWorkspace().rebuildVectorIndex(input);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_CANCEL_VECTOR_INDEX_REBUILD, (payload) => {
+    const input = CancelVectorIndexRebuildInputSchema.parse(payload);
+    return requireWorkspace().cancelVectorIndexRebuild(input.bookId);
+  });
 
   // Architect & approval gates
   handleSafe(IPC_CHANNELS.ARCHITECT_GENERATE_BLUEPRINT, async (payload) => {
@@ -550,10 +584,14 @@ export function registerIpcHandlers(services: IpcServices): void {
 
     const modeLabel =
       input.mode === 'polish'
-        ? '精细润色（保持原意与事件顺序，增强画面感、动作颗粒度与对白质感，消除 AI 套话）'
+        ? '精细润色（去 AI 味：保持原意与事件顺序，消除廉价套话、大纲腔与总结陈词，增强自然呼吸感与对白潜台词）'
         : input.mode === 'expand'
-          ? '扩写展开（在不破坏上下文因果的前提下增加环境细节、心理微动作与潜台词）'
-          : '定向重写（严格依据作者指令重构选中段落）';
+          ? '扩写展开（在不破坏上下文因果的前提下增加环境细节、动作拆解、心理微动作与潜台词）'
+          : input.mode === 'tighten'
+            ? '压缩节奏（保留全部核心信息、关键动作与伏笔线索，删去冗长形容、重复动作与拖沓过场，提升推进密度）'
+            : input.mode === 'vivid'
+              ? '增强画面感（强化五感锚点、空间光影与动作张力，把抽象情绪转化为具象可见的肢体与环境细节）'
+              : '定向重写（严格依据作者指令重构选中段落）';
 
     let bannedList: string[] = [];
     try {
@@ -610,6 +648,10 @@ export function registerIpcHandlers(services: IpcServices): void {
       usage: response.usage,
       costUsd: response.costUsd
     };
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_REEXTRACT_STATE, (payload) => {
+    const input = ReextractChapterStateInputSchema.parse(payload);
+    return requireWorkspace().reextractChapterState(input);
   });
 
   // Codex, V2 character cards & ledgers

@@ -347,13 +347,9 @@ const P4_SYSTEM = `你是一位功底深厚的长篇小说执笔作家。现在�
 4. 禁用词汇与高频 AI 套话黑名单（以下表达在本章出现次数必须为 0）：
    {{banned_phrases_list}}
 5. 句式去模板化：避免连续三段使用相同主语开头，避免滥用“仿佛/宛如/不禁/嘴角勾起/眼神微眯/空气凝固”等廉价修饰。
-6. 严守节拍与字数：自然完整地展开所有场景，字数必须落在 {{min_words}} – {{max_words}} 字之间，严禁压缩概括成大纲腔或提前收束。篇幅展开必须依靠真实戏剧内容（多轮带潜台词的人物对话、具体肢体动作与环境交互、战术/线索/情绪的层层博弈、空间光影气味等感官锚点），严禁靠重复抒情、空洞哲理或堆砌形容词注水。直接输出章节正文文本，不要输出“好的”、“以下是正文”等元话语，也不要输出节拍编号或小标题。`;
+6. 严守节拍与字数：自然完整地展开所有场景，严格遵守下方指定的目标字数区间，严禁压缩概括成大纲腔或提前收束。篇幅展开必须依靠真实戏剧内容（多轮带潜台词的人物对话、具体肢体动作与环境交互、战术/线索/情绪的层层博弈、空间光影气味等感官锚点），严禁靠重复抒情、空洞哲理或堆砌形容词注水。直接输出章节正文文本，不要输出“好的”、“以下是正文”等元话语，也不要输出节拍编号或小标题。`;
 
-const P4_USER = `【文风标杆样章（请学习其句式节奏、用词质感与对话颗粒度，切勿照抄内容）】
-{{style_few_shot_samples}}
-
-【世界底层铁律 & 本章激活的世界书设定】
-{{p0_world_rules}}
+const P4_USER = `【本章激活的世界书设定】
 {{p2_triggered_lore}}
 
 【出场角色人设底色、对白声线与当前章节快照】
@@ -369,10 +365,10 @@ const P4_USER = `【文风标杆样章（请学习其句式节奏、用词质感
 【紧接前文原文（请直接从最后一秒的动作、情绪或台词无缝接续，严禁复述前文已写过的环境灯光、伤势清单或动作台词）】
 {{prev_chapter_tail_prose}}
 
-【第 {{chapter_index}} 章《{{chapter_title}}》场景节拍执行表】
+【第 {{chapter_index}} 章《{{chapter_title}}》场景节拍执行表（目标字数：{{min_words}} – {{max_words}} 字）】
 {{chapter_beats_formatted}}
 
-请开始撰写第 {{chapter_index}} 章正文：`;
+请开始撰写第 {{chapter_index}} 章正文（字数必须落在 {{min_words}} – {{max_words}} 字之间）：`;
 
 export interface ProseWriterPromptVars {
   povMode: PovMode;
@@ -396,9 +392,22 @@ export interface ProseWriterPromptVars {
 export function buildProseWriterPrompt(
   vars: ProseWriterPromptVars
 ): RenderedPromptPair {
+  // Keep book-invariant rules, style samples, and constant world rules in systemPrompt
+  // so every beat and consecutive chapter shares a byte-identical prefix for Prompt Caching.
+  const systemParts = [
+    renderPromptTemplate(P4_SYSTEM, {
+      pov_mode: formatPovLabel(vars.povMode),
+      banned_phrases_list: vars.bannedPhrasesList || '（无）'
+    }),
+    vars.styleFewShotSamples.trim()
+      ? `【文风标杆样章（请学习其句式节奏、用词质感与对话颗粒度，切勿照抄内容）】\n${vars.styleFewShotSamples.trim()}`
+      : null,
+    vars.p0WorldRules.trim()
+      ? `【世界底层铁律与常驻设定（稳定基准）】\n${vars.p0WorldRules.trim()}`
+      : null
+  ].filter(Boolean);
+
   let userPrompt = renderPromptTemplate(P4_USER, {
-    style_few_shot_samples: vars.styleFewShotSamples,
-    p0_world_rules: vars.p0WorldRules,
     p2_triggered_lore: vars.p2TriggeredLore,
     p1_character_cards_and_snapshots: vars.p1CharacterCardsAndSnapshots,
     p2_rolling_summaries: vars.p2RollingSummaries,
@@ -407,6 +416,8 @@ export function buildProseWriterPrompt(
     prev_chapter_tail_prose: vars.prevChapterTailProse,
     chapter_index: vars.chapterIndex,
     chapter_title: vars.chapterTitle,
+    min_words: vars.minWords,
+    max_words: vars.maxWords,
     chapter_beats_formatted: vars.chapterBeatsFormatted
   });
 
@@ -416,12 +427,7 @@ export function buildProseWriterPrompt(
 
   return {
     promptId: 'prose_scene_writer',
-    systemPrompt: renderPromptTemplate(P4_SYSTEM, {
-      pov_mode: formatPovLabel(vars.povMode),
-      banned_phrases_list: vars.bannedPhrasesList || '（无）',
-      min_words: vars.minWords,
-      max_words: vars.maxWords
-    }),
+    systemPrompt: systemParts.join('\n\n'),
     userPrompt
   };
 }
@@ -554,9 +560,7 @@ export function buildCriticRepairPrompt(
     promptId: 'prose_scene_writer_repair',
     systemPrompt: renderPromptTemplate(P4_SYSTEM, {
       pov_mode: formatPovLabel(vars.povMode),
-      banned_phrases_list: vars.bannedPhrasesList || '（无）',
-      min_words: vars.minWords,
-      max_words: vars.maxWords
+      banned_phrases_list: vars.bannedPhrasesList || '（无）'
     }),
     userPrompt: userParts.join('\n\n')
   };
@@ -650,10 +654,12 @@ const P5_SYSTEM = `你是一位冷酷、毒舌、对细节极其敏感的资深�
 - 维度3：与上一章衔接、节拍饱满度与反注水节奏（0-25分，若章节严重缩水、严重超长冗余(>30%)或跨节拍重复复述/靠车轱辘话注水必须重扣）
 - 维度4：文风质感、视角严密性与去AI腔表现（0-20分）
 
-触发阻塞条件：只要存在任意 \`severity === "critical"\` 的设定硬伤/穿帮，或总分 < {{pass_threshold}} 分，passed 必须为 false。
+触发阻塞条件：只要存在任意 \`severity === "critical"\` 的设定硬伤/穿帮，或总分低于下方用户消息给出的通过阈值，passed 必须为 false。
 仅输出合法 JSON 对象。`;
 
-const P5_USER = `【参考事实基准】
+const P5_USER = `【本次质检通过阈值】总分 >= {{pass_threshold}} 分（且无 critical 硬伤）
+
+【参考事实基准】
 1. 叙事视角要求：{{pov_mode}}
 2. 世界观铁律与激活设定：{{world_and_lore_facts}}
 3. 出场角色快照（含能力上限与已知/未知秘密）：{{character_snapshots_facts}}
@@ -712,10 +718,9 @@ export interface CriticPromptVars {
 export function buildCriticPrompt(vars: CriticPromptVars): RenderedPromptPair {
   return {
     promptId: 'consistency_and_style_critic',
-    systemPrompt: renderPromptTemplate(P5_SYSTEM, {
-      pass_threshold: vars.passThreshold
-    }),
+    systemPrompt: P5_SYSTEM,
     userPrompt: renderPromptTemplate(P5_USER, {
+      pass_threshold: vars.passThreshold,
       pov_mode: formatPovLabel(vars.povMode),
       world_and_lore_facts: vars.worldAndLoreFacts || '（暂无额外世界设定）',
       character_snapshots_facts:
@@ -734,7 +739,7 @@ export function buildCriticPrompt(vars: CriticPromptVars): RenderedPromptPair {
 // Prompt 6: post_chapter_state_extractor
 // =============================================================================
 
-const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读刚刚通过审校的第 {{chapter_index}} 章正文，精确提取本章节实际发生的【增量状态变化】。
+const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读下方已通过审校的章节正文，精确提取本章节实际发生的【增量状态变化】。
 
 严格遵守以下抽取纪律：
 1. 绝对忠实于原文：只抽取正文中明确发生或确认的变动，严禁臆测脑补未写入正文的后续发展。
@@ -832,9 +837,7 @@ export function buildStateExtractorPrompt(
 ): RenderedPromptPair {
   return {
     promptId: 'post_chapter_state_extractor',
-    systemPrompt: renderPromptTemplate(P6_SYSTEM, {
-      chapter_index: vars.chapterIndex
-    }),
+    systemPrompt: P6_SYSTEM,
     userPrompt: renderPromptTemplate(P6_USER, {
       character_id_name_map: vars.characterIdNameMap || '（暂无已注册角色）',
       open_foreshadowing_id_map:

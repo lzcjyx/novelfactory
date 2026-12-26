@@ -704,6 +704,14 @@ export const CreateChapterInputSchema = z.object({
   outlineBrief: z.string().default('')
 });
 
+export const PartialRewriteModeSchema = z.enum([
+  'polish',
+  'expand',
+  'tighten',
+  'vivid',
+  'rewrite'
+]);
+
 export const PartialRewriteInputSchema = z.object({
   bookId: z.string().min(1),
   chapterId: z.string().min(1),
@@ -711,8 +719,13 @@ export const PartialRewriteInputSchema = z.object({
   selectedText: z.string().min(1),
   selectionStart: z.number().int().min(0),
   selectionEnd: z.number().int().min(1),
-  mode: z.enum(['polish', 'expand', 'rewrite']).default('rewrite'),
+  mode: PartialRewriteModeSchema.default('rewrite'),
   instruction: z.string().default('')
+});
+
+export const ReextractChapterStateInputSchema = z.object({
+  bookId: z.string().min(1),
+  chapterId: z.string().min(1)
 });
 
 export const ExportManuscriptInputSchema = z
@@ -1160,6 +1173,26 @@ export const UsageFilterInputSchema = z.object({
   bookId: z.string().optional(),
   sinceMs: z.number().int().nonnegative().optional(),
   limit: z.number().int().min(1).max(500).optional()
+});
+
+export const VectorIndexStatusInputSchema = z.object({
+  bookId: z.string().min(1)
+});
+
+export const VectorIndexRebuildModeSchema = z.enum([
+  'missing_or_stale',
+  'all',
+  'chapters'
+]);
+
+export const RebuildVectorIndexInputSchema = z.object({
+  bookId: z.string().min(1),
+  mode: VectorIndexRebuildModeSchema.default('missing_or_stale'),
+  chapterIds: z.array(z.string().min(1)).max(500).optional()
+});
+
+export const CancelVectorIndexRebuildInputSchema = z.object({
+  bookId: z.string().min(1)
 });
 
 export {

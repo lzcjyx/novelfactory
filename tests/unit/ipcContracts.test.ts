@@ -581,7 +581,10 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
     });
 
     for (const ch of Object.values(IPC_CHANNELS)) {
-      if (ch === IPC_CHANNELS.PIPELINE_EVENT) {
+      if (
+        ch === IPC_CHANNELS.PIPELINE_EVENT ||
+        ch === IPC_CHANNELS.BOOK_VECTOR_INDEX_PROGRESS
+      ) {
         continue;
       }
       expect(registeredHandlers.has(ch)).toBe(true);

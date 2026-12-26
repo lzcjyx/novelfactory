@@ -1142,7 +1142,7 @@ export class StateExtractor {
             sourceChapterIndex: existingPendingUpdate.sourceChapterIndex,
             status: 'pending',
             resolvedLoreId: null,
-            reviewNote: reviewNote || existingPendingUpdate.reviewNote
+            reviewNote: existingPendingUpdate.reviewNote || reviewNote
           });
           continue;
         }

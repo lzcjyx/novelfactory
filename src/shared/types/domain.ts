@@ -847,14 +847,76 @@ export interface CrossChapterReplaceResult {
   totalReplacements: number;
   updatedChapterIds: string[];
   newVersionIds: Record<string, string>;
+  vectorReindexNeededChapterIds?: string[];
   skippedChapters: Array<{ chapterId: string; chapterIndex: number; reason: string }>;
 }
+
+export type VectorIndexRebuildMode = 'missing_or_stale' | 'all' | 'chapters';
+
+export interface VectorIndexStatus {
+  bookId: string;
+  effectiveMode: 'hybrid' | 'fts_fallback';
+  boundModel: string | null;
+  boundProviderName: string | null;
+  totalChunks: number;
+  indexedChunks: number;
+  missingChunks: number;
+  staleModelChunks: number;
+  pendingChapterIds: string[];
+  isRebuilding: boolean;
+}
+
+export interface VectorIndexRebuildProgressEvent {
+  bookId: string;
+  jobId: string;
+  status: 'running' | 'completed' | 'cancelled' | 'degraded' | 'failed';
+  mode: VectorIndexRebuildMode;
+  totalChunks: number;
+  processedChunks: number;
+  updatedChunks: number;
+  failedBatches: number;
+  message?: string;
+  timestamp: number;
+}
+
+export interface VectorIndexRebuildResult {
+  bookId: string;
+  jobId: string;
+  status: 'completed' | 'cancelled' | 'degraded';
+  mode: VectorIndexRebuildMode;
+  totalChunks: number;
+  processedChunks: number;
+  updatedChunks: number;
+  failedBatches: number;
+  message: string;
+}
+
+export type PartialRewriteMode =
+  | 'polish'
+  | 'expand'
+  | 'tighten'
+  | 'vivid'
+  | 'rewrite';
 
 export interface PartialRewriteResult {
   rewrittenText: string;
   modelUsed: string;
   usage: TokenUsage;
   costUsd: number;
+}
+
+export interface ReextractChapterStateResult {
+  chapter: ChapterRecord;
+  updatedSnapshotCount: number;
+  createdDraftCharacterCount: number;
+  plantedForeshadowingCount: number;
+  updatedForeshadowingCount: number;
+  createdLoreCandidateCount: number;
+  createdLoreUpdateCandidateCount: number;
+  indexedChunkCount: number;
+  skippedReferences: string[];
+  costUsd: number;
+  usage: TokenUsage;
 }
 
 export interface StorageInfo {
@@ -983,6 +1045,18 @@ export type NovelFactoryApi = {
     chapterIds: string[];
     expectedVersionIds?: Record<string, string | null>;
   }) => Promise<CrossChapterReplaceResult>;
+  getVectorIndexStatus: (input: { bookId: string }) => Promise<VectorIndexStatus>;
+  rebuildVectorIndex: (input: {
+    bookId: string;
+    mode?: VectorIndexRebuildMode;
+    chapterIds?: string[];
+  }) => Promise<VectorIndexRebuildResult>;
+  cancelVectorIndexRebuild: (input: {
+    bookId: string;
+  }) => Promise<{ ok: true; cancelled: boolean }>;
+  onVectorIndexProgress: (
+    listener: (event: VectorIndexRebuildProgressEvent) => void
+  ) => () => void;
 
   // Architect & approval gates
   generateBlueprint: (input: {
@@ -1072,9 +1146,13 @@ export type NovelFactoryApi = {
     selectedText: string;
     selectionStart: number;
     selectionEnd: number;
-    mode?: 'polish' | 'expand' | 'rewrite';
+    mode?: PartialRewriteMode;
     instruction?: string;
   }) => Promise<PartialRewriteResult>;
+  reextractChapterState: (input: {
+    bookId: string;
+    chapterId: string;
+  }) => Promise<ReextractChapterStateResult>;
   switchChapterVersion: (input: {
     bookId: string;
     chapterId: string;

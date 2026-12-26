@@ -14,7 +14,9 @@ import { isAbortError } from '@main/infra/ai/errors';
 import type { ModelRouter } from '@main/infra/ai/modelRouter';
 import type {
   MemoryChunkRecord,
-  ModelBinding
+  ModelBinding,
+  VectorIndexRebuildMode,
+  VectorIndexStatus
 } from '@shared/types/domain';
 import {
   buildFtsOrQuery,
@@ -75,6 +77,252 @@ export class HybridRetriever
 
   hasEmbeddingClient(): boolean {
     return this.embeddingClient !== null;
+  }
+
+  inspectVectorIndexStatus(
+    bookId: string,
+    effectiveMode: 'hybrid' | 'fts_fallback',
+    boundProviderName: string | null,
+    isRebuilding: boolean
+  ): VectorIndexStatus {
+    const boundModel = this.embeddingClient?.model.trim() || null;
+    const chunks = this.repo.listMemoryChunks();
+    let indexedChunks = 0;
+    let missingChunks = 0;
+    let staleModelChunks = 0;
+    const pendingChapterIdSet = new Set<string>();
+
+    for (const chunk of chunks) {
+      const hasVec = Boolean(chunk.embeddingBlob && chunk.embeddingDim);
+      const chunkModel = (chunk.embeddingModel ?? '').trim();
+      const isStale = Boolean(hasVec && boundModel && chunkModel !== boundModel);
+      if (!hasVec) {
+        missingChunks += 1;
+        if (chunk.sourceType === 'chapter_prose' || chunk.sourceType === 'chapter_summary') {
+          pendingChapterIdSet.add(chunk.sourceId);
+        }
+      } else if (isStale) {
+        staleModelChunks += 1;
+        if (chunk.sourceType === 'chapter_prose' || chunk.sourceType === 'chapter_summary') {
+          pendingChapterIdSet.add(chunk.sourceId);
+        }
+      } else {
+        indexedChunks += 1;
+      }
+    }
+
+    return {
+      bookId,
+      effectiveMode,
+      boundModel,
+      boundProviderName,
+      totalChunks: chunks.length,
+      indexedChunks,
+      missingChunks,
+      staleModelChunks,
+      pendingChapterIds: [...pendingChapterIdSet],
+      isRebuilding
+    };
+  }
+
+  /**
+   * Re-computes embeddings in batches of 32 without deleting existing chunks up front.
+   * Safe under cancellation or partial batch failure: committed batches persist, while
+   * any chunk whose text changed concurrently is skipped rather than overwritten with stale vectors.
+   */
+  async rebuildVectorIndex(options: {
+    mode: VectorIndexRebuildMode;
+    chapterIds?: readonly string[];
+    abortSignal?: AbortSignal;
+    onProgress?: (progress: {
+      status: 'running' | 'completed' | 'cancelled' | 'degraded';
+      totalChunks: number;
+      processedChunks: number;
+      updatedChunks: number;
+      failedBatches: number;
+      message?: string;
+    }) => void;
+  }): Promise<{
+    status: 'completed' | 'cancelled' | 'degraded';
+    totalChunks: number;
+    processedChunks: number;
+    updatedChunks: number;
+    failedBatches: number;
+    message: string;
+  }> {
+    if (!this.embeddingClient) {
+      throw new Error('未启用有效的 Embedding 模型，无法重建向量索引（Mode B FTS5 仍可正常使用）。');
+    }
+    const modelName = this.embeddingClient.model.trim();
+    const chapterIdSet =
+      options.chapterIds && options.chapterIds.length > 0
+        ? new Set(options.chapterIds)
+        : null;
+
+    const allChunks = this.repo.listMemoryChunks();
+    const targets = allChunks.filter((chunk) => {
+      if (options.mode === 'all') {
+        return true;
+      }
+      if (options.mode === 'chapters') {
+        if (!chapterIdSet) {
+          return false;
+        }
+        return (
+          (chunk.sourceType === 'chapter_prose' ||
+            chunk.sourceType === 'chapter_summary') &&
+          chapterIdSet.has(chunk.sourceId)
+        );
+      }
+      const hasVec = Boolean(chunk.embeddingBlob && chunk.embeddingDim);
+      if (!hasVec) {
+        return true;
+      }
+      return (chunk.embeddingModel ?? '').trim() !== modelName;
+    });
+
+    const totalChunks = targets.length;
+    if (totalChunks === 0) {
+      const message = '当前所有目标切片均已匹配最新向量模型，无需重建。';
+      options.onProgress?.({
+        status: 'completed',
+        totalChunks: 0,
+        processedChunks: 0,
+        updatedChunks: 0,
+        failedBatches: 0,
+        message
+      });
+      return {
+        status: 'completed',
+        totalChunks: 0,
+        processedChunks: 0,
+        updatedChunks: 0,
+        failedBatches: 0,
+        message
+      };
+    }
+
+    let processedChunks = 0;
+    let updatedChunks = 0;
+    let failedBatches = 0;
+    let cancelled = false;
+
+    options.onProgress?.({
+      status: 'running',
+      totalChunks,
+      processedChunks: 0,
+      updatedChunks: 0,
+      failedBatches: 0,
+      message: `准备重建 ${totalChunks} 个切片向量…`
+    });
+
+    for (let offset = 0; offset < targets.length; offset += MAX_EMBEDDING_BATCH_SIZE) {
+      if (options.abortSignal?.aborted) {
+        cancelled = true;
+        break;
+      }
+
+      const batch = targets.slice(offset, offset + MAX_EMBEDDING_BATCH_SIZE);
+      let vectors: Float32Array[] | null = null;
+      let batchError: string | undefined;
+
+      try {
+        const embedded = await this.embeddingClient.embed(
+          batch.map((c) => c.chunkText),
+          'RETRIEVAL_DOCUMENT',
+          options.abortSignal
+        );
+        if (embedded.length === batch.length) {
+          vectors = embedded;
+        } else {
+          batchError = `返回向量数量不一致（期望 ${batch.length}，实际 ${embedded.length}）`;
+        }
+      } catch (err) {
+        if (isAbortError(err, options.abortSignal)) {
+          cancelled = true;
+          break;
+        }
+        batchError = err instanceof Error ? err.message : String(err);
+      }
+
+      if (vectors) {
+        let batchUpdated = 0;
+        this.repo.transaction(() => {
+          for (let i = 0; i < batch.length; i += 1) {
+            const target = batch[i]!;
+            const vec = vectors![i]!;
+            const live = this.repo.getMemoryChunk(target.id);
+            if (!live || live.chunkText !== target.chunkText) {
+              continue;
+            }
+            this.repo.upsertMemoryChunk({
+              ...live,
+              embeddingModel: modelName,
+              embeddingDim: vec.length,
+              embeddingBlob: float32ArrayToBytes(vec)
+            });
+            batchUpdated += 1;
+          }
+        });
+        updatedChunks += batchUpdated;
+      } else {
+        failedBatches += 1;
+      }
+
+      processedChunks += batch.length;
+      options.onProgress?.({
+        status: 'running',
+        totalChunks,
+        processedChunks,
+        updatedChunks,
+        failedBatches,
+        message: batchError
+          ? `第 ${Math.floor(offset / MAX_EMBEDDING_BATCH_SIZE) + 1} 批失败（已跳过）：${batchError}`
+          : `已处理 ${processedChunks}/${totalChunks} 个切片…`
+      });
+    }
+
+    if (cancelled) {
+      const message = `已取消向量重建（已完成并保留 ${updatedChunks}/${totalChunks} 个切片）。`;
+      options.onProgress?.({
+        status: 'cancelled',
+        totalChunks,
+        processedChunks,
+        updatedChunks,
+        failedBatches,
+        message
+      });
+      return {
+        status: 'cancelled',
+        totalChunks,
+        processedChunks,
+        updatedChunks,
+        failedBatches,
+        message
+      };
+    }
+
+    const status = failedBatches > 0 ? 'degraded' : 'completed';
+    const message =
+      failedBatches > 0
+        ? `向量重建部分完成：已更新 ${updatedChunks}/${totalChunks} 个切片，${failedBatches} 个批次失败（可稍后重试补齐）。`
+        : `向量索引重建完成：共更新 ${updatedChunks} 个切片（模型：${modelName}）。`;
+    options.onProgress?.({
+      status,
+      totalChunks,
+      processedChunks,
+      updatedChunks,
+      failedBatches,
+      message
+    });
+    return {
+      status,
+      totalChunks,
+      processedChunks,
+      updatedChunks,
+      failedBatches,
+      message
+    };
   }
 
   async findSimilarFormalLore(

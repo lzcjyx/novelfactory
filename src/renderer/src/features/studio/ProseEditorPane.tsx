@@ -2,19 +2,94 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Columns2,
+  GitBranch,
   Minus,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   X
 } from 'lucide-react';
-import type { ChapterVersionSource, TokenUsage } from '@shared/types/domain';
+import type {
+  ChapterVersionSource,
+  PartialRewriteMode,
+  TokenUsage
+} from '@shared/types/domain';
 import { Badge, ChapterStatusBadge } from '@renderer/components/Badge';
 import { DiffViewer } from '@renderer/components/DiffViewer';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+
+const REWRITE_MODE_OPTIONS: ReadonlyArray<{
+  id: PartialRewriteMode;
+  shortLabel: string;
+  label: string;
+}> = [
+  { id: 'polish', shortLabel: '去 AI 味', label: '去 AI 味精修' },
+  { id: 'expand', shortLabel: '扩写', label: '扩写细节' },
+  { id: 'tighten', shortLabel: '压缩节奏', label: '压缩节奏' },
+  { id: 'vivid', shortLabel: '画面感', label: '增强画面感' },
+  { id: 'rewrite', shortLabel: '自定义', label: '自定义指令' }
+];
+
+function measureSelectionAnchor(
+  textarea: HTMLTextAreaElement,
+  container: HTMLElement,
+  charIndex: number
+): { top: number; left: number } {
+  const mirror = document.createElement('div');
+  const style = window.getComputedStyle(textarea);
+  const props = [
+    'boxSizing',
+    'width',
+    'paddingTop',
+    'paddingRight',
+    'paddingBottom',
+    'paddingLeft',
+    'borderTopWidth',
+    'borderRightWidth',
+    'borderBottomWidth',
+    'borderLeftWidth',
+    'fontFamily',
+    'fontSize',
+    'fontWeight',
+    'fontStyle',
+    'letterSpacing',
+    'lineHeight',
+    'textTransform',
+    'wordBreak',
+    'overflowWrap'
+  ] as const;
+  mirror.style.position = 'fixed';
+  mirror.style.visibility = 'hidden';
+  mirror.style.pointerEvents = 'none';
+  mirror.style.whiteSpace = 'pre-wrap';
+  mirror.style.top = '-9999px';
+  mirror.style.left = '-9999px';
+  for (const prop of props) {
+    mirror.style[prop] = style[prop];
+  }
+  mirror.textContent = textarea.value.slice(0, charIndex);
+  const marker = document.createElement('span');
+  marker.textContent = textarea.value.slice(charIndex, charIndex + 1) || '\u200b';
+  mirror.appendChild(marker);
+  document.body.appendChild(mirror);
+
+  const markerTop = marker.offsetTop - textarea.scrollTop;
+  const markerLeft = marker.offsetLeft - textarea.scrollLeft;
+  document.body.removeChild(mirror);
+
+  const taRect = textarea.getBoundingClientRect();
+  const cRect = container.getBoundingClientRect();
+  const rawTop = taRect.top - cRect.top + markerTop;
+  const rawLeft = taRect.left - cRect.left + markerLeft;
+  return {
+    top: Math.max(10, Math.min(cRect.height - 56, rawTop - 48)),
+    left: Math.max(12, Math.min(Math.max(12, cRect.width - 390), rawLeft - 24))
+  };
+}
 
 const SOURCE_LABELS: Record<ChapterVersionSource, string> = {
   ai_initial: 'AI 初稿',
@@ -30,8 +105,11 @@ export function ProseEditorPane() {
   const toggleEditorFont = useAppStore((s) => s.toggleEditorFont);
   const setEditorFontSize = useAppStore((s) => s.setEditorFontSize);
   const setStudioEditorDirty = useAppStore((s) => s.setStudioEditorDirty);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const triggerFocusReplan = useAppStore((s) => s.triggerFocusReplan);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
+  const allChapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
   const targetChapterWords = useWorkspaceStore(
     (s) => s.bookState?.book.targetChapterWords ?? 5500
   );
@@ -51,23 +129,35 @@ export function ProseEditorPane() {
   const isPipelineRunning = useWorkspaceStore((s) => s.liveRun?.status === 'running');
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
   const refreshChapterDetail = useWorkspaceStore((s) => s.refreshChapterDetail);
+  const refreshUsage = useWorkspaceStore((s) => s.refreshUsage);
+  const selectVolume = useWorkspaceStore((s) => s.selectVolume);
 
   const [draft, setDraft] = useState('');
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isReextracting, setIsReextracting] = useState(false);
+  const [reextractSummary, setReextractSummary] = useState<{
+    message: string;
+    hasUnwrittenAhead: boolean;
+    volumeId: string;
+  } | null>(null);
   const [showBrief, setShowBrief] = useState(true);
 
   const [diffMode, setDiffMode] = useState(false);
   const [compareVersionId, setCompareVersionId] = useState<string>('');
 
+  const canvasRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const instructionInputRef = useRef<HTMLInputElement | null>(null);
   const [selection, setSelection] = useState<{
     start: number;
     end: number;
     text: string;
+    anchor: { top: number; left: number };
   } | null>(null);
-  const [rewriteMode, setRewriteMode] = useState<'polish' | 'expand' | 'rewrite'>('polish');
+  const [rewritePopoverOpen, setRewritePopoverOpen] = useState(false);
+  const [rewriteMode, setRewriteMode] = useState<PartialRewriteMode>('polish');
   const [rewriteInstruction, setRewriteInstruction] = useState('');
   const [rewriteResult, setRewriteResult] = useState<string | null>(null);
   const [rewriteMeta, setRewriteMeta] = useState<{
@@ -87,6 +177,7 @@ export function ProseEditorPane() {
     setDraft(activeVersion?.contentMd ?? '');
     setIsDirty(false);
     setSelection(null);
+    setRewritePopoverOpen(false);
     setRewriteResult(null);
     setRewriteMeta(null);
     setDiffMode(false);
@@ -100,6 +191,10 @@ export function ProseEditorPane() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChapter?.id, activeVersion?.id]);
+
+  useEffect(() => {
+    setReextractSummary(null);
+  }, [activeChapter?.id]);
 
   useEffect(() => {
     setStudioEditorDirty(isDirty);
@@ -215,28 +310,76 @@ export function ProseEditorPane() {
     }
   };
 
+  const clearSelectionState = () => {
+    setSelection(null);
+    setRewritePopoverOpen(false);
+    setRewriteResult(null);
+    setRewriteMeta(null);
+  };
+
   const handleSelectionCheck = () => {
     const el = textareaRef.current;
-    if (!el || isStreaming || diffMode) return;
+    const container = canvasRef.current;
+    if (!el || !container || isStreaming || diffMode) return;
     const start = el.selectionStart;
     const end = el.selectionEnd;
     if (end > start) {
       const text = draft.slice(start, end);
       if (text.trim().length >= 2) {
-        setSelection({ start, end, text });
+        const anchor = measureSelectionAnchor(el, container, start);
+        setSelection({ start, end, text, anchor });
+        return;
       }
+    }
+    if (!rewritePopoverOpen && !isRewriting && rewriteResult === null) {
+      setSelection(null);
     }
   };
 
-  const handlePartialRewrite = async () => {
+  const handleReextractState = async () => {
+    if (!activeChapter || !activeVersion || isDirty) return;
+    setIsReextracting(true);
+    try {
+      const res = await getApi().reextractChapterState({
+        bookId,
+        chapterId: activeChapter.id
+      });
+      await Promise.all([
+        refreshChapterDetail(activeChapter.id),
+        refreshActiveBook(),
+        refreshUsage()
+      ]);
+      const hasUnwrittenAhead = allChapters.some(
+        (c) =>
+          c.volumeId === activeChapter.volumeId &&
+          c.chapterIndex > activeChapter.chapterIndex &&
+          c.status === 'planned' &&
+          !c.activeVersionId
+      );
+      const message = `本章状态已按最新正文同步（更新 ${res.updatedSnapshotCount} 项快照 · 草稿角色 +${res.createdDraftCharacterCount} · 待审词条 +${res.createdLoreCandidateCount} · 花费 $${res.costUsd.toFixed(4)}）`;
+      setReextractSummary({
+        message,
+        hasUnwrittenAhead,
+        volumeId: activeChapter.volumeId
+      });
+      pushToast('ok', message);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsReextracting(false);
+    }
+  };
+
+  const handlePartialRewrite = async (modeOverride?: PartialRewriteMode) => {
     if (!selection) return;
+    const activeMode = modeOverride ?? rewriteMode;
     if (draft.slice(selection.start, selection.end) !== selection.text) {
-      setSelection(null);
-      setRewriteResult(null);
-      setRewriteMeta(null);
+      clearSelectionState();
       pushToast('warn', '正文已变化，请重新选中需要改写的片段');
       return;
     }
+    setRewriteMode(activeMode);
+    setRewritePopoverOpen(true);
     setIsRewriting(true);
     setRewriteResult(null);
     setRewriteMeta(null);
@@ -248,15 +391,14 @@ export function ProseEditorPane() {
         selectedText: selection.text,
         selectionStart: selection.start,
         selectionEnd: selection.end,
-        mode: rewriteMode,
+        mode: activeMode,
         instruction: rewriteInstruction
       });
       setRewriteResult(res.rewrittenText);
       setRewriteMeta({ modelUsed: res.modelUsed, usage: res.usage });
-      pushToast(
-        'info',
-        `已生成局部${rewriteMode === 'polish' ? '润色' : rewriteMode === 'expand' ? '扩写' : '重写'}建议（$${res.costUsd.toFixed(4)}）`
-      );
+      const modeLabel =
+        REWRITE_MODE_OPTIONS.find((m) => m.id === activeMode)?.label ?? '改写';
+      pushToast('info', `已生成「${modeLabel}」建议（$${res.costUsd.toFixed(4)}）`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -267,9 +409,7 @@ export function ProseEditorPane() {
   const handleApplyRewrite = async () => {
     if (!selection || rewriteResult === null) return;
     if (draft.slice(selection.start, selection.end) !== selection.text) {
-      setSelection(null);
-      setRewriteResult(null);
-      setRewriteMeta(null);
+      clearSelectionState();
       pushToast('warn', '正文已变化，请重新选中需要改写的片段');
       return;
     }
@@ -278,9 +418,7 @@ export function ProseEditorPane() {
     const saved = await handleSave(updated, 'partial_regen', rewriteMeta);
     if (saved) {
       setDraft(updated);
-      setSelection(null);
-      setRewriteResult(null);
-      setRewriteMeta(null);
+      clearSelectionState();
       setRewriteInstruction('');
     }
   };
@@ -324,7 +462,7 @@ export function ProseEditorPane() {
         <div className="flex shrink-0 items-center gap-1.5">
           {versions.length > 0 && (
             <select
-              className="nf-input font-mono-data h-7 max-w-[172px] px-1.5 text-[11px]"
+              className="nf-input font-mono-data h-7 max-w-[126px] xl:max-w-[164px] px-1.5 text-[11px]"
               value={activeVersion?.id ?? ''}
               disabled={isPipelineRunning || isStreaming}
               onChange={(e) => void handleSwitchVersion(e.target.value)}
@@ -356,7 +494,32 @@ export function ProseEditorPane() {
 
           <button
             type="button"
-            disabled={isSaving || isStreaming || isPipelineRunning}
+            disabled={
+              isReextracting ||
+              isDirty ||
+              !activeVersion ||
+              isStreaming ||
+              isPipelineRunning
+            }
+            onClick={() => void handleReextractState()}
+            className="nf-btn-ghost inline-flex h-7 items-center gap-1 px-2 text-[11.5px]"
+            data-testid="reextract-chapter-state-btn"
+            aria-label="重抽本章状态"
+            title={
+              isDirty
+                ? '请先保存修订后再重抽本章状态'
+                : !activeVersion
+                  ? '暂无已保存正文'
+                  : '按当前已保存正文重抽摘要、快照、时间线与待审词条（保留已审核正式设定与审核备注）'
+            }
+          >
+            <RefreshCw size={12} className={isReextracting ? 'animate-spin' : undefined} />
+            <span className="hidden 2xl:inline">{isReextracting ? '抽取中' : '重抽状态'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isSaving || isStreaming || isPipelineRunning || isReextracting}
             onClick={() => void handleSave()}
             className="nf-btn-secondary inline-flex h-7 items-center gap-1 px-2.5 text-[11.5px]"
             data-testid="save-chapter-btn"
@@ -378,13 +541,47 @@ export function ProseEditorPane() {
         </div>
       </header>
 
-      {/* Whisper-quiet Brief / Live Progress / Style Warning Strip */}
-      {(isStreaming || (activeChapter.outlineBrief && showBrief) || warnings.length > 0) && (
+      {/* Whisper-quiet Brief / Live Progress / Re-extract / Style Warning Strip */}
+      {(isStreaming || reextractSummary || (activeChapter.outlineBrief && showBrief) || warnings.length > 0) && (
         <div
           className="flex items-center justify-between gap-3 border-b px-4 py-1.5 text-[11.5px]"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
         >
           <div className="min-w-0 flex-1 space-y-0.5">
+            {reextractSummary && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                style={{ color: 'var(--status-ok)' }}
+                data-testid="reextract-result-banner"
+              >
+                <span className="min-w-0 truncate">{reextractSummary.message}</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {reextractSummary.hasUnwrittenAhead && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectVolume(reextractSummary.volumeId);
+                        setActiveView('architect');
+                        triggerFocusReplan();
+                      }}
+                      data-testid="reextract-goto-replan-btn"
+                      className="nf-btn-secondary inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px]"
+                    >
+                      <GitBranch size={10.5} />
+                      前往滚动重规划
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setReextractSummary(null)}
+                    className="nf-btn-ghost p-0.5"
+                    aria-label="关闭同步提示"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              </div>
+            )}
             {isStreaming && (
               <div
                 className="flex flex-wrap items-center gap-2 text-[11px]"
@@ -458,7 +655,7 @@ export function ProseEditorPane() {
       )}
 
       {/* Main Writing Canvas */}
-      <div className="relative flex-1 overflow-hidden">
+      <div ref={canvasRef} className="relative flex-1 overflow-hidden">
         {isLoadingChapter ? (
           <div
             className="flex h-full items-center justify-center text-xs"
@@ -515,9 +712,7 @@ export function ProseEditorPane() {
                 setDraft(e.target.value);
                 setIsDirty(true);
                 if (selection) {
-                  setSelection(null);
-                  setRewriteResult(null);
-                  setRewriteMeta(null);
+                  clearSelectionState();
                 }
               }}
               placeholder={
@@ -535,12 +730,68 @@ export function ProseEditorPane() {
           </div>
         )}
 
-        {/* Floating Partial AI Rewrite Popover */}
-        {selection && !diffMode && !isStreaming && (
+        {/* Floating Quick Selection AI Toolbar */}
+        {selection && !rewritePopoverOpen && !diffMode && !isStreaming && (
           <div
-            className="animate-nf-pop absolute bottom-5 right-5 z-20 w-80 max-w-[calc(100%-2.5rem)] space-y-2.5 rounded-xl p-3.5 xl:w-[360px]"
+            className="animate-nf-pop absolute z-20 flex flex-wrap items-center gap-0.5 rounded-lg border p-1"
+            style={{
+              top: `${selection.anchor.top}px`,
+              left: `${selection.anchor.left}px`,
+              maxWidth: 'calc(100% - 1.5rem)',
+              background: 'var(--bg-surface-elevated)',
+              borderColor: 'var(--border-subtle)',
+              boxShadow: 'var(--shadow-float)'
+            }}
+            data-testid="selection-floating-toolbar"
+          >
+            <span
+              className="inline-flex items-center gap-1 px-1.5 text-[10.5px]"
+              style={{ color: 'var(--mark-warm)' }}
+            >
+              <Sparkles size={11} />
+              <span className="font-mono-data">{selection.text.length}字</span>
+            </span>
+            {REWRITE_MODE_OPTIONS.filter((m) => m.id !== 'rewrite').map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                data-testid={`selection-action-${m.id}`}
+                onClick={() => void handlePartialRewrite(m.id)}
+                className="nf-btn-ghost whitespace-nowrap px-2 py-1 text-[11px] font-medium"
+              >
+                {m.shortLabel}
+              </button>
+            ))}
+            <button
+              type="button"
+              data-testid="selection-action-rewrite"
+              onClick={() => {
+                setRewriteMode('rewrite');
+                setRewritePopoverOpen(true);
+                window.setTimeout(() => instructionInputRef.current?.focus(), 20);
+              }}
+              className="nf-btn-secondary whitespace-nowrap px-2 py-1 text-[11px]"
+            >
+              自定义…
+            </button>
+            <button
+              type="button"
+              className="nf-btn-ghost p-1"
+              onClick={clearSelectionState}
+              aria-label="关闭划词工具栏"
+            >
+              <X size={11.5} />
+            </button>
+          </div>
+        )}
+
+        {/* Partial AI Rewrite Diff Popover */}
+        {selection && rewritePopoverOpen && !diffMode && !isStreaming && (
+          <div
+            className="animate-nf-pop absolute bottom-5 right-5 z-20 w-[min(560px,calc(100%-2rem))] space-y-2.5 rounded-xl border p-3.5"
             style={{
               background: 'var(--bg-surface-elevated)',
+              borderColor: 'var(--border-subtle)',
               boxShadow: 'var(--shadow-float)'
             }}
             data-testid="partial-rewrite-popover"
@@ -548,65 +799,62 @@ export function ProseEditorPane() {
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-medium">
                 <Sparkles size={13} style={{ color: 'var(--mark-warm)' }} />
-                划词重写（已选 {selection.text.length} 字）
+                划词 AI 改写（已选 {selection.text.length} 字）
               </span>
               <button
                 type="button"
                 className="nf-btn-ghost p-1"
-                onClick={() => {
-                  setSelection(null);
-                  setRewriteResult(null);
-                  setRewriteMeta(null);
-                }}
+                onClick={clearSelectionState}
                 aria-label="关闭局部重写浮窗"
               >
                 <X size={13} />
               </button>
             </div>
 
-            <div className="flex gap-1 rounded-md p-0.5" style={{ background: 'var(--bg-input)' }}>
-              {(
-                [
-                  { id: 'polish', label: '润色' },
-                  { id: 'expand', label: '扩写' },
-                  { id: 'rewrite', label: '定向重写' }
-                ] as const
-              ).map((m) => (
+            <div className="flex flex-wrap gap-1 rounded-md p-0.5" style={{ background: 'var(--bg-input)' }}>
+              {REWRITE_MODE_OPTIONS.map((m) => (
                 <button
                   key={m.id}
                   type="button"
+                  data-testid={`rewrite-mode-${m.id}`}
                   onClick={() => setRewriteMode(m.id)}
-                  className={`flex-1 rounded-[5px] px-2 py-1 text-[11.5px] transition-colors ${
+                  className={`flex-1 whitespace-nowrap rounded-[5px] px-2 py-1 text-[11px] transition-colors ${
                     rewriteMode === m.id ? 'nf-btn-primary' : 'nf-btn-ghost'
                   }`}
                 >
-                  {m.label}
+                  {m.shortLabel}
                 </button>
               ))}
             </div>
 
             <input
+              ref={instructionInputRef}
               className="nf-input w-full px-2.5 py-1.5 text-xs"
-              placeholder="补充指令（如：加强环境白描，削弱心理直叙）"
+              data-testid="partial-rewrite-instruction-input"
+              placeholder="可选补充指令（如：削弱心理直叙，增加环境动作细节）"
               value={rewriteInstruction}
               onChange={(e) => setRewriteInstruction(e.target.value)}
             />
 
             {rewriteResult !== null && (
-              <div
-                className={`${
-                  editorFont === 'serif' ? 'font-serif-prose' : 'font-sans-prose'
-                } max-h-36 overflow-y-auto rounded-md border p-2.5 text-[12.5px] leading-relaxed`}
-                style={{
-                  borderColor: 'color-mix(in srgb, var(--status-ok) 35%, transparent)',
-                  background: 'var(--bg-input)'
-                }}
-              >
-                {rewriteResult}
+              <div className="h-48 min-h-0" data-testid="partial-rewrite-diff">
+                <DiffViewer
+                  beforeLabel="原片段"
+                  afterLabel="建议替换"
+                  beforeText={selection.text}
+                  afterText={rewriteResult}
+                />
               </div>
             )}
 
             <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={clearSelectionState}
+                className="nf-btn-ghost px-2.5 py-1 text-[11.5px]"
+              >
+                放弃
+              </button>
               <button
                 type="button"
                 disabled={isRewriting}

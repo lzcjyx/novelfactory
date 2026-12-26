@@ -540,12 +540,113 @@ export function stripOuterCodeFence(text: string, referenceOriginal: string): st
 }
 
 function normalizeForEchoCheck(text: string): string {
-  return text.replace(/\s+/g, '');
+  return text.replace(/[\s，。！？；：、“”‘’（）()\[\]【】—…·,.!?;:'"`~]+/g, '');
+}
+
+function buildCharTrigrams(chars: readonly string[]): Set<string> {
+  const grams = new Set<string>();
+  for (let i = 0; i <= chars.length - 3; i += 1) {
+    grams.add(chars[i]! + chars[i + 1]! + chars[i + 2]!);
+  }
+  return grams;
+}
+
+function computeTrigramContainment(needleChars: readonly string[], haystackChars: readonly string[]): number {
+  if (needleChars.length < 3 || haystackChars.length < 3) {
+    return 0;
+  }
+  const needle = buildCharTrigrams(needleChars);
+  if (needle.size === 0) {
+    return 0;
+  }
+  const haystack = buildCharTrigrams(haystackChars);
+  let hit = 0;
+  for (const gram of needle) {
+    if (haystack.has(gram)) {
+      hit += 1;
+    }
+  }
+  return hit / needle.size;
+}
+
+function pickEdgeSentence(text: string, edge: 'before' | 'after'): string {
+  const paras = text
+    .split(/\r?\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (paras.length === 0) {
+    return '';
+  }
+  if (edge === 'before') {
+    const lastPara = paras[paras.length - 1]!;
+    const sentences = lastPara
+      .split(/(?<=[。！？；!?;\n])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const lastSent = sentences[sentences.length - 1] ?? lastPara;
+    return normalizeForEchoCheck(lastSent).length >= 14 ? lastSent : lastPara;
+  }
+  const firstPara = paras[0]!;
+  const sentences = firstPara
+    .split(/(?<=[。！？；!?;\n])/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const firstSent = sentences[0] ?? firstPara;
+  return normalizeForEchoCheck(firstSent).length >= 14 ? firstSent : firstPara;
+}
+
+function matchesEdgeEcho(params: {
+  boundaryRaw: string;
+  patchedChars: readonly string[];
+  targetChars: readonly string[];
+  edge: 'before' | 'after';
+}): boolean {
+  const boundaryNorm = normalizeForEchoCheck(params.boundaryRaw);
+  const boundaryChars = Array.from(boundaryNorm);
+  if (boundaryChars.length < 12) {
+    return false;
+  }
+
+  const windowLen = Math.min(params.patchedChars.length, boundaryChars.length + 8);
+  const targetWindowLen = Math.min(params.targetChars.length, boundaryChars.length + 8);
+  const patchedNorm = params.patchedChars.join('');
+  const targetNorm = params.targetChars.join('');
+
+  if (params.edge === 'before') {
+    if (patchedNorm.startsWith(boundaryNorm) && !targetNorm.startsWith(boundaryNorm)) {
+      return true;
+    }
+    if (boundaryChars.length >= 14) {
+      const patchedEdge = params.patchedChars.slice(0, windowLen);
+      const targetEdge = params.targetChars.slice(0, targetWindowLen);
+      const patchedOverlap = computeTrigramContainment(boundaryChars, patchedEdge);
+      const targetOverlap = computeTrigramContainment(boundaryChars, targetEdge);
+      if (patchedOverlap >= 0.68 && targetOverlap < 0.5) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (patchedNorm.endsWith(boundaryNorm) && !targetNorm.endsWith(boundaryNorm)) {
+    return true;
+  }
+  if (boundaryChars.length >= 14) {
+    const patchedEdge = params.patchedChars.slice(-windowLen);
+    const targetEdge = params.targetChars.slice(-targetWindowLen);
+    const patchedOverlap = computeTrigramContainment(boundaryChars, patchedEdge);
+    const targetOverlap = computeTrigramContainment(boundaryChars, targetEdge);
+    if (patchedOverlap >= 0.68 && targetOverlap < 0.5) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Detects when the model accidentally echoed a read-only before/after context paragraph
- * into the replacement hunk, preventing duplicate paragraphs on splice.
+ * or edge sentence into the replacement hunk — including punctuation-tweaked or 1-2 char
+ * paraphrased echoes — preventing duplicate paragraphs on splice.
  */
 export function hasEchoedBoundaryContext(params: {
   patchedText: string;
@@ -553,24 +654,35 @@ export function hasEchoedBoundaryContext(params: {
   beforeContext: string;
   afterContext: string;
 }): boolean {
-  const normPatched = normalizeForEchoCheck(params.patchedText);
-  const normTarget = normalizeForEchoCheck(params.targetText);
-  if (!normPatched) {
+  const patchedChars = Array.from(normalizeForEchoCheck(params.patchedText));
+  if (patchedChars.length === 0) {
     return false;
   }
+  const targetChars = Array.from(normalizeForEchoCheck(params.targetText));
 
-  const minEchoChars = 15;
   if (params.beforeContext.trim()) {
     const beforeParas = params.beforeContext
       .split(/\r?\n+/)
-      .map((p) => normalizeForEchoCheck(p))
+      .map((p) => p.trim())
       .filter(Boolean);
-    const lastBefore = beforeParas[beforeParas.length - 1];
+    const lastBeforePara = beforeParas[beforeParas.length - 1] ?? '';
+    const lastBeforeSent = pickEdgeSentence(params.beforeContext, 'before');
     if (
-      lastBefore &&
-      Array.from(lastBefore).length >= minEchoChars &&
-      normPatched.startsWith(lastBefore) &&
-      !normTarget.startsWith(lastBefore)
+      (lastBeforePara &&
+        matchesEdgeEcho({
+          boundaryRaw: lastBeforePara,
+          patchedChars,
+          targetChars,
+          edge: 'before'
+        })) ||
+      (lastBeforeSent &&
+        lastBeforeSent !== lastBeforePara &&
+        matchesEdgeEcho({
+          boundaryRaw: lastBeforeSent,
+          patchedChars,
+          targetChars,
+          edge: 'before'
+        }))
     ) {
       return true;
     }
@@ -579,14 +691,26 @@ export function hasEchoedBoundaryContext(params: {
   if (params.afterContext.trim()) {
     const afterParas = params.afterContext
       .split(/\r?\n+/)
-      .map((p) => normalizeForEchoCheck(p))
+      .map((p) => p.trim())
       .filter(Boolean);
-    const firstAfter = afterParas[0];
+    const firstAfterPara = afterParas[0] ?? '';
+    const firstAfterSent = pickEdgeSentence(params.afterContext, 'after');
     if (
-      firstAfter &&
-      Array.from(firstAfter).length >= minEchoChars &&
-      normPatched.endsWith(firstAfter) &&
-      !normTarget.endsWith(firstAfter)
+      (firstAfterPara &&
+        matchesEdgeEcho({
+          boundaryRaw: firstAfterPara,
+          patchedChars,
+          targetChars,
+          edge: 'after'
+        })) ||
+      (firstAfterSent &&
+        firstAfterSent !== firstAfterPara &&
+        matchesEdgeEcho({
+          boundaryRaw: firstAfterSent,
+          patchedChars,
+          targetChars,
+          edge: 'after'
+        }))
     ) {
       return true;
     }

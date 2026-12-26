@@ -120,6 +120,8 @@ export function CommandPaletteModal() {
   const [isReplacing, setIsReplacing] = useState(false);
   const [confirmArmed, setConfirmArmed] = useState(false);
   const [lastReplaceSummary, setLastReplaceSummary] = useState<string | null>(null);
+  const [pendingVectorChapterIds, setPendingVectorChapterIds] = useState<string[]>([]);
+  const [isReindexingVectors, setIsReindexingVectors] = useState(false);
 
   useEffect(() => {
     if (!showCommandPalette) {
@@ -144,6 +146,7 @@ export function CommandPaletteModal() {
     setSelectedIds({});
     setConfirmArmed(false);
     setLastReplaceSummary(null);
+    setPendingVectorChapterIds([]);
   }, [activeBookId, restoreRevision]);
 
   useEffect(() => {
@@ -533,6 +536,7 @@ export function CommandPaletteModal() {
           : '';
       const summary = `已替换 ${res.chaptersUpdated} 章共 ${res.totalReplacements} 处${skippedHint}；正文已生成新版本，可在写作台 Diff 核对或回退。`;
       setLastReplaceSummary(summary);
+      setPendingVectorChapterIds(res.vectorReindexNeededChapterIds ?? []);
       setConfirmArmed(false);
       setSearchResult(null);
       setSelectedIds({});
@@ -541,6 +545,29 @@ export function CommandPaletteModal() {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
       setIsReplacing(false);
+    }
+  };
+
+  const handleReindexReplacedChapters = async () => {
+    if (!activeBookId || pendingVectorChapterIds.length === 0) return;
+    setIsReindexingVectors(true);
+    try {
+      const res = await getApi().rebuildVectorIndex({
+        bookId: activeBookId,
+        mode: 'chapters',
+        chapterIds: pendingVectorChapterIds
+      });
+      if (res.status === 'completed') {
+        setPendingVectorChapterIds([]);
+      }
+      pushToast(
+        res.status === 'completed' ? 'ok' : res.status === 'cancelled' ? 'info' : 'warn',
+        res.message
+      );
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsReindexingVectors(false);
     }
   };
 
@@ -866,10 +893,26 @@ export function CommandPaletteModal() {
               {lastReplaceSummary && (
                 <div
                   data-testid="replace-result-summary"
-                  className="rounded-md px-3 py-2 text-[12px]"
+                  className="space-y-2 rounded-md px-3 py-2 text-[12px]"
                   style={{ background: 'var(--status-ok-soft)', color: 'var(--status-ok)' }}
                 >
-                  {lastReplaceSummary}
+                  <div>{lastReplaceSummary}</div>
+                  {pendingVectorChapterIds.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-1.5" style={{ borderColor: 'color-mix(in srgb, var(--status-ok) 24%, transparent)' }}>
+                      <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        已同步 FTS5 索引；有 {pendingVectorChapterIds.length} 章的 Mode A 向量待补建。
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isReindexingVectors}
+                        onClick={() => void handleReindexReplacedChapters()}
+                        data-testid="replace-reindex-vectors-btn"
+                        className="nf-btn-secondary shrink-0 px-2.5 py-0.5 text-[11px]"
+                      >
+                        {isReindexingVectors ? '补建中…' : '立即补建向量'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

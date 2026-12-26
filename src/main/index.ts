@@ -5,6 +5,7 @@ import { BookWorkspaceManager } from '@main/app/bookWorkspaceManager';
 import { HealthService } from '@main/app/healthService';
 import {
   createPipelineBroadcaster,
+  createVectorIndexProgressBroadcaster,
   registerIpcHandlers
 } from '@main/ipc/registerHandlers';
 import { ModelRouter } from '@main/infra/ai/modelRouter';
@@ -115,6 +116,9 @@ app.whenReady().then(() => {
   const broadcastPipelineEvent = createPipelineBroadcaster(() =>
     BrowserWindow.getAllWindows().map((win) => win.webContents)
   );
+  const broadcastVectorProgress = createVectorIndexProgressBroadcaster(() =>
+    BrowserWindow.getAllWindows().map((win) => win.webContents)
+  );
 
   workspaceManager = new BookWorkspaceManager({
     booksRootDir: join(userDataDir, 'books'),
@@ -123,7 +127,8 @@ app.whenReady().then(() => {
     globalRepo,
     modelRouter,
     clock,
-    onPipelineEvent: broadcastPipelineEvent
+    onPipelineEvent: broadcastPipelineEvent,
+    onVectorIndexProgress: broadcastVectorProgress
   });
 
   const healthService = new HealthService({
