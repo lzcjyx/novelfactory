@@ -1,5 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Check, FlaskConical, Inbox, Pencil, Plus, Save, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  FlaskConical,
+  GitMerge,
+  Inbox,
+  Pencil,
+  Plus,
+  Save,
+  Sparkles,
+  X
+} from 'lucide-react';
 import type {
   LoreCandidateRecord,
   LoreCandidateStatus,
@@ -51,6 +62,9 @@ export function LorebookTab() {
   const [candUnlockedChapter, setCandUnlockedChapter] = useState(0);
   const [candConstant, setCandConstant] = useState(false);
   const [candReviewNote, setCandReviewNote] = useState('');
+  const [candAppendKeysText, setCandAppendKeysText] = useState('');
+  const [isCheckingSimilarity, setIsCheckingSimilarity] = useState(false);
+  const [similarityNotice, setSimilarityNotice] = useState<string | null>(null);
 
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<LoreCategory>('rule');
@@ -72,6 +86,11 @@ export function LorebookTab() {
       ? loreEntries
       : loreEntries.filter((e) => e.category === categoryFilter);
   }, [loreEntries, categoryFilter]);
+
+  const loreById = useMemo(
+    () => new Map(loreEntries.map((entry) => [entry.id, entry])),
+    [loreEntries]
+  );
 
   const pendingCandidates = useMemo(
     () => loreCandidates.filter((c) => c.status === 'pending'),
@@ -186,20 +205,46 @@ export function LorebookTab() {
     setCandCategory(cand.category);
     setCandKeysText(parseKeys(cand.keysJson).join(', '));
     setCandSecondaryKeysText(parseKeys(cand.secondaryKeysJson).join(', '));
+    setCandAppendKeysText(parseKeys(cand.appendKeysJson ?? '[]').join(', '));
     setCandContent(cand.content);
     setCandUnlockedChapter(cand.sourceChapterIndex);
     setCandConstant(false);
     setCandReviewNote(cand.reviewNote);
   };
 
+  const handleCheckSimilarity = async () => {
+    setIsCheckingSimilarity(true);
+    setSimilarityNotice(null);
+    try {
+      const res = await getApi().checkLoreCandidateSimilarities({ bookId });
+      setSimilarityNotice(res.notice ?? null);
+      await refreshActiveBook();
+      if (res.mode === 'fts_fallback') {
+        pushToast('info', res.notice ?? '当前为 Mode B，已跳过语义查重');
+      } else if (res.degraded) {
+        pushToast('warn', res.notice ?? 'Embedding 查重异常，已安全降级');
+      } else if (res.flaggedCount > 0) {
+        pushToast('warn', `语义查重完成：发现 ${res.flaggedCount} 条疑似重复词条`);
+      } else {
+        pushToast('ok', `语义查重完成（共检测 ${res.checkedCount} 条，未发现重复）`);
+      }
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsCheckingSimilarity(false);
+    }
+  };
+
   const handleReviewCandidate = async (
     cand: LoreCandidateRecord,
     action: 'approve' | 'reject',
-    useEdits = false
+    useEdits = false,
+    mergeIntoLoreId?: string
   ) => {
+    const isUpdateKind = cand.kind === 'update' || Boolean(mergeIntoLoreId);
     if (action === 'approve' && useEdits) {
-      if (!candTitle.trim() || !candContent.trim()) {
-        pushToast('warn', '词条标题和正文均不能为空');
+      if ((!isUpdateKind && !candTitle.trim()) || !candContent.trim()) {
+        pushToast('warn', isUpdateKind ? '增补内容不能为空' : '词条标题和正文均不能为空');
         return;
       }
     }
@@ -207,41 +252,62 @@ export function LorebookTab() {
     try {
       const payload =
         action === 'approve' && useEdits
-          ? {
-              bookId,
-              candidateId: cand.id,
-              action,
-              title: candTitle.trim(),
-              category: candCategory,
-              keysJson: JSON.stringify(
-                candKeysText
-                  .split(/[,，]/)
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              ),
-              secondaryKeysJson: JSON.stringify(
-                candSecondaryKeysText
-                  .split(/[,，]/)
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              ),
-              content: candContent.trim(),
-              constant: candConstant,
-              selective: true,
-              unlockedChapterIndex: Math.max(0, candUnlockedChapter),
-              reviewNote: candReviewNote.trim()
-            }
+          ? isUpdateKind
+            ? {
+                bookId,
+                candidateId: cand.id,
+                action,
+                ...(mergeIntoLoreId ? { mergeIntoLoreId } : {}),
+                appendKeysJson: JSON.stringify(
+                  candAppendKeysText
+                    .split(/[,，]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                ),
+                content: candContent.trim(),
+                reviewNote: candReviewNote.trim()
+              }
+            : {
+                bookId,
+                candidateId: cand.id,
+                action,
+                title: candTitle.trim(),
+                category: candCategory,
+                keysJson: JSON.stringify(
+                  candKeysText
+                    .split(/[,，]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                ),
+                secondaryKeysJson: JSON.stringify(
+                  candSecondaryKeysText
+                    .split(/[,，]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                ),
+                content: candContent.trim(),
+                constant: candConstant,
+                selective: true,
+                unlockedChapterIndex: Math.max(0, candUnlockedChapter),
+                reviewNote: candReviewNote.trim()
+              }
           : {
               bookId,
               candidateId: cand.id,
               action,
+              ...(mergeIntoLoreId ? { mergeIntoLoreId } : {}),
               reviewNote: useEdits ? candReviewNote.trim() : undefined
             };
       const res = await getApi().reviewLoreCandidate(payload);
       setEditingCandidateId(null);
       await refreshActiveBook();
       if (action === 'approve' && res.loreEntry) {
-        pushToast('ok', `已批准词条${formatCornerQuotedTitle(res.loreEntry.title)}并入库正式世界书`);
+        pushToast(
+          'ok',
+          isUpdateKind
+            ? `已向正式词条${formatCornerQuotedTitle(res.loreEntry.title)}追加新细节`
+            : `已批准词条${formatCornerQuotedTitle(res.loreEntry.title)}并入库正式世界书`
+        );
       } else {
         pushToast('ok', `已驳回候选词条${formatCornerQuotedTitle(res.candidate.title)}`);
       }
@@ -310,6 +376,20 @@ export function LorebookTab() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {pendingCandidates.some((c) => (c.kind ?? 'new') === 'new') && (
+              <button
+                type="button"
+                disabled={isCheckingSimilarity || candidateBusyId !== null}
+                onClick={() => void handleCheckSimilarity()}
+                data-testid="check-lore-similarity-btn"
+                className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                title="在 Mode A（Embedding）下执行余弦相似度去重检测；Mode B 自动安全降级"
+              >
+                <Sparkles size={11} />
+                {isCheckingSimilarity ? '查重中…' : '语义查重'}
+              </button>
+            )}
+
             {loreCandidates.length > 0 && (
               <div
                 className="flex items-center gap-0.5 rounded-md p-0.5"
@@ -364,6 +444,16 @@ export function LorebookTab() {
           </div>
         </div>
 
+        {similarityNotice && (
+          <div
+            className="rounded-md px-3 py-1.5 text-[11.5px]"
+            style={{ background: 'var(--bg-rail)', color: 'var(--text-secondary)' }}
+            data-testid="lore-similarity-notice"
+          >
+            {similarityNotice}
+          </div>
+        )}
+
         {loreCandidates.length === 0 ? (
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             暂无待审候选词条。章节定稿抽取出的新设定将先进入此确认区，经人工审核后再写入正式世界书。
@@ -377,6 +467,22 @@ export function LorebookTab() {
             {filteredCandidates.map((cand) => {
               const isEditingThis = editingCandidateId === cand.id;
               const isBusy = candidateBusyId === cand.id || candidateBusyId === '__batch__';
+              const isUpdate = cand.kind === 'update';
+              const targetEntry =
+                isUpdate && cand.targetLoreId ? loreById.get(cand.targetLoreId) ?? null : null;
+              const appendKeys = isUpdate ? parseKeys(cand.appendKeysJson ?? '[]') : [];
+              const similarTargetEntry =
+                !isUpdate && cand.similarLoreId
+                  ? loreById.get(cand.similarLoreId) ?? null
+                  : null;
+              const hasSimilarityAlert =
+                !isUpdate &&
+                cand.similarityScore !== null &&
+                cand.similarityScore !== undefined &&
+                Boolean(cand.similarLoreTitle) &&
+                Boolean(similarTargetEntry?.enabled);
+              const wasMergedIntoFormal =
+                cand.status === 'approved' && !isUpdate && Boolean(cand.targetLoreId);
               return (
                 <div
                   key={cand.id}
@@ -384,45 +490,69 @@ export function LorebookTab() {
                   className="rounded-lg border px-3.5 py-2.5"
                   style={{
                     borderColor:
-                      cand.status === 'pending'
-                        ? 'color-mix(in srgb, var(--status-warn) 26%, var(--border-subtle))'
-                        : 'var(--border-subtle)',
+                      cand.status !== 'pending'
+                        ? 'var(--border-subtle)'
+                        : isUpdate
+                          ? 'color-mix(in srgb, var(--status-info) 32%, var(--border-subtle))'
+                          : 'color-mix(in srgb, var(--status-warn) 26%, var(--border-subtle))',
                     background: 'var(--bg-surface)'
                   }}
                 >
                   {isEditingThis ? (
                     <div className="space-y-2.5">
-                      <div className="grid gap-2 md:grid-cols-3">
-                        <input
-                          className="nf-input px-2.5 py-1 text-xs md:col-span-2"
-                          value={candTitle}
-                          onChange={(e) => setCandTitle(e.target.value)}
-                          placeholder="词条标题"
-                        />
-                        <select
-                          className="nf-input px-2 py-1 text-xs"
-                          value={candCategory}
-                          onChange={(e) => setCandCategory(e.target.value as LoreCategory)}
-                        >
-                          {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
-                            <option key={k} value={k}>{v}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="grid gap-2 md:grid-cols-2">
-                        <input
-                          className="nf-input px-2.5 py-1 text-xs"
-                          value={candKeysText}
-                          onChange={(e) => setCandKeysText(e.target.value)}
-                          placeholder="主触发词（逗号分隔）"
-                        />
-                        <input
-                          className="nf-input px-2.5 py-1 text-xs"
-                          value={candSecondaryKeysText}
-                          onChange={(e) => setCandSecondaryKeysText(e.target.value)}
-                          placeholder="辅助触发词（可选）"
-                        />
-                      </div>
+                      {isUpdate ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <Badge tone="info">增补提案</Badge>
+                            <span className="font-medium">
+                              目标词条：{cand.title}
+                            </span>
+                            {!targetEntry && (
+                              <Badge tone="danger">目标词条已删除</Badge>
+                            )}
+                          </div>
+                          <input
+                            className="nf-input w-full px-2.5 py-1 text-xs"
+                            value={candAppendKeysText}
+                            onChange={(e) => setCandAppendKeysText(e.target.value)}
+                            placeholder="拟追加的新触发词（逗号分隔，可选）"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <div className="grid gap-2 md:grid-cols-3">
+                            <input
+                              className="nf-input px-2.5 py-1 text-xs md:col-span-2"
+                              value={candTitle}
+                              onChange={(e) => setCandTitle(e.target.value)}
+                              placeholder="词条标题"
+                            />
+                            <select
+                              className="nf-input px-2 py-1 text-xs"
+                              value={candCategory}
+                              onChange={(e) => setCandCategory(e.target.value as LoreCategory)}
+                            >
+                              {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
+                                <option key={k} value={k}>{v}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="grid gap-2 md:grid-cols-2">
+                            <input
+                              className="nf-input px-2.5 py-1 text-xs"
+                              value={candKeysText}
+                              onChange={(e) => setCandKeysText(e.target.value)}
+                              placeholder="主触发词（逗号分隔）"
+                            />
+                            <input
+                              className="nf-input px-2.5 py-1 text-xs"
+                              value={candSecondaryKeysText}
+                              onChange={(e) => setCandSecondaryKeysText(e.target.value)}
+                              placeholder="辅助触发词（可选）"
+                            />
+                          </div>
+                        </>
+                      )}
                       <textarea
                         rows={3}
                         className="nf-input w-full p-2.5 text-xs leading-relaxed"
@@ -436,29 +566,35 @@ export function LorebookTab() {
                         placeholder="审核备注（可选）"
                       />
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex flex-wrap items-center gap-3" style={{ color: 'var(--text-secondary)' }}>
-                          <label className="flex items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              className="nf-checkbox"
-                              checked={candConstant}
-                              onChange={(e) => setCandConstant(e.target.checked)}
-                            />
-                            常驻规则
-                          </label>
-                          <label className="flex items-center gap-1.5">
-                            解锁章号
-                            <input
-                              type="number"
-                              min={0}
-                              className="nf-input font-mono-data w-14 px-2 py-0.5 text-xs"
-                              value={candUnlockedChapter}
-                              onChange={(e) =>
-                                setCandUnlockedChapter(Math.max(0, Number(e.target.value) || 0))
-                              }
-                            />
-                          </label>
-                        </div>
+                        {isUpdate ? (
+                          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            批准后将追加至现有词条末尾，不会覆盖原文。
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-3" style={{ color: 'var(--text-secondary)' }}>
+                            <label className="flex items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                className="nf-checkbox"
+                                checked={candConstant}
+                                onChange={(e) => setCandConstant(e.target.checked)}
+                              />
+                              常驻规则
+                            </label>
+                            <label className="flex items-center gap-1.5">
+                              解锁章号
+                              <input
+                                type="number"
+                                min={0}
+                                className="nf-input font-mono-data w-14 px-2 py-0.5 text-xs"
+                                value={candUnlockedChapter}
+                                onChange={(e) =>
+                                  setCandUnlockedChapter(Math.max(0, Number(e.target.value) || 0))
+                                }
+                              />
+                            </label>
+                          </div>
+                        )}
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
@@ -474,15 +610,16 @@ export function LorebookTab() {
                             className="nf-btn-ok inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
                           >
                             <Check size={11} />
-                            保存并批准入库
+                            {isUpdate ? '保存并批准增补' : '保存并批准入库'}
                           </button>
                         </div>
                       </div>
                     </div>
                   ) : (
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {isUpdate && <Badge tone="info">增补提案</Badge>}
                           <span className="text-[13px] font-medium">{cand.title}</span>
                           <Badge tone="neutral">{CATEGORY_LABELS[cand.category]}</Badge>
                           <span
@@ -491,20 +628,67 @@ export function LorebookTab() {
                           >
                             来源：第 {cand.sourceChapterIndex} 章
                           </span>
-                          {cand.status === 'approved' && <Badge tone="ok">已入库</Badge>}
+                          {hasSimilarityAlert && (
+                            <Badge
+                              tone="warn"
+                              data-testid={`lore-similarity-badge-${cand.title}`}
+                            >
+                              <AlertTriangle size={10} />
+                              疑似与{formatCornerQuotedTitle(cand.similarLoreTitle!)}重复（
+                              {Math.round((cand.similarityScore ?? 0) * 100)}%）
+                            </Badge>
+                          )}
+                          {isUpdate && cand.status === 'pending' && !targetEntry && (
+                            <Badge tone="danger">目标词条已删除</Badge>
+                          )}
+                          {cand.status === 'approved' && (
+                            <Badge tone="ok">
+                              {isUpdate
+                                ? '已增补'
+                                : wasMergedIntoFormal
+                                  ? '已并入'
+                                  : '已入库'}
+                            </Badge>
+                          )}
                           {cand.status === 'rejected' && <Badge tone="neutral">已驳回</Badge>}
                         </div>
-                        <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                          {cand.content}
+
+                        {isUpdate && targetEntry && (
+                          <div
+                            className="rounded px-2.5 py-1.5 text-[11px] leading-relaxed"
+                            style={{
+                              background: 'var(--bg-rail)',
+                              color: 'var(--text-muted)'
+                            }}
+                          >
+                            现有词条预览：{targetEntry.content.slice(0, 140)}
+                            {targetEntry.content.length > 140 ? '…' : ''}
+                          </div>
+                        )}
+
+                        <p
+                          className="rounded px-2.5 py-1.5 text-xs leading-relaxed"
+                          style={
+                            isUpdate
+                              ? {
+                                  background: 'var(--diff-add-bg)',
+                                  color: 'var(--diff-add-text)'
+                                }
+                              : { color: 'var(--text-secondary)', padding: 0 }
+                          }
+                        >
+                          {isUpdate ? `+ 拟增补：${cand.content}` : cand.content}
                         </p>
                         <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-                          触发词：{parseKeys(cand.keysJson).join('、') || cand.title}
-                          {cand.reviewNote ? ` · 备注：${cand.reviewNote}` : ''}
+                          {isUpdate
+                            ? `追加触发词：${appendKeys.length > 0 ? appendKeys.join('、') : '无新增'}`
+                            : `触发词：${parseKeys(cand.keysJson).join('、') || cand.title}`}
+                          {cand.reviewNote ? ` · ${isUpdate ? '原因/备注' : '备注'}：${cand.reviewNote}` : ''}
                         </div>
                       </div>
 
                       {cand.status === 'pending' && (
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             disabled={isBusy}
@@ -514,6 +698,26 @@ export function LorebookTab() {
                             <Pencil size={11} />
                             编辑
                           </button>
+                          {hasSimilarityAlert && cand.similarLoreId && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleReviewCandidate(
+                                  cand,
+                                  'approve',
+                                  false,
+                                  cand.similarLoreId!
+                                )
+                              }
+                              data-testid={`merge-lore-candidate-${cand.title}`}
+                              className="nf-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                              title={`将此候选细节直接追加至现有词条${formatCornerQuotedTitle(cand.similarLoreTitle!)}`}
+                            >
+                              <GitMerge size={11} />
+                              转为增补
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={isBusy}
@@ -526,13 +730,18 @@ export function LorebookTab() {
                           </button>
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || (isUpdate && !targetEntry)}
                             onClick={() => void handleReviewCandidate(cand, 'approve')}
                             data-testid={`approve-lore-candidate-${cand.title}`}
                             className="nf-btn-ok inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                            title={
+                              isUpdate && !targetEntry
+                                ? '目标正式词条已删除，请驳回此提案'
+                                : undefined
+                            }
                           >
                             <Check size={11} />
-                            批准入库
+                            {isUpdate ? '批准增补' : '批准入库'}
                           </button>
                         </div>
                       )}

@@ -3,6 +3,7 @@ import type {
   BookRepositoryPort,
   ClockPort,
   LlmClientPort,
+  LoreSimilarityPort,
   MemoryChunkBuilderPort,
   MemoryRetrieverPort
 } from '@main/domain/ports';
@@ -187,6 +188,7 @@ export class ChapterPipeline {
     deps: {
       retriever?: MemoryRetrieverPort | null;
       chunkBuilder?: MemoryChunkBuilderPort | null;
+      loreSimilarity?: LoreSimilarityPort | null;
       characterStateService?: CharacterStateService;
       clock?: ClockPort;
       sleep?: SleepFn;
@@ -202,6 +204,7 @@ export class ChapterPipeline {
     this.stateExtractor = new StateExtractor(llm, {
       characterStateService: this.stateService,
       chunkBuilder: deps.chunkBuilder,
+      loreSimilarity: deps.loreSimilarity,
       sleep: this.sleepFn
     });
   }

@@ -13,3 +13,7 @@ export {
   buildDraftCharaCardV2Object,
   type DraftCharaCardInput
 } from './characterCardBuilder';
+export {
+  auditBookConsistency,
+  type ConsistencyAuditInput
+} from './consistencyAuditor';

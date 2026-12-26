@@ -45,16 +45,19 @@ export function Badge({
   tone = 'neutral',
   dot = false,
   children,
-  className = ''
+  className = '',
+  'data-testid': dataTestId
 }: {
   tone?: Tone;
   dot?: boolean;
   children: React.ReactNode;
   className?: string;
+  'data-testid'?: string;
 }) {
   const s = TONE_STYLE[tone];
   return (
     <span
+      data-testid={dataTestId}
       className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-tight ${className}`}
       style={{ background: s.bg, color: s.color }}
     >

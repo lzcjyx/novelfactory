@@ -3,6 +3,7 @@ import type {
   BookRepositoryPort,
   ClockPort,
   LlmClientPort,
+  LoreSimilarityPort,
   MemoryChunkBuilderPort,
   MemoryRetrieverPort
 } from '@main/domain/ports';
@@ -39,6 +40,7 @@ export interface PipelineRunnerDeps {
   gateService?: BookGateService;
   retriever?: MemoryRetrieverPort | null;
   chunkBuilder?: MemoryChunkBuilderPort | null;
+  loreSimilarity?: LoreSimilarityPort | null;
   characterStateService?: CharacterStateService;
   clock?: ClockPort;
   getInterStageDelayMs?: () => number;
@@ -855,6 +857,7 @@ export class PipelineRunner {
     return new ChapterPipeline(this.deps.llm, {
       retriever: this.deps.retriever,
       chunkBuilder: this.deps.chunkBuilder,
+      loreSimilarity: this.deps.loreSimilarity,
       characterStateService: this.deps.characterStateService,
       clock: this.clock,
       sleep: this.sleepFn

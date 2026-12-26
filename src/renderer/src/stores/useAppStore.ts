@@ -75,6 +75,7 @@ interface AppState {
   isChecking: boolean;
   toasts: ToastItem[];
   showBookModal: boolean;
+  showImportModal: boolean;
   showExportModal: boolean;
   setActiveView: (view: WorkbenchView) => void;
   setTheme: (theme: ThemeMode) => void;
@@ -84,6 +85,7 @@ interface AppState {
   toggleStudioTree: () => void;
   toggleStudioInspector: () => void;
   setShowBookModal: (open: boolean) => void;
+  setShowImportModal: (open: boolean) => void;
   setShowExportModal: (open: boolean) => void;
   pushToast: (tone: ToastItem['tone'], message: string) => void;
   dismissToast: (id: string) => void;
@@ -106,6 +108,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   isChecking: false,
   toasts: [],
   showBookModal: false,
+  showImportModal: false,
   showExportModal: false,
   setActiveView: (activeView) => set({ activeView }),
   setTheme: (theme) => {
@@ -143,6 +146,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleStudioInspector: () =>
     set((s) => ({ studioShowInspector: !s.studioShowInspector })),
   setShowBookModal: (showBookModal) => set({ showBookModal }),
+  setShowImportModal: (showImportModal) => set({ showImportModal }),
   setShowExportModal: (showExportModal) => set({ showExportModal }),
   pushToast: (tone, message) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;

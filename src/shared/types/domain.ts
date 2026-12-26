@@ -56,6 +56,8 @@ export type LoreCategory =
 
 export type LoreCandidateStatus = 'pending' | 'approved' | 'rejected';
 
+export type LoreCandidateKind = 'new' | 'update';
+
 export type ReplanProposalStatus = 'pending' | 'partial' | 'applied' | 'rejected';
 
 export type ReplanItemDecision = 'pending' | 'applied' | 'rejected';
@@ -267,6 +269,13 @@ export interface LoreEntryRecord {
 
 export interface LoreCandidateRecord {
   id: string;
+  kind?: LoreCandidateKind;
+  targetLoreId?: string | null;
+  appendKeysJson?: string;
+  similarityScore?: number | null;
+  similarLoreId?: string | null;
+  similarLoreTitle?: string | null;
+  similarityModel?: string | null;
   category: LoreCategory;
   title: string;
   keysJson: string;
@@ -279,6 +288,111 @@ export interface LoreCandidateRecord {
   reviewNote: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface LoreSimilarityCheckResult {
+  mode: RetrievalMode;
+  checkedCount: number;
+  flaggedCount: number;
+  degraded?: boolean;
+  notice?: string;
+  candidates: LoreCandidateRecord[];
+}
+
+export type ConsistencyIssueKind =
+  | 'overdue_main_foreshadowing'
+  | 'dead_character_in_future_outline'
+  | 'missing_voice_sample'
+  | 'dead_lore_entry';
+
+export type ConsistencyIssueSeverity = 'critical' | 'warning' | 'info';
+
+export interface ConsistencyAuditIssue {
+  id: string;
+  kind: ConsistencyIssueKind;
+  severity: ConsistencyIssueSeverity;
+  title: string;
+  description: string;
+  suggestion: string;
+  chapterIndex?: number;
+  chapterId?: string;
+  volumeId?: string;
+  entityType: 'foreshadowing' | 'character' | 'lore' | 'chapter';
+  entityId: string;
+  excerpt?: string;
+}
+
+export interface ConsistencyAuditSummary {
+  totalIssues: number;
+  criticalCount: number;
+  warningCount: number;
+  infoCount: number;
+  overdueMainForeshadowingCount: number;
+  deadCharacterInOutlineCount: number;
+  missingVoiceSampleCount: number;
+  deadLoreEntryCount: number;
+}
+
+export interface ConsistencyAuditReport {
+  checkedAt: number;
+  latestChapterIndex: number;
+  currentVolumeIndex: number;
+  scannedChapters: number;
+  scannedCharacters: number;
+  scannedLoreEntries: number;
+  scannedForeshadowing: number;
+  summary: ConsistencyAuditSummary;
+  issues: ConsistencyAuditIssue[];
+}
+
+export type ImportSourceMode = 'auto' | 'chapters' | 'outline';
+
+export interface ImportTextFileInput {
+  fileName: string;
+  content: string;
+}
+
+export interface SelectedTextFile {
+  fileName: string;
+  content: string;
+  byteLength: number;
+}
+
+export interface ParsedImportChapter {
+  chapterIndex: number;
+  title: string;
+  contentMd: string;
+  wordCount: number;
+  sourceFileName: string;
+}
+
+export interface ImportPreviewResult {
+  detectedMode: 'chapters' | 'outline';
+  chapters: Array<{
+    chapterIndex: number;
+    title: string;
+    wordCount: number;
+    sourceFileName: string;
+    excerpt: string;
+  }>;
+  outlineWordCount: number;
+  totalWordCount: number;
+  truncatedForAnalysis: boolean;
+  warnings: string[];
+}
+
+export interface ReverseBookImportResult {
+  workspace: BookWorkspaceState;
+  detectedMode: 'chapters' | 'outline';
+  importedChapterCount: number;
+  draftCharacterCount: number;
+  loreCandidateCount: number;
+  timelineEventCount: number;
+  foreshadowingCount: number;
+  upcomingChapterCount: number;
+  truncatedForAnalysis: boolean;
+  warnings: string[];
+  costUsd: number;
 }
 
 export interface ReplanProposalForeshadowingAction {
@@ -664,6 +778,10 @@ export type NovelFactoryApi = {
     title?: string;
     defaultPath?: string;
   }) => Promise<{ canceled: boolean; path: string | null }>;
+  selectTextFiles: (input?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; files: SelectedTextFile[] }>;
   revealPath: (input: { path: string }) => Promise<{ ok: true }>;
   setWindowTheme: (input: { theme: 'dark' | 'light' }) => Promise<{ ok: true }>;
 
@@ -684,6 +802,27 @@ export type NovelFactoryApi = {
   }) => Promise<BookWorkspaceState>;
   openBook: (input: { bookId: string }) => Promise<BookWorkspaceState>;
   openExistingBook: (input: { path: string }) => Promise<BookWorkspaceState>;
+  previewBookImport: (input: {
+    files?: ImportTextFileInput[];
+    rawText?: string;
+    mode?: ImportSourceMode;
+  }) => Promise<ImportPreviewResult>;
+  importBookFromText: (input: {
+    title: string;
+    parentDir?: string;
+    genrePreset?: GenrePresetId;
+    povMode?: PovMode;
+    targetTotalWords?: number;
+    targetChapterWords?: number;
+    files?: ImportTextFileInput[];
+    rawText?: string;
+    mode?: ImportSourceMode;
+    upcomingChapterCount?: number;
+  }) => Promise<ReverseBookImportResult>;
+  auditConsistency: (input: {
+    bookId: string;
+    overdueChapterThreshold?: number;
+  }) => Promise<ConsistencyAuditReport>;
   getBookState: (input: { bookId: string }) => Promise<BookWorkspaceState>;
   updateBook: (input: {
     bookId: string;
@@ -925,10 +1064,12 @@ export type NovelFactoryApi = {
     bookId: string;
     candidateId: string;
     action: 'approve' | 'reject';
+    mergeIntoLoreId?: string;
     title?: string;
     category?: LoreCategory;
     keysJson?: string;
     secondaryKeysJson?: string;
+    appendKeysJson?: string;
     content?: string;
     constant?: boolean;
     selective?: boolean;
@@ -939,6 +1080,10 @@ export type NovelFactoryApi = {
     candidate: LoreCandidateRecord;
     loreEntry: LoreEntryRecord | null;
   }>;
+  checkLoreCandidateSimilarities: (input: {
+    bookId: string;
+    threshold?: number;
+  }) => Promise<LoreSimilarityCheckResult>;
   batchReviewLoreCandidates: (input: {
     bookId: string;
     candidateIds: string[];

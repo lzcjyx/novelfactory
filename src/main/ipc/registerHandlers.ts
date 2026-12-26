@@ -11,9 +11,11 @@ import {
   AgentRouteConfigSchema,
   ApproveMasterOutlineInputSchema,
   ApproveVolumeInputSchema,
+  AuditConsistencyInputSchema,
   BatchReviewLoreCandidatesInputSchema,
   ChapterIdInputSchema,
   CharacterIdInputSchema,
+  CheckLoreCandidateSimilaritiesInputSchema,
   CreateBookInputSchema,
   CreateChapterInputSchema,
   CreateVolumeInputSchema,
@@ -25,6 +27,7 @@ import {
   GenerateBlueprintInputSchema,
   GenerateReplanInputSchema,
   GenerateVolumeChaptersInputSchema,
+  ImportBookFromTextInputSchema,
   ImportV2JsonInputSchema,
   ImportV2PngInputSchema,
   ListChaptersByVolumeInputSchema,
@@ -37,6 +40,7 @@ import {
   PausePipelineInputSchema,
   PipelineListRunsSchema,
   PipelineRunLookupSchema,
+  PreviewBookImportInputSchema,
   PromoteCharacterDraftInputSchema,
   ProviderConfigInputSchema,
   ResolveReplanProposalInputSchema,
@@ -50,6 +54,7 @@ import {
   SavePricingInputSchema,
   SelectBookFileInputSchema,
   SelectFolderInputSchema,
+  SelectTextFilesInputSchema,
   SetDefaultBooksDirInputSchema,
   StartPipelineInputSchema,
   SwitchVersionInputSchema,
@@ -86,6 +91,13 @@ export interface IpcServices {
     title?: string;
     defaultPath?: string;
   }) => Promise<{ canceled: boolean; path: string | null }>;
+  selectTextFiles?: (options?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{
+    canceled: boolean;
+    files: Array<{ fileName: string; content: string; byteLength: number }>;
+  }>;
   revealPath?: (targetPath: string) => Promise<void> | void;
   setWindowTheme?: (theme: 'dark' | 'light') => void;
 }
@@ -196,6 +208,13 @@ export function registerIpcHandlers(services: IpcServices): void {
     }
     return services.selectBookFile(input);
   });
+  handleSafe(IPC_CHANNELS.DIALOG_SELECT_TEXT_FILES, async (payload) => {
+    const input = SelectTextFilesInputSchema.parse(payload);
+    if (!services.selectTextFiles) {
+      throw new Error('Text file picker dialog is not available in this environment.');
+    }
+    return services.selectTextFiles(input);
+  });
   handleSafe(IPC_CHANNELS.SHELL_REVEAL_PATH, async (payload) => {
     const input = RevealPathInputSchema.parse(payload);
     if (!requireWorkspace().isAllowedRevealPath(input.path)) {
@@ -225,6 +244,18 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.BOOK_OPEN_EXISTING, (payload) => {
     const input = OpenExistingBookInputSchema.parse(payload);
     return requireWorkspace().openExistingBook(input.path);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_PREVIEW_IMPORT, (payload) => {
+    const input = PreviewBookImportInputSchema.parse(payload);
+    return requireWorkspace().previewBookImport(input);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_IMPORT_REVERSE, (payload) => {
+    const input = ImportBookFromTextInputSchema.parse(payload);
+    return requireWorkspace().importBookFromText(input);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_AUDIT_CONSISTENCY, (payload) => {
+    const input = AuditConsistencyInputSchema.parse(payload);
+    return requireWorkspace().auditConsistency(input);
   });
   handleSafe(IPC_CHANNELS.BOOK_GET_STATE, (payload) => {
     const input = OpenBookInputSchema.parse(payload);
@@ -612,6 +643,11 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.LORE_CANDIDATE_BATCH_REVIEW, (payload) =>
     requireWorkspace().batchReviewLoreCandidates(
       BatchReviewLoreCandidatesInputSchema.parse(payload)
+    )
+  );
+  handleSafe(IPC_CHANNELS.LORE_CANDIDATE_CHECK_SIMILARITY, (payload) =>
+    requireWorkspace().checkLoreCandidateSimilarities(
+      CheckLoreCandidateSimilaritiesInputSchema.parse(payload)
     )
   );
   handleSafe(IPC_CHANNELS.REPLAN_GENERATE, (payload) =>

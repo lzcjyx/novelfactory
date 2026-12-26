@@ -482,3 +482,25 @@ export interface MemoryRetrievalResult {
 export interface MemoryRetrieverPort {
   retrieve(query: MemoryRetrievalQuery): Promise<MemoryRetrievalResult>;
 }
+
+export interface LoreSimilarityMatch {
+  loreId: string;
+  title: string;
+  score: number;
+  model: string;
+}
+
+export interface LoreSimilarityPort {
+  findSimilarFormalLore(
+    candidates: ReadonlyArray<{
+      title: string;
+      content: string;
+      keys?: readonly string[];
+    }>,
+    options?: {
+      threshold?: number;
+      embedMissingFormalLore?: boolean;
+      abortSignal?: AbortSignal;
+    }
+  ): Promise<Array<LoreSimilarityMatch | null>>;
+}

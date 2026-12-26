@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type {
   BookRepositoryPort,
   LlmClientPort,
+  LoreSimilarityMatch,
+  LoreSimilarityPort,
   MemoryChunkBuilderPort
 } from '@main/domain/ports';
 import {
@@ -55,6 +57,7 @@ export interface StateExtractorOutput {
   updatedForeshadowingCount: number;
   createdLoreCount: number;
   createdLoreCandidateCount: number;
+  createdLoreUpdateCandidateCount?: number;
   indexedChunkCount: number;
   arcSummaryCreated: ArcChunkSummaryRecord | null;
   volumeSummaryCreated: boolean;
@@ -138,7 +141,7 @@ function formatExistingLoreSummary(
   const lines: string[] = [];
   for (const { entry, keys } of formalEntries.slice(0, 60)) {
     const keyHint = keys.length > 0 ? `（关键词：${keys.slice(0, 4).join('/')}）` : '';
-    lines.push(`- [正式/${entry.category}] ${entry.title}${keyHint}`);
+    lines.push(`- [正式/${entry.category}] ${entry.title}${keyHint} [id=${entry.id}]`);
   }
 
   const candidateEntries = repo
@@ -148,7 +151,7 @@ function formatExistingLoreSummary(
         c.sourceChapterIndex === chapterIndex && c.sourceChapterId === chapterId;
       if (c.status === 'pending') return true;
       if (c.status === 'rejected' && sameChapter) return true;
-      if (c.status === 'approved') {
+      if (c.status === 'approved' && (c.kind ?? 'new') === 'new') {
         return !seenFormalKeys.has(normalizeLoreTitleKey(c.title));
       }
       return false;
@@ -170,8 +173,14 @@ function formatExistingLoreSummary(
   });
 
   for (const { candidate, keys, sameChapter } of candidateEntries.slice(0, 40)) {
-    const tag =
-      candidate.status === 'rejected'
+    const isUpdate = candidate.kind === 'update';
+    const tag = isUpdate
+      ? candidate.status === 'rejected'
+        ? '本章已驳回增补'
+        : sameChapter
+          ? '本章待审增补'
+          : '待审增补'
+      : candidate.status === 'rejected'
         ? '本章已驳回'
         : candidate.status === 'approved'
           ? '已批准'
@@ -193,6 +202,7 @@ export class StateExtractor {
     private readonly options: {
       characterStateService?: CharacterStateService;
       chunkBuilder?: MemoryChunkBuilderPort | null;
+      loreSimilarity?: LoreSimilarityPort | null;
       sleep?: SleepFn;
     } = {}
   ) {
@@ -537,6 +547,94 @@ export class StateExtractor {
       });
     }
 
+    // Async Mode A embedding cosine similarity check (gracefully returns nulls in Mode B).
+    let similarityMatches: Array<LoreSimilarityMatch | null> = pendingLoreCandidates.map(
+      () => null
+    );
+    if (this.options.loreSimilarity && pendingLoreCandidates.length > 0) {
+      similarityMatches = await this.options.loreSimilarity.findSimilarFormalLore(
+        pendingLoreCandidates.map((c) => ({
+          title: c.title,
+          content: c.content,
+          keys: c.keys
+        })),
+        {
+          abortSignal: input.abortSignal
+        }
+      );
+    }
+
+    // Prepare incremental lore update proposals (validated against formal lore inside TX too).
+    const formalLoreMapForPrep = new Map(
+      input.repo.listLoreEntries().map((entry) => [entry.id, entry])
+    );
+    const pendingUpdateByTargetId = new Map<
+      string,
+      {
+        id: string;
+        targetLoreId: string;
+        category: LoreCategory;
+        title: string;
+        appendKeys: string[];
+        contents: string[];
+        reasons: string[];
+      }
+    >();
+    const preSkippedUpdateReasons: string[] = [];
+
+    for (const upd of extraction.update_lore_candidates ?? []) {
+      const target = formalLoreMapForPrep.get(upd.target_lore_id);
+      if (!target) {
+        preSkippedUpdateReasons.push(
+          `忽略未知正式词条ID "${upd.target_lore_id}" 的增补提案`
+        );
+        continue;
+      }
+      const addition = upd.additional_content.trim();
+      if (!addition) {
+        continue;
+      }
+      const normalizedAdd = addition.replace(/\s+/g, '');
+      const normalizedExisting = target.content.replace(/\s+/g, '');
+      if (normalizedAdd && normalizedExisting.includes(normalizedAdd)) {
+        continue;
+      }
+      const existingKeys = new Set(
+        parseStringArraySafe(target.keysJson).map((k) => k.trim().toLowerCase())
+      );
+      const extraKeys = upd.new_keys
+        .map((k) => k.trim())
+        .filter((k) => k && !existingKeys.has(k.toLowerCase()));
+      const bucket = pendingUpdateByTargetId.get(target.id);
+      if (bucket) {
+        const seenContent = bucket.contents.some(
+          (c) => c.replace(/\s+/g, '') === normalizedAdd
+        );
+        if (!seenContent) {
+          bucket.contents.push(addition);
+        }
+        for (const k of extraKeys) {
+          if (!bucket.appendKeys.some((ek) => ek.toLowerCase() === k.toLowerCase())) {
+            bucket.appendKeys.push(k);
+          }
+        }
+        const cleanReason = upd.reason.trim();
+        if (cleanReason && !bucket.reasons.includes(cleanReason)) {
+          bucket.reasons.push(cleanReason);
+        }
+      } else {
+        pendingUpdateByTargetId.set(target.id, {
+          id: randomUUID(),
+          targetLoreId: target.id,
+          category: target.category,
+          title: target.title,
+          appendKeys: Array.from(new Set(extraKeys)),
+          contents: [addition],
+          reasons: upd.reason.trim() ? [upd.reason.trim()] : []
+        });
+      }
+    }
+
     // Abort guard right before synchronous atomic commit
     if (input.abortSignal?.aborted) {
       const err = new Error('Pipeline run aborted.');
@@ -546,7 +644,7 @@ export class StateExtractor {
 
     // 5. Commit EVERYTHING atomically in ONE SQLite transaction
     const wordCount = countProseWords(input.finalProse);
-    const skippedReferences: string[] = [];
+    const skippedReferences: string[] = [...preSkippedUpdateReasons];
 
     const committed = input.repo.transaction(() => {
       // Replace chapter-sourced snapshots and timeline events for idempotent re-extraction
@@ -893,21 +991,43 @@ export class StateExtractor {
         }
       }
 
-      // Queue new lore candidates into the human review zone (never auto-write formal lorebook).
-      // Preserve unreviewed same-chapter pending candidates across re-extraction so LLM variance
-      // cannot silently drop them; update matching titles in place and strictly enforce formal,
-      // approved, other-pending, and same-chapter-rejected dedupe INSIDE this transaction.
+      // Queue new lore candidates and incremental update proposals into the human review zone
+      // (never auto-write formal lorebook). Preserve unreviewed same-chapter pending candidates
+      // across re-extraction so LLM variance cannot silently drop them.
+      const formalLoreEntriesInTx = input.repo.listLoreEntries();
+      const formalLoreByIdInTx = new Map(formalLoreEntriesInTx.map((l) => [l.id, l]));
       const reservedLoreTitlesInTx = new Set(
-        input.repo.listLoreEntries().map((l) => normalizeLoreTitleKey(l.title))
+        formalLoreEntriesInTx.map((l) => normalizeLoreTitleKey(l.title))
       );
       const sameChapterPendingByKey = new Map<
         string,
         ReturnType<BookRepositoryPort['listLoreCandidates']>[number]
       >();
+      const sameChapterPendingUpdateByTargetId = new Map<
+        string,
+        ReturnType<BookRepositoryPort['listLoreCandidates']>[number]
+      >();
+      const sameChapterResolvedUpdateKeys = new Set<string>();
+
       for (const existingCandidate of input.repo.listLoreCandidates()) {
         const sameChapter =
           existingCandidate.sourceChapterIndex === input.chapter.chapterIndex &&
           existingCandidate.sourceChapterId === input.chapter.id;
+        if (existingCandidate.kind === 'update') {
+          if (sameChapter && existingCandidate.targetLoreId) {
+            if (existingCandidate.status === 'pending') {
+              sameChapterPendingUpdateByTargetId.set(
+                existingCandidate.targetLoreId,
+                existingCandidate
+              );
+            } else {
+              sameChapterResolvedUpdateKeys.add(
+                `${existingCandidate.targetLoreId}::${existingCandidate.content.replace(/\s+/g, '')}`
+              );
+            }
+          }
+          continue;
+        }
         const normalizedKey = normalizeLoreTitleKey(existingCandidate.title);
         if (
           existingCandidate.status === 'approved' ||
@@ -926,15 +1046,35 @@ export class StateExtractor {
       }
 
       let createdLoreCandidateCount = 0;
-      for (const candidate of pendingLoreCandidates) {
+      for (let idx = 0; idx < pendingLoreCandidates.length; idx += 1) {
+        const candidate = pendingLoreCandidates[idx]!;
+        const simMatch = similarityMatches[idx] ?? null;
         if (reservedLoreTitlesInTx.has(candidate.titleKey)) {
           continue;
         }
         reservedLoreTitlesInTx.add(candidate.titleKey);
         const existingPending = sameChapterPendingByKey.get(candidate.titleKey);
+        const simFields =
+          simMatch && formalLoreByIdInTx.has(simMatch.loreId)
+            ? {
+                similarityScore: simMatch.score,
+                similarLoreId: simMatch.loreId,
+                similarLoreTitle: simMatch.title,
+                similarityModel: simMatch.model
+              }
+            : {
+                similarityScore: null,
+                similarLoreId: null,
+                similarLoreTitle: null,
+                similarityModel: null
+              };
         if (existingPending) {
           input.repo.upsertLoreCandidate({
             id: existingPending.id,
+            kind: 'new',
+            targetLoreId: null,
+            appendKeysJson: '[]',
+            ...simFields,
             category: candidate.category,
             title: candidate.title,
             keysJson: JSON.stringify(candidate.keys),
@@ -950,6 +1090,10 @@ export class StateExtractor {
         }
         input.repo.upsertLoreCandidate({
           id: candidate.id,
+          kind: 'new',
+          targetLoreId: null,
+          appendKeysJson: '[]',
+          ...simFields,
           category: candidate.category,
           title: candidate.title,
           keysJson: JSON.stringify(candidate.keys),
@@ -962,6 +1106,68 @@ export class StateExtractor {
           reviewNote: ''
         });
         createdLoreCandidateCount += 1;
+      }
+
+      let createdLoreUpdateCandidateCount = 0;
+      for (const upd of pendingUpdateByTargetId.values()) {
+        const formalTarget = formalLoreByIdInTx.get(upd.targetLoreId);
+        if (!formalTarget) {
+          continue;
+        }
+        const mergedContent = upd.contents.join('\n');
+        const resolvedKey = `${upd.targetLoreId}::${mergedContent.replace(/\s+/g, '')}`;
+        if (sameChapterResolvedUpdateKeys.has(resolvedKey)) {
+          continue;
+        }
+        const reviewNote = upd.reasons.join('；');
+        const existingPendingUpdate = sameChapterPendingUpdateByTargetId.get(
+          upd.targetLoreId
+        );
+        if (existingPendingUpdate) {
+          input.repo.upsertLoreCandidate({
+            id: existingPendingUpdate.id,
+            kind: 'update',
+            targetLoreId: formalTarget.id,
+            appendKeysJson: JSON.stringify(upd.appendKeys),
+            similarityScore: null,
+            similarLoreId: null,
+            similarLoreTitle: null,
+            similarityModel: null,
+            category: formalTarget.category,
+            title: formalTarget.title,
+            keysJson: formalTarget.keysJson,
+            secondaryKeysJson: formalTarget.secondaryKeysJson,
+            content: mergedContent,
+            sourceChapterId: existingPendingUpdate.sourceChapterId,
+            sourceChapterIndex: existingPendingUpdate.sourceChapterIndex,
+            status: 'pending',
+            resolvedLoreId: null,
+            reviewNote: reviewNote || existingPendingUpdate.reviewNote
+          });
+          continue;
+        }
+        input.repo.upsertLoreCandidate({
+          id: upd.id,
+          kind: 'update',
+          targetLoreId: formalTarget.id,
+          appendKeysJson: JSON.stringify(upd.appendKeys),
+          similarityScore: null,
+          similarLoreId: null,
+          similarLoreTitle: null,
+          similarityModel: null,
+          category: formalTarget.category,
+          title: formalTarget.title,
+          keysJson: formalTarget.keysJson,
+          secondaryKeysJson: formalTarget.secondaryKeysJson,
+          content: mergedContent,
+          sourceChapterId: input.chapter.id,
+          sourceChapterIndex: input.chapter.chapterIndex,
+          status: 'pending',
+          resolvedLoreId: null,
+          reviewNote
+        });
+        createdLoreCandidateCount += 1;
+        createdLoreUpdateCandidateCount += 1;
       }
 
       // Memory chunks for chapter prose & summary
@@ -1029,6 +1235,7 @@ export class StateExtractor {
         updatedForeshadowingCount,
         createdLoreCount: 0,
         createdLoreCandidateCount,
+        createdLoreUpdateCandidateCount,
         indexedChunkCount,
         arcSummaryCreated,
         volumeSummaryCreated

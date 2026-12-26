@@ -1,10 +1,26 @@
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  statSync
+} from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { ClockPort, GlobalRepositoryPort } from '@main/domain/ports';
+import {
+  buildImportPreview,
+  parseManuscriptImportSource
+} from '@main/domain/import';
 import { LoreMatcher } from '@main/domain/memory/loreMatcher';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
 import { normalizeLoreTitleKey } from '@main/domain/pipeline';
+import { buildReverseImportPrompt } from '@main/domain/prompts';
+import {
+  auditBookConsistency,
+  buildDraftCharaCardV2Object
+} from '@main/domain/state';
 import { RollbackService } from '@main/domain/state/rollbackService';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import {
@@ -30,14 +46,19 @@ import {
 import type {
   BookIndexRecord,
   BookWorkspaceState,
+  ConsistencyAuditReport,
   EmbeddingBindingStatus,
+  ImportPreviewResult,
   LoreCandidateRecord,
   LoreCandidateStatus,
   LoreEntryRecord,
+  LoreSimilarityCheckResult,
   LoreTestMatchResult,
   ManuscriptExportResult,
+  MemoryChunkRecord,
   ModelBinding,
   ReplanProposalStatus,
+  ReverseBookImportResult,
   StorageInfo
 } from '@shared/types/domain';
 import {
@@ -45,16 +66,19 @@ import {
   resolveAiRuntimeSettings,
   supportsEmbeddings
 } from '@shared/contracts/ai';
-import type {
-  BatchReviewLoreCandidatesInput,
-  CreateBookInput,
-  GenerateReplanInput,
-  PipelineStreamEvent,
-  ResolveReplanProposalInput,
-  ReviewLoreCandidateInput,
-  UpsertCharacterInput,
-  UpsertForeshadowingInput,
-  UpsertLoreInput
+import {
+  ReverseBookImportResultSchema,
+  type BatchReviewLoreCandidatesInput,
+  type CreateBookInput,
+  type GenerateReplanInput,
+  type ImportBookFromTextInput,
+  type PipelineStreamEvent,
+  type PreviewBookImportInput,
+  type ResolveReplanProposalInput,
+  type ReviewLoreCandidateInput,
+  type UpsertCharacterInput,
+  type UpsertForeshadowingInput,
+  type UpsertLoreInput
 } from '@shared/contracts/pipeline';
 import { BookGateService } from './bookGateService';
 import { PipelineRunner } from './pipelineRunner';
@@ -738,6 +762,13 @@ export class BookWorkspaceManager {
     if (input.action === 'reject') {
       const rejected = ctx.repo.upsertLoreCandidate({
         id: existing.id,
+        kind: existing.kind ?? 'new',
+        targetLoreId: existing.targetLoreId ?? null,
+        appendKeysJson: existing.appendKeysJson ?? '[]',
+        similarityScore: existing.similarityScore ?? null,
+        similarLoreId: existing.similarLoreId ?? null,
+        similarLoreTitle: existing.similarLoreTitle ?? null,
+        similarityModel: existing.similarityModel ?? null,
         category: existing.category,
         title: existing.title,
         keysJson: existing.keysJson,
@@ -751,24 +782,6 @@ export class BookWorkspaceManager {
       });
       return { candidate: rejected, loreEntry: null };
     }
-
-    const finalTitle = (input.title ?? existing.title).trim();
-    const finalCategory = input.category ?? existing.category;
-    const finalKeysJson = input.keysJson ?? existing.keysJson;
-    const finalSecondaryKeysJson =
-      input.secondaryKeysJson ?? existing.secondaryKeysJson;
-    const finalContent = (input.content ?? existing.content).trim();
-    if (!finalTitle) {
-      throw new PipelineStateError('词条标题不能为空。');
-    }
-    if (!finalContent) {
-      throw new PipelineStateError('词条内容不能为空。');
-    }
-    const finalConstant = input.constant ?? false;
-    const finalSelective = input.selective ?? true;
-    const finalInsertionOrder = input.insertionOrder ?? 100;
-    const finalUnlockedChapterIndex =
-      input.unlockedChapterIndex ?? existing.sourceChapterIndex;
 
     const parseKeysSafe = (raw: string): string[] => {
       try {
@@ -791,6 +804,187 @@ export class BookWorkspaceManager {
         throw new PipelineStateError('关键词 JSON 格式无效。');
       }
     };
+
+    if (existing.kind === 'update' && !existing.targetLoreId && !input.mergeIntoLoreId) {
+      throw new PipelineStateError(
+        '目标正式词条不存在或已被删除，无法执行增补；请驳回该提案或手动新建词条。'
+      );
+    }
+
+    const mergeTargetLoreId =
+      existing.kind === 'update'
+        ? existing.targetLoreId ?? input.mergeIntoLoreId ?? null
+        : input.mergeIntoLoreId ?? null;
+
+    if (mergeTargetLoreId) {
+      const targetBefore = ctx.repo
+        .listLoreEntries()
+        .find((entry) => entry.id === mergeTargetLoreId);
+      if (!targetBefore) {
+        throw new PipelineStateError(
+          '目标正式词条不存在或已被删除，无法执行增补；请驳回该提案或改用新建入库。'
+        );
+      }
+      const additionContent = (input.content ?? existing.content).trim();
+      if (!additionContent) {
+        throw new PipelineStateError('增补内容不能为空。');
+      }
+      const extraKeysRaw =
+        input.appendKeysJson !== undefined
+          ? input.appendKeysJson
+          : existing.kind === 'update'
+            ? existing.appendKeysJson ?? '[]'
+            : input.keysJson ?? existing.keysJson;
+      const incomingExtraKeys = parseKeysSafe(extraKeysRaw);
+      const existingTargetKeys = parseKeysSafe(targetBefore.keysJson);
+      const mergedKeys = Array.from(
+        new Set([
+          ...existingTargetKeys,
+          ...incomingExtraKeys.filter(
+            (k) => !existingTargetKeys.some((ek) => ek.toLowerCase() === k.toLowerCase())
+          )
+        ])
+      );
+      const existingNorm = targetBefore.content.replace(/\s+/g, '');
+      const addNorm = additionContent.replace(/\s+/g, '');
+      const nextContent =
+        addNorm && existingNorm.includes(addNorm)
+          ? targetBefore.content
+          : `${targetBefore.content.trimEnd()}\n\n【补充·${
+              existing.sourceChapterIndex > 0
+                ? `第${existing.sourceChapterIndex}章`
+                : '人工审核'
+            }】\n${additionContent}`;
+
+      let nextMetaObj: Record<string, unknown> = {};
+      try {
+        const parsedMeta = JSON.parse(targetBefore.v2MetaJson || '{}');
+        if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+          nextMetaObj = parsedMeta as Record<string, unknown>;
+        }
+      } catch {
+        nextMetaObj = {};
+      }
+      const prevHistory = Array.isArray(nextMetaObj.appendHistory)
+        ? nextMetaObj.appendHistory.slice(-19)
+        : [];
+      nextMetaObj.appendHistory = [
+        ...prevHistory,
+        {
+          candidateId: existing.id,
+          sourceChapterIndex: existing.sourceChapterIndex,
+          at: this.clock.nowMs()
+        }
+      ];
+
+      const chunks = await ctx.retriever.prepareTextChunks({
+        sourceType: 'lore',
+        sourceId: targetBefore.id,
+        chapterIndex: targetBefore.unlockedChapterIndex,
+        text: `${targetBefore.title}\n${nextContent}`,
+        extraTerms: [
+          targetBefore.title,
+          ...mergedKeys,
+          ...parseKeysSafe(targetBefore.secondaryKeysJson)
+        ],
+        bestEffortEmbedding: true
+      });
+
+      return ctx.repo.transaction(() => {
+        const latestCand = ctx.repo.getLoreCandidate(existing.id);
+        if (!latestCand || latestCand.status !== 'pending') {
+          throw new PipelineStateError(
+            `词条候选${formatCornerQuotedTitle(existing.title)}状态已变更，请刷新后重试。`
+          );
+        }
+        const latestTarget = ctx.repo
+          .listLoreEntries()
+          .find((entry) => entry.id === mergeTargetLoreId);
+        if (!latestTarget) {
+          throw new PipelineStateError('目标正式词条不存在或已被删除，无法执行增补。');
+        }
+        const latestTargetKeys = parseKeysSafe(latestTarget.keysJson);
+        const finalMergedKeys = Array.from(
+          new Set([
+            ...latestTargetKeys,
+            ...incomingExtraKeys.filter(
+              (k) => !latestTargetKeys.some((ek) => ek.toLowerCase() === k.toLowerCase())
+            )
+          ])
+        );
+        const finalContent =
+          addNorm && latestTarget.content.replace(/\s+/g, '').includes(addNorm)
+            ? latestTarget.content
+            : `${latestTarget.content.trimEnd()}\n\n【补充·${
+                existing.sourceChapterIndex > 0
+                  ? `第${existing.sourceChapterIndex}章`
+                  : '人工审核'
+              }】\n${additionContent}`;
+        const updatedLore = ctx.repo.upsertLoreEntry({
+          ...latestTarget,
+          keysJson: JSON.stringify(finalMergedKeys),
+          content: finalContent,
+          tokenEstimate: estimateTokenCount(finalContent),
+          v2MetaJson: JSON.stringify(nextMetaObj)
+        });
+        if (chunks.length > 0 && updatedLore.enabled) {
+          ctx.repo.deleteMemoryChunksBySource('lore', updatedLore.id);
+          for (const chunk of chunks) {
+            ctx.repo.upsertMemoryChunk(chunk);
+          }
+        }
+        const mergedNoteBase = input.reviewNote?.trim() ?? existing.reviewNote;
+        const mergeSuffix =
+          existing.kind !== 'update'
+            ? `已并入${formatCornerQuotedTitle(updatedLore.title)}`
+            : '';
+        const finalReviewNote =
+          mergeSuffix && !mergedNoteBase.includes(mergeSuffix)
+            ? mergedNoteBase
+              ? `${mergedNoteBase} · ${mergeSuffix}`
+              : mergeSuffix
+            : mergedNoteBase;
+        const candidate = ctx.repo.upsertLoreCandidate({
+          id: existing.id,
+          kind: existing.kind ?? 'new',
+          targetLoreId: existing.targetLoreId ?? updatedLore.id,
+          appendKeysJson: JSON.stringify(incomingExtraKeys),
+          similarityScore: existing.similarityScore ?? null,
+          similarLoreId: existing.similarLoreId ?? null,
+          similarLoreTitle: existing.similarLoreTitle ?? null,
+          similarityModel: existing.similarityModel ?? null,
+          category: existing.kind === 'update' ? updatedLore.category : existing.category,
+          title: existing.kind === 'update' ? updatedLore.title : existing.title,
+          keysJson: existing.keysJson,
+          secondaryKeysJson: existing.secondaryKeysJson,
+          content: additionContent,
+          sourceChapterId: existing.sourceChapterId,
+          sourceChapterIndex: existing.sourceChapterIndex,
+          status: 'approved',
+          resolvedLoreId: updatedLore.id,
+          reviewNote: finalReviewNote
+        });
+        return { candidate, loreEntry: updatedLore };
+      });
+    }
+
+    const finalTitle = (input.title ?? existing.title).trim();
+    const finalCategory = input.category ?? existing.category;
+    const finalKeysJson = input.keysJson ?? existing.keysJson;
+    const finalSecondaryKeysJson =
+      input.secondaryKeysJson ?? existing.secondaryKeysJson;
+    const finalContent = (input.content ?? existing.content).trim();
+    if (!finalTitle) {
+      throw new PipelineStateError('词条标题不能为空。');
+    }
+    if (!finalContent) {
+      throw new PipelineStateError('词条内容不能为空。');
+    }
+    const finalConstant = input.constant ?? false;
+    const finalSelective = input.selective ?? true;
+    const finalInsertionOrder = input.insertionOrder ?? 100;
+    const finalUnlockedChapterIndex =
+      input.unlockedChapterIndex ?? existing.sourceChapterIndex;
 
     const primaryKeys = parseKeysSafe(finalKeysJson);
     const secondaryKeys = parseKeysSafe(finalSecondaryKeysJson);
@@ -866,6 +1060,13 @@ export class BookWorkspaceManager {
 
       const candidate = ctx.repo.upsertLoreCandidate({
         id: existing.id,
+        kind: existing.kind ?? 'new',
+        targetLoreId: existing.targetLoreId ?? null,
+        appendKeysJson: existing.appendKeysJson ?? '[]',
+        similarityScore: existing.similarityScore ?? null,
+        similarLoreId: existing.similarLoreId ?? null,
+        similarLoreTitle: existing.similarLoreTitle ?? null,
+        similarityModel: existing.similarityModel ?? null,
         category: finalCategory,
         title: finalTitle,
         keysJson: loreEntry.keysJson,
@@ -882,11 +1083,120 @@ export class BookWorkspaceManager {
     });
   }
 
+  async checkLoreCandidateSimilarities(input: {
+    bookId: string;
+    threshold?: number;
+  }): Promise<LoreSimilarityCheckResult> {
+    const ctx = this.ensureOpened(input.bookId);
+    if (!ctx.retriever.hasEmbeddingClient()) {
+      return {
+        mode: 'fts_fallback',
+        checkedCount: 0,
+        flaggedCount: 0,
+        notice: '当前未启用 Embedding（Mode B），已跳过语义相似度去重检测；审核主流程不受影响。',
+        candidates: ctx.repo.listLoreCandidates()
+      };
+    }
+
+    const pendingNew = ctx.repo
+      .listLoreCandidates('pending')
+      .filter((c) => (c.kind ?? 'new') === 'new');
+
+    if (pendingNew.length === 0) {
+      return {
+        mode: 'hybrid',
+        checkedCount: 0,
+        flaggedCount: 0,
+        notice: '当前没有待审核的新增候选词条。',
+        candidates: ctx.repo.listLoreCandidates()
+      };
+    }
+
+    const parseKeysSafe = (raw: string): string[] => {
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === 'string')
+          : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const simResult = await ctx.retriever.checkSimilarFormalLore(
+      pendingNew.map((c) => ({
+        title: c.title,
+        content: c.content,
+        keys: parseKeysSafe(c.keysJson)
+      })),
+      {
+        threshold: input.threshold,
+        embedMissingFormalLore: true
+      }
+    );
+
+    if (simResult.degraded) {
+      const enabledLoreIds = new Set(
+        ctx.repo.listLoreEntries().filter((e) => e.enabled).map((e) => e.id)
+      );
+      const retainedFlags = pendingNew.filter(
+        (c) =>
+          c.similarityScore !== null &&
+          c.similarityScore !== undefined &&
+          c.similarLoreId &&
+          enabledLoreIds.has(c.similarLoreId)
+      ).length;
+      return {
+        mode: 'hybrid',
+        degraded: true,
+        checkedCount: 0,
+        flaggedCount: retainedFlags,
+        notice: `Embedding 语义查重调用失败，已安全降级并保留原有查重标记${simResult.reason ? `（${simResult.reason}）` : ''}；审核主流程不受影响。`,
+        candidates: ctx.repo.listLoreCandidates()
+      };
+    }
+
+    let flaggedCount = 0;
+    ctx.repo.transaction(() => {
+      for (let i = 0; i < pendingNew.length; i += 1) {
+        const cand = pendingNew[i]!;
+        const latest = ctx.repo.getLoreCandidate(cand.id);
+        if (!latest || latest.status !== 'pending' || (latest.kind ?? 'new') !== 'new') {
+          continue;
+        }
+        const match = simResult.matches[i] ?? null;
+        if (match) {
+          flaggedCount += 1;
+        }
+        ctx.repo.upsertLoreCandidate({
+          ...latest,
+          similarityScore: match ? match.score : null,
+          similarLoreId: match ? match.loreId : null,
+          similarLoreTitle: match ? match.title : null,
+          similarityModel: match ? match.model : null
+        });
+      }
+    });
+
+    return {
+      mode: 'hybrid',
+      degraded: false,
+      checkedCount: pendingNew.length,
+      flaggedCount,
+      notice:
+        flaggedCount > 0
+          ? `已完成语义查重，发现 ${flaggedCount} 条候选疑似与正式词条重复。`
+          : `已完成语义查重（检测 ${pendingNew.length} 条），未发现高相似度重复词条。`,
+      candidates: ctx.repo.listLoreCandidates()
+    };
+  }
+
   async batchReviewLoreCandidates(input: BatchReviewLoreCandidatesInput): Promise<{
     reviewedCount: number;
     createdLoreCount: number;
     skipped: Array<{ candidateId: string; reason: string }>;
   }> {
+    const ctx = this.ensureOpened(input.bookId);
     const uniqueIds = Array.from(new Set(input.candidateIds));
     let reviewedCount = 0;
     let createdLoreCount = 0;
@@ -894,6 +1204,29 @@ export class BookWorkspaceManager {
 
     for (const candidateId of uniqueIds) {
       try {
+        if (input.action === 'approve') {
+          const existing = ctx.repo.getLoreCandidate(candidateId);
+          if (
+            existing &&
+            existing.status === 'pending' &&
+            (existing.kind ?? 'new') === 'new' &&
+            existing.similarityScore !== null &&
+            existing.similarityScore !== undefined &&
+            existing.similarLoreId &&
+            existing.similarLoreTitle
+          ) {
+            const targetStillActive = ctx.repo
+              .listLoreEntries()
+              .some((e) => e.id === existing.similarLoreId && e.enabled);
+            if (targetStillActive) {
+              skipped.push({
+                candidateId,
+                reason: `疑似与${formatCornerQuotedTitle(existing.similarLoreTitle)}重复（${Math.round(existing.similarityScore * 100)}%），请单独审核或转为增补。`
+              });
+              continue;
+            }
+          }
+        }
         const res = await this.reviewLoreCandidate({
           bookId: input.bookId,
           candidateId,
@@ -901,7 +1234,7 @@ export class BookWorkspaceManager {
           reviewNote: input.reviewNote
         });
         reviewedCount += 1;
-        if (res.loreEntry) {
+        if (res.loreEntry && (res.candidate.kind ?? 'new') === 'new') {
           createdLoreCount += 1;
         }
       } catch (err) {
@@ -913,6 +1246,479 @@ export class BookWorkspaceManager {
     }
 
     return { reviewedCount, createdLoreCount, skipped };
+  }
+
+  auditConsistency(input: {
+    bookId: string;
+    overdueChapterThreshold?: number;
+  }): ConsistencyAuditReport {
+    const ctx = this.ensureOpened(input.bookId);
+    const characters = ctx.repo.listCharacters();
+    const snapshots = characters.flatMap((c) => ctx.repo.listCharacterSnapshots(c.id));
+    return auditBookConsistency({
+      volumes: ctx.repo.listVolumes(input.bookId),
+      chapters: ctx.repo.listChaptersByBook(input.bookId),
+      characters,
+      snapshots,
+      loreEntries: ctx.repo.listLoreEntries(),
+      foreshadowing: ctx.repo.listForeshadowing(),
+      overdueChapterThreshold: input.overdueChapterThreshold,
+      nowMs: this.clock.nowMs()
+    });
+  }
+
+  previewBookImport(input: PreviewBookImportInput): ImportPreviewResult {
+    const parsed = parseManuscriptImportSource(input);
+    return buildImportPreview(parsed);
+  }
+
+  async importBookFromText(
+    input: ImportBookFromTextInput
+  ): Promise<ReverseBookImportResult> {
+    const parsed = parseManuscriptImportSource({
+      files: input.files,
+      rawText: input.rawText,
+      mode: input.mode
+    });
+    const rootDir = input.parentDir
+      ? validateAndEnsureWritableDir(input.parentDir)
+      : validateAndEnsureWritableDir(this.getDefaultBooksRootDir());
+
+    const importedChapterCount = parsed.chapters.length;
+    const nextChapterIndex = importedChapterCount + 1;
+    const upcomingTargetCount = input.upcomingChapterCount;
+
+    const prompt = buildReverseImportPrompt({
+      bookTitle: input.title,
+      genrePreset: input.genrePreset,
+      povMode: input.povMode,
+      targetTotalWords: input.targetTotalWords,
+      targetChapterWords: input.targetChapterWords,
+      detectedMode: parsed.detectedMode,
+      importedChapterCount,
+      nextChapterIndex,
+      upcomingChapterCount: upcomingTargetCount,
+      sourceContent: parsed.analysisText
+    });
+
+    // Strictly run LLM reverse extraction BEFORE creating any folder/SQLite file on disk
+    // so failed extraction never leaves orphan directories or pollutes existing books.
+    const extractRes = await this.deps.modelRouter.generateStructuredJsonForRole(
+      'architect',
+      {
+        systemPrompt: prompt.systemPrompt,
+        userPrompt: prompt.userPrompt,
+        schema: ReverseBookImportResultSchema,
+        schemaName: 'reverse_book_import_blueprint',
+        schemaDescription:
+          'Reverse-extracted world rules, draft characters, pending lore candidates, timeline events, foreshadowing, and upcoming chapter outlines.',
+        metadata: {
+          agentRole: 'architect'
+        }
+      }
+    );
+
+    const payload = extractRes.data;
+    const bookId = randomUUID();
+    const slug = buildBookSlug(input.title, bookId);
+    const bookDir = join(rootDir, slug);
+    const dbPath = join(bookDir, 'novel.sqlite');
+
+    let db: SqliteDatabase | null = null;
+    let dirCreated = false;
+    let committedToIndex = false;
+
+    try {
+      dirCreated = !existsSync(bookDir);
+      mkdirSync(bookDir, { recursive: true });
+      db = openSqliteDatabase(dbPath);
+      runSqliteMigrations(db, BOOK_MIGRATIONS);
+      const repo = new BookRepository(db, this.clock);
+      const retriever = new HybridRetriever(repo);
+      this.refreshEmbeddingClient(retriever);
+
+      const summaryByChapterIndex = new Map<number, string>();
+      for (const s of payload.chapter_summaries) {
+        if (!summaryByChapterIndex.has(s.chapter_index)) {
+          summaryByChapterIndex.set(s.chapter_index, s.summary_short.trim());
+        }
+      }
+
+      const entityTerms = payload.characters.flatMap((c) => [
+        c.name.trim(),
+        ...c.aliases.map((a) => a.trim())
+      ]).filter(Boolean);
+
+      // Prepare retrieval chunks asynchronously before the atomic commit transaction.
+      const preparedChapterIds = parsed.chapters.map(() => randomUUID());
+      const chunksToInsert: MemoryChunkRecord[] = [];
+      for (let i = 0; i < parsed.chapters.length; i += 1) {
+        const ch = parsed.chapters[i]!;
+        const chId = preparedChapterIds[i]!;
+        const proseChunks = await retriever.prepareTextChunks({
+          sourceType: 'chapter_prose',
+          sourceId: chId,
+          chapterIndex: ch.chapterIndex,
+          text: ch.contentMd,
+          extraTerms: entityTerms,
+          bestEffortEmbedding: true
+        });
+        chunksToInsert.push(...proseChunks);
+        const summaryText = summaryByChapterIndex.get(ch.chapterIndex);
+        if (summaryText) {
+          const sumChunks = await retriever.prepareTextChunks({
+            sourceType: 'chapter_summary',
+            sourceId: chId,
+            chapterIndex: ch.chapterIndex,
+            text: summaryText,
+            extraTerms: entityTerms,
+            bestEffortEmbedding: true
+          });
+          chunksToInsert.push(...sumChunks);
+        }
+      }
+
+      const counts = repo.transaction(() => {
+        repo.createBook({
+          id: bookId,
+          title: input.title,
+          genrePreset: input.genrePreset,
+          povMode: input.povMode,
+          targetTotalWords: input.targetTotalWords,
+          targetChapterWords: input.targetChapterWords,
+          worldRulesJson: JSON.stringify(payload.world_rules),
+          masterOutlineJson: JSON.stringify(payload.master_outline),
+          masterOutlineStatus: 'draft',
+          styleProfileJson: JSON.stringify({})
+        });
+
+        const firstPlanVol = payload.master_outline.volumes[0];
+        const plannedUpcoming = payload.upcoming_chapters.slice(
+          0,
+          Math.max(0, upcomingTargetCount)
+        );
+        const volumeOutlinePayload = {
+          ...(firstPlanVol ?? {}),
+          chapters: plannedUpcoming.map((item, i) => ({
+            chapter_index: nextChapterIndex + i,
+            title: item.title,
+            outline_brief: item.outline_brief,
+            featured_character_names: item.featured_character_names,
+            chapter_hook: item.chapter_hook,
+            foreshadowing_actions: []
+          }))
+        };
+        const volumeId = randomUUID();
+        repo.createVolume({
+          id: volumeId,
+          bookId,
+          volumeIndex: 1,
+          title: payload.volume_title.trim() || firstPlanVol?.title || '第一卷',
+          arcGoal: payload.volume_arc_goal.trim() || firstPlanVol?.arc_goal || '',
+          outlineJson: JSON.stringify(volumeOutlinePayload),
+          outlineStatus: 'draft',
+          summaryText: '',
+          budgetLimitUsd: null
+        });
+
+        // 1. Imported canonical chapters (marked finalized so continuation & audit work immediately)
+        const chapterIdByIndex = new Map<number, string>();
+        let importedWordsTotal = 0;
+        for (let i = 0; i < parsed.chapters.length; i += 1) {
+          const ch = parsed.chapters[i]!;
+          const chId = preparedChapterIds[i]!;
+          const versionId = randomUUID();
+          const summaryShort = summaryByChapterIndex.get(ch.chapterIndex) ?? '';
+          repo.createChapter({
+            id: chId,
+            volumeId,
+            chapterIndex: ch.chapterIndex,
+            title: ch.title,
+            outlineBrief: summaryShort || `导入自 ${ch.sourceFileName}`,
+            beatsJson: '[]',
+            activeVersionId: null,
+            status: 'finalized',
+            summaryShort,
+            wordCount: ch.wordCount
+          });
+          repo.createChapterVersion({
+            id: versionId,
+            chapterId: chId,
+            source: 'human_edit',
+            contentMd: ch.contentMd,
+            contextManifestJson: '{}',
+            criticReportJson: null,
+            modelUsed: 'imported',
+            tokenUsageJson: JSON.stringify({
+              promptTokens: 0,
+              completionTokens: 0,
+              reasoningTokens: 0,
+              cachedTokens: 0,
+              totalTokens: 0
+            })
+          });
+          repo.setActiveChapterVersion(chId, versionId);
+          chapterIdByIndex.set(ch.chapterIndex, chId);
+          importedWordsTotal += ch.wordCount;
+        }
+
+        // 2. Subsequent planned unwritten chapters (strictly after last imported chapter)
+        let upcomingChapterCount = 0;
+        for (let i = 0; i < plannedUpcoming.length; i += 1) {
+          const item = plannedUpcoming[i]!;
+          const assignedIndex = nextChapterIndex + i;
+          repo.createChapter({
+            id: randomUUID(),
+            volumeId,
+            chapterIndex: assignedIndex,
+            title: item.title,
+            outlineBrief: item.outline_brief,
+            beatsJson: '[]',
+            activeVersionId: null,
+            status: 'planned',
+            summaryShort: '',
+            wordCount: 0
+          });
+          upcomingChapterCount += 1;
+        }
+
+        // 3. Characters saved strictly as draft cards for human review
+        const charIdByName = new Map<string, string>();
+        let draftCharacterCount = 0;
+        const snapshotEffectiveIndex = importedChapterCount;
+        for (const ch of payload.characters) {
+          const nameKey = ch.name.trim().toLowerCase();
+          if (!nameKey || charIdByName.has(nameKey)) {
+            continue;
+          }
+          const charId = randomUUID();
+          const cleanAliases = Array.from(
+            new Set(
+              ch.aliases
+                .map((a) => a.trim())
+                .filter((a) => a && a.toLowerCase() !== nameKey)
+            )
+          );
+          const v2Card = buildDraftCharaCardV2Object({
+            name: ch.name.trim(),
+            aliases: cleanAliases,
+            roleTier: ch.role_tier,
+            description: ch.description,
+            personality: ch.personality,
+            speechStyle: ch.speech_style,
+            arcGoal: ch.arc_goal,
+            sourceChapterIndex: snapshotEffectiveIndex,
+            autoExtracted: true
+          });
+          repo.upsertCharacter({
+            id: charId,
+            name: ch.name.trim(),
+            aliasesJson: JSON.stringify(cleanAliases),
+            roleTier: ch.role_tier,
+            coreCardV2Json: JSON.stringify(v2Card),
+            avatarPng: null,
+            arcPlanJson: JSON.stringify({
+              importedReverse: true,
+              arcGoal: ch.arc_goal
+            }),
+            isActive: true,
+            isDraft: true,
+            sourceChapterIndex: snapshotEffectiveIndex
+          });
+          charIdByName.set(nameKey, charId);
+          for (const alias of cleanAliases) {
+            const aliasKey = alias.toLowerCase();
+            if (!charIdByName.has(aliasKey)) {
+              charIdByName.set(aliasKey, charId);
+            }
+          }
+          repo.upsertCharacterSnapshot({
+            id: randomUUID(),
+            characterId: charId,
+            effectiveChapterIndex: snapshotEffectiveIndex,
+            location: ch.initial_location.trim(),
+            powerRealm: ch.initial_power_realm.trim(),
+            physicalMentalStatus: ch.physical_mental_status.trim(),
+            inventoryJson: JSON.stringify(
+              ch.inventory.map((i) => i.trim()).filter(Boolean)
+            ),
+            relationshipsJson: '[]',
+            knownSecretsJson: JSON.stringify(
+              ch.known_secrets.map((s) => s.trim()).filter(Boolean)
+            ),
+            isAlive: ch.is_alive,
+            sourceChapterId:
+              snapshotEffectiveIndex > 0
+                ? chapterIdByIndex.get(snapshotEffectiveIndex) ?? null
+                : null
+          });
+          draftCharacterCount += 1;
+        }
+
+        // 4. Lore items queued strictly into lore_candidates (pending human review)
+        const seenLoreKeys = new Set<string>();
+        let loreCandidateCount = 0;
+        for (const item of payload.lore_candidates) {
+          const normKey = normalizeLoreTitleKey(item.title);
+          if (!normKey || seenLoreKeys.has(normKey)) {
+            continue;
+          }
+          seenLoreKeys.add(normKey);
+          const boundedChapter =
+            importedChapterCount > 0
+              ? Math.max(0, Math.min(importedChapterCount, item.source_chapter_index))
+              : 0;
+          const cleanKeys = Array.from(
+            new Set(
+              (item.keys.length > 0 ? item.keys : [item.title])
+                .map((k) => k.trim())
+                .filter(Boolean)
+            )
+          );
+          repo.upsertLoreCandidate({
+            id: randomUUID(),
+            kind: 'new',
+            targetLoreId: null,
+            appendKeysJson: '[]',
+            similarityScore: null,
+            similarLoreId: null,
+            similarLoreTitle: null,
+            similarityModel: null,
+            category: item.category,
+            title: item.title.trim(),
+            keysJson: JSON.stringify(cleanKeys),
+            secondaryKeysJson: '[]',
+            content: item.content.trim(),
+            sourceChapterId:
+              boundedChapter > 0 ? chapterIdByIndex.get(boundedChapter) ?? null : null,
+            sourceChapterIndex: boundedChapter,
+            status: 'pending',
+            resolvedLoreId: null,
+            reviewNote: '逆向建书导入，待人工审核入库'
+          });
+          loreCandidateCount += 1;
+        }
+
+        // 5. Timeline events
+        let timelineEventCount = 0;
+        for (const evt of payload.timeline_events) {
+          const participants = Array.from(
+            new Set(
+              evt.participant_names
+                .map((name) => charIdByName.get(name.trim().toLowerCase()))
+                .filter((id): id is string => Boolean(id))
+            )
+          );
+          const boundedEvtChapter =
+            importedChapterCount > 0
+              ? Math.max(1, Math.min(importedChapterCount, evt.chapter_index))
+              : Math.max(1, evt.chapter_index);
+          repo.createTimelineEvent({
+            id: randomUUID(),
+            chapterIndex: boundedEvtChapter,
+            storyTimeLabel: evt.story_time_label.trim() || '开篇',
+            location: evt.location.trim(),
+            eventSummary: evt.event_summary.trim(),
+            participantsJson: JSON.stringify(participants)
+          });
+          timelineEventCount += 1;
+        }
+
+        // 6. Foreshadowing
+        let foreshadowingCount = 0;
+        for (const item of payload.foreshadowing) {
+          const relatedIds = Array.from(
+            new Set(
+              item.related_character_names
+                .map((name) => charIdByName.get(name.trim().toLowerCase()))
+                .filter((id): id is string => Boolean(id))
+            )
+          );
+          const planted =
+            importedChapterCount > 0
+              ? Math.max(1, Math.min(importedChapterCount, item.planted_chapter_index))
+              : Math.max(1, item.planted_chapter_index);
+          repo.upsertForeshadowing({
+            id: randomUUID(),
+            title: item.title.trim(),
+            description: item.description.trim(),
+            importance: item.importance,
+            plantedChapterIndex: planted,
+            targetResolveVolume: item.target_resolve_volume ?? null,
+            resolvedChapterIndex: null,
+            status: 'open',
+            relatedCharacterIdsJson: JSON.stringify(relatedIds),
+            lastReferencedChapter: planted
+          });
+          foreshadowingCount += 1;
+        }
+
+        // 7. Retrieval memory chunks for imported chapters
+        for (const chunk of chunksToInsert) {
+          repo.upsertMemoryChunk(chunk);
+        }
+
+        return {
+          importedWordsTotal,
+          draftCharacterCount,
+          loreCandidateCount,
+          timelineEventCount,
+          foreshadowingCount,
+          upcomingChapterCount
+        };
+      });
+
+      const now = this.clock.nowMs();
+      this.deps.globalRepo.upsertBookIndex({
+        id: bookId,
+        title: input.title,
+        slug,
+        dbPath,
+        genrePreset: input.genrePreset,
+        targetTotalWords: input.targetTotalWords,
+        wordCount: counts.importedWordsTotal,
+        lastOpenedAt: now,
+        createdAt: now,
+        updatedAt: now
+      });
+
+      const ctx = this.registerContext(bookId, dbPath, db, repo);
+      const workspace = this.readWorkspaceState(ctx);
+      committedToIndex = true;
+      return {
+        workspace,
+        detectedMode: parsed.detectedMode,
+        importedChapterCount,
+        draftCharacterCount: counts.draftCharacterCount,
+        loreCandidateCount: counts.loreCandidateCount,
+        timelineEventCount: counts.timelineEventCount,
+        foreshadowingCount: counts.foreshadowingCount,
+        upcomingChapterCount: counts.upcomingChapterCount,
+        truncatedForAnalysis: parsed.truncatedForAnalysis,
+        warnings: parsed.warnings,
+        costUsd: extractRes.costUsd
+      };
+    } catch (error) {
+      if (!committedToIndex) {
+        this.opened.delete(bookId);
+        try {
+          this.deps.globalRepo.deleteBookIndex(bookId);
+        } catch {
+          // ignore cleanup failure
+        }
+        if (db?.open) {
+          db.close();
+        }
+        if (dirCreated) {
+          try {
+            rmSync(bookDir, { recursive: true, force: true });
+          } catch {
+            // ignore cleanup failure
+          }
+        }
+      }
+      throw error;
+    }
   }
 
   async generateReplanProposal(input: GenerateReplanInput) {
@@ -1160,6 +1966,7 @@ export class BookWorkspaceManager {
       gateService,
       retriever,
       chunkBuilder: retriever,
+      loreSimilarity: retriever,
       clock: this.clock,
       getInterStageDelayMs: () =>
         resolveAiRuntimeSettings(

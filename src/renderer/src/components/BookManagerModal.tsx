@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BookPlus, Copy, FolderOpen, FolderSearch, X } from 'lucide-react';
+import { BookPlus, Copy, FilePlus2, FolderOpen, FolderSearch, X } from 'lucide-react';
 import { DEFAULT_TARGET_CHAPTER_WORDS, GENRE_PRESETS } from '@shared/presets/genres';
 import type { GenrePresetId, PovMode } from '@shared/types/domain';
 import { useAppStore } from '@renderer/stores/useAppStore';
@@ -21,6 +21,7 @@ const POV_OPTIONS: ReadonlyArray<{ id: PovMode; label: string }> = [
 export function BookManagerModal() {
   const showBookModal = useAppStore((s) => s.showBookModal);
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
+  const setShowImportModal = useAppStore((s) => s.setShowImportModal);
   const pushToast = useAppStore((s) => s.pushToast);
   const setActiveView = useAppStore((s) => s.setActiveView);
 
@@ -174,17 +175,32 @@ export function BookManagerModal() {
                 {books.length} 本
               </span>
             </div>
-            <button
-              type="button"
-              disabled={isImporting}
-              onClick={() => void handleOpenExistingBook()}
-              data-testid="open-existing-book-btn"
-              className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11px]"
-              title="从本地磁盘导入已有的 novel.sqlite 小说项目"
-            >
-              <FolderSearch size={12} />
-              {isImporting ? '打开中…' : '导入已有'}
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBookModal(false);
+                  setShowImportModal(true);
+                }}
+                data-testid="open-reverse-import-btn"
+                className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                title="从已有 .md / .txt 正文或大纲逆向拆解并创建新书"
+              >
+                <FilePlus2 size={12} />
+                逆向导入
+              </button>
+              <button
+                type="button"
+                disabled={isImporting}
+                onClick={() => void handleOpenExistingBook()}
+                data-testid="open-existing-book-btn"
+                className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                title="从本地磁盘导入已有的 novel.sqlite 小说项目"
+              >
+                <FolderSearch size={12} />
+                {isImporting ? '打开中…' : '导入已有'}
+              </button>
+            </div>
           </div>
 
           <div className="max-h-[340px] flex-1 space-y-1.5 overflow-y-auto pr-0.5">

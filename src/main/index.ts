@@ -1,5 +1,5 @@
-import { existsSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { app, BrowserWindow, dialog, session, shell } from 'electron';
 import { BookWorkspaceManager } from '@main/app/bookWorkspaceManager';
 import { HealthService } from '@main/app/healthService';
@@ -169,6 +169,57 @@ app.whenReady().then(() => {
         return { canceled: true, path: null };
       }
       return { canceled: false, path: result.filePaths[0]! };
+    },
+    selectTextFiles: async (options) => {
+      const targetWin = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title: options?.title ?? '选择要逆向导入的正文或大纲文件 (.md / .txt)',
+        properties: ['openFile', 'multiSelections'],
+        filters: [
+          { name: '文本与大纲文件', extensions: ['md', 'markdown', 'txt'] }
+        ],
+        ...(options?.defaultPath && existsSync(options.defaultPath)
+          ? { defaultPath: options.defaultPath }
+          : {})
+      };
+      const result = targetWin
+        ? await dialog.showOpenDialog(targetWin, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+      if (result.canceled || result.filePaths.length === 0) {
+        return { canceled: true, files: [] };
+      }
+      const MAX_TOTAL_BYTES = 5 * 1024 * 1024;
+      let totalBytes = 0;
+      const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+      const files: Array<{ fileName: string; content: string; byteLength: number }> = [];
+      for (const filePath of result.filePaths) {
+        const stat = statSync(filePath);
+        if (!stat.isFile()) {
+          continue;
+        }
+        totalBytes += stat.size;
+        if (totalBytes > MAX_TOTAL_BYTES) {
+          throw new Error('所选文本文件总大小超过 5 MB 上限，请分批或精简后再导入。');
+        }
+        const buf = readFileSync(filePath);
+        if (buf.includes(0)) {
+          throw new Error(`文件「${basename(filePath)}」包含二进制空字节，仅支持 UTF-8 纯文本。`);
+        }
+        let content: string;
+        try {
+          content = utf8Decoder.decode(buf);
+        } catch {
+          throw new Error(
+            `文件「${basename(filePath)}」不是有效的 UTF-8 编码（可能是 GBK/ANSI），请另存为 UTF-8 后再导入。`
+          );
+        }
+        files.push({
+          fileName: basename(filePath),
+          content,
+          byteLength: buf.byteLength
+        });
+      }
+      return { canceled: false, files };
     },
     revealPath: async (targetPath) => {
       const resolved = resolve(targetPath);

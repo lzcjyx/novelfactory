@@ -13,6 +13,7 @@ import type {
   ForeshadowingRecord,
   ForeshadowingStatus,
   GenrePresetId,
+  LoreCandidateKind,
   LoreCandidateRecord,
   LoreCandidateStatus,
   LoreCategory,
@@ -136,6 +137,13 @@ interface LoreRow {
 
 interface LoreCandidateRow {
   id: string;
+  kind: string;
+  target_lore_id: string | null;
+  append_keys_json: string;
+  similarity_score: number | null;
+  similar_lore_id: string | null;
+  similar_lore_title: string | null;
+  similarity_model: string | null;
   category: string;
   title: string;
   keys_json: string;
@@ -1108,10 +1116,44 @@ export class BookRepository implements BookRepositoryPort {
       const now = this.clock.nowMs();
       const existing = this.getLoreCandidate(candidate.id);
       const createdAt = existing?.createdAt ?? now;
+      const kind: LoreCandidateKind =
+        candidate.kind ?? existing?.kind ?? 'new';
+      const targetLoreId =
+        candidate.targetLoreId !== undefined
+          ? candidate.targetLoreId
+          : existing?.targetLoreId ?? null;
+      const appendKeysJson =
+        candidate.appendKeysJson !== undefined
+          ? candidate.appendKeysJson
+          : existing?.appendKeysJson ?? '[]';
+      const similarityScore =
+        candidate.similarityScore !== undefined
+          ? candidate.similarityScore
+          : existing?.similarityScore ?? null;
+      const similarLoreId =
+        candidate.similarLoreId !== undefined
+          ? candidate.similarLoreId
+          : existing?.similarLoreId ?? null;
+      const similarLoreTitle =
+        candidate.similarLoreTitle !== undefined
+          ? candidate.similarLoreTitle
+          : existing?.similarLoreTitle ?? null;
+      const similarityModel =
+        candidate.similarityModel !== undefined
+          ? candidate.similarityModel
+          : existing?.similarityModel ?? null;
+
       this.db
         .prepare<
           [
             string,
+            string,
+            string | null,
+            string,
+            number | null,
+            string | null,
+            string | null,
+            string | null,
             string,
             string,
             string,
@@ -1127,11 +1169,20 @@ export class BookRepository implements BookRepositoryPort {
           ]
         >(
           `INSERT INTO lore_candidates (
-            id, category, title, keys_json, secondary_keys_json, content,
+            id, kind, target_lore_id, append_keys_json,
+            similarity_score, similar_lore_id, similar_lore_title, similarity_model,
+            category, title, keys_json, secondary_keys_json, content,
             source_chapter_id, source_chapter_index, status, resolved_lore_id,
             review_note, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
+            kind = excluded.kind,
+            target_lore_id = excluded.target_lore_id,
+            append_keys_json = excluded.append_keys_json,
+            similarity_score = excluded.similarity_score,
+            similar_lore_id = excluded.similar_lore_id,
+            similar_lore_title = excluded.similar_lore_title,
+            similarity_model = excluded.similarity_model,
             category = excluded.category,
             title = excluded.title,
             keys_json = excluded.keys_json,
@@ -1146,6 +1197,13 @@ export class BookRepository implements BookRepositoryPort {
         )
         .run(
           candidate.id,
+          kind,
+          targetLoreId,
+          appendKeysJson,
+          similarityScore,
+          similarLoreId,
+          similarLoreTitle,
+          similarityModel,
           candidate.category,
           candidate.title,
           candidate.keysJson,
@@ -1162,6 +1220,13 @@ export class BookRepository implements BookRepositoryPort {
 
       return {
         ...candidate,
+        kind,
+        targetLoreId,
+        appendKeysJson,
+        similarityScore,
+        similarLoreId,
+        similarLoreTitle,
+        similarityModel,
         createdAt,
         updatedAt: now
       };
@@ -2196,6 +2261,13 @@ export class BookRepository implements BookRepositoryPort {
   private mapLoreCandidateRow(row: LoreCandidateRow): LoreCandidateRecord {
     return {
       id: row.id,
+      kind: row.kind === 'update' ? 'update' : 'new',
+      targetLoreId: row.target_lore_id,
+      appendKeysJson: row.append_keys_json,
+      similarityScore: row.similarity_score,
+      similarLoreId: row.similar_lore_id,
+      similarLoreTitle: row.similar_lore_title,
+      similarityModel: row.similarity_model,
       category: row.category as LoreCategory,
       title: row.title,
       keysJson: row.keys_json,

@@ -254,5 +254,22 @@ export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
         CREATE INDEX idx_replan_proposals_volume_status ON outline_replan_proposals(volume_id, status, created_at DESC);
       `);
     }
+  },
+  {
+    version: 4,
+    name: '004_add_lore_candidate_kind_and_similarity',
+    up(db) {
+      db.exec(`
+        ALTER TABLE lore_candidates ADD COLUMN kind TEXT NOT NULL DEFAULT 'new';
+        ALTER TABLE lore_candidates ADD COLUMN target_lore_id TEXT REFERENCES lore_entries(id) ON DELETE SET NULL;
+        ALTER TABLE lore_candidates ADD COLUMN append_keys_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE lore_candidates ADD COLUMN similarity_score REAL;
+        ALTER TABLE lore_candidates ADD COLUMN similar_lore_id TEXT REFERENCES lore_entries(id) ON DELETE SET NULL;
+        ALTER TABLE lore_candidates ADD COLUMN similar_lore_title TEXT;
+        ALTER TABLE lore_candidates ADD COLUMN similarity_model TEXT;
+
+        CREATE INDEX idx_lore_candidates_kind_status ON lore_candidates(kind, status);
+      `);
+    }
   }
 ];

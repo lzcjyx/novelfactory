@@ -742,7 +742,9 @@ const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读�
 3. 信息差追踪：如果某个角色在本章听闻或目睹了某个关键秘密，必须记入 \`newly_learned_secrets\`。
 4. 持久体貌与伤残特征追踪：若正文中通过目击、线索或对白首次揭示或确认了某角色（含未出场或失踪角色）的断指、左右手、旧疤、胎记等持久体貌特征，必须精确写入该角色的 \`physical_mental_status\`，防止后续章节写反。
 5. 新角色草稿提取：若本章新登场了【有名有姓且后续可能再次出现或推动剧情】的角色（且不在已知角色映射中），请填入 \`new_characters\`（自动生成草稿卡待作者审核）；路人甲、店小二、无名黑衣人等一次性龙套严禁提取！
-6. 仅提取持久重要世界设定到 \`new_lore_candidates\`（将进入待审确认区，由作者拍板入库），不要填入临时性场景描写。动笔前必须逐项核对【已有正式世界书与待审/已驳回词条】，凡已有同义、近似或仅标题措辞不同的词条（例如换一种说法概括同一条律法/地点/器物），严禁改写标题重复提交！
+6. 仅提取持久重要世界设定到 \`new_lore_candidates\`（将进入待审确认区，由作者拍板入库），不要填入临时性场景描写。动笔前必须逐项核对【已有正式世界书与待审/已驳回词条】：
+   - 凡已有同义、近似或仅标题措辞不同的词条，严禁改写标题重复提交到 \`new_lore_candidates\`；
+   - 若本章揭示了【已有正式世界书词条】（带有 \`[id=...]\` 标记）的新规则、新代价、新历史、新别名或关键补充细节，请写入 \`update_lore_candidates\`（引用精确 \`target_lore_id\`，同样进入人工审核区，切勿重复旧内容）。
 7. 仅输出合法 JSON 对象。`;
 
 const P6_USER = `【已知角色ID与姓名映射】
@@ -810,6 +812,9 @@ const P6_USER = `【已知角色ID与姓名映射】
   ],
   "new_lore_candidates": [
     { "category": "location | item | faction | rule | magic_tech | history", "title": "正文中新登场的持久重要设定名", "keys": ["关键词"], "content": "设定描述" }
+  ],
+  "update_lore_candidates": [
+    { "target_lore_id": "已有正式词条的id", "title_hint": "该词条原标题", "new_keys": ["可选新增触发词"], "additional_content": "本章新揭示的补充细节（不含已有旧内容）", "reason": "为何需要增补" }
   ]
 }`;
 
@@ -1017,6 +1022,158 @@ export function buildRollingReplanPrompt(
       user_instruction: vars.userInstruction.trim() || '（无额外指定，请自行基于连贯性评估）',
       upcoming_chapters_block: vars.upcomingChaptersBlock,
       outline_brief_guidance: outlineBriefGuidance
+    })
+  };
+}
+
+// =============================================================================
+// Prompt 9: reverse_book_import_blueprint
+// =============================================================================
+
+const P9_SYSTEM = `你是一位资深长篇小说策划编辑与设定逆向工程师。
+你的任务是根据作者导入的【已有前几章正文】或【已有故事大纲】，精准逆向拆解出一套可用于继续连载创作的结构化项目基座，包含：世界观硬规则、全书分卷总纲草稿、初始角色草稿卡、待审世界书词条、已导入章节精要、时间线事件、伏笔台账以及后续未写章节细纲。
+
+严格遵守以下纪律：
+1. 忠实原文：已导入正文/大纲中明确出现的世界规则、势力、地点、器物、角色状态与时间节点必须原样提炼，绝不篡改或臆造矛盾设定。
+2. 草稿审核闭环：所有拆解出的角色均为草稿卡、所有世界书词条均为待审候选词条，请在 description / content 中提供清晰、凝练且无臆测的描述；若能从原文对话推断口癖或声线，请尽量填入 \`speech_style\`。
+3. 严禁龙套入库：只提取有名有姓、具备后续戏份潜力的角色；一次性路人甲/店小二不要提取。
+4. 后续细纲衔接：\`upcoming_chapters\` 的章号必须严格从 {{next_chapter_index}} 开始连续递增（共 {{upcoming_chapter_count}} 章；若为 0 则返回空数组 []），自然承接已有内容结尾的冲突与悬念。
+5. 严格输出合法 JSON 对象，不要输出 Markdown 围栏之外的任何解释。`;
+
+const P9_USER = `【新建书籍参数】
+- 书名：{{book_title}}
+- 体裁预设：{{genre_preset}}
+- 叙事视角：{{pov_mode}}
+- 目标总字数：{{target_total_words}} 字（单章约 {{target_chapter_words}} 字）
+- 导入类型：{{import_mode_label}}
+- 已导入章节数：{{imported_chapter_count}} 章
+- 需规划后续未写章节数：{{upcoming_chapter_count}} 章（起始章号：第 {{next_chapter_index}} 章）
+
+【导入的原始正文 / 大纲内容】
+{{source_content}}
+
+请逆向拆解并严格按如下 JSON 结构输出：
+{
+  "world_rules": {
+    "era_and_geography": "时代背景与核心地理版图概述",
+    "power_or_tech_system": [
+      { "tier_order": 1, "name": "等级名称", "capability_boundary": "能力上限与代价", "scarce_resource": "晋升资源" }
+    ],
+    "factions": [
+      { "name": "势力名称", "alignment": "立场", "core_interest": "核心诉求", "keys": ["触发词1"] }
+    ],
+    "hard_taboos": ["世界硬规则/禁忌1"]
+  },
+  "master_outline": {
+    "logline": "一句话核心主线",
+    "central_conflict": "贯穿全书的核心矛盾",
+    "volumes": [
+      {
+        "volume_index": 1,
+        "title": "第一卷标题",
+        "estimated_chapters": 30,
+        "arc_goal": "本卷核心冲突与阶段目标",
+        "protagonist_growth": "主角阶段成长",
+        "key_foreshadowing_to_plant": ["关键伏笔1"],
+        "transition_hook": "向下一卷过渡的钩子"
+      }
+    ]
+  },
+  "volume_title": "第一卷标题",
+  "volume_arc_goal": "第一卷核心目标",
+  "characters": [
+    {
+      "name": "角色姓名",
+      "aliases": ["别名/称呼"],
+      "role_tier": "protagonist | major | supporting | antagonist",
+      "description": "身份与原文表现简述",
+      "personality": "性格特征与底线",
+      "speech_style": "对白样本或口癖示例（尽量取自原文）",
+      "initial_location": "截至导入末尾的位置",
+      "initial_power_realm": "境界/实力",
+      "physical_mental_status": "伤势/体貌/心理状态",
+      "inventory": ["关键随身物品"],
+      "known_secrets": ["已知秘密/情报"],
+      "is_alive": true,
+      "arc_goal": "后续成长或动机方向"
+    }
+  ],
+  "lore_candidates": [
+    {
+      "category": "faction | location | magic_tech | item | history | rule",
+      "title": "词条标题",
+      "keys": ["主触发词1", "别名2"],
+      "content": "凝练设定描述",
+      "source_chapter_index": 1
+    }
+  ],
+  "chapter_summaries": [
+    { "chapter_index": 1, "summary_short": "150-260字单章精要（仅大纲导入时可返回 []）" }
+  ],
+  "timeline_events": [
+    {
+      "chapter_index": 1,
+      "story_time_label": "故事内时间标签",
+      "location": "主要地点",
+      "event_summary": "一句话关键事件",
+      "participant_names": ["角色名1"]
+    }
+  ],
+  "foreshadowing": [
+    {
+      "title": "伏笔标题",
+      "description": "埋点说明",
+      "importance": "main_arc | sub_plot | flavor",
+      "planted_chapter_index": 1,
+      "target_resolve_volume": 1,
+      "related_character_names": ["相关角色名"]
+    }
+  ],
+  "upcoming_chapters": [
+    {
+      "chapter_index": {{next_chapter_index}},
+      "title": "后续章名",
+      "outline_brief": "140-260字单章细纲：写明承接前文状态、核心冲突、角色动机与章末钩子",
+      "featured_character_names": ["出场角色名"],
+      "chapter_hook": "章末悬念钩子"
+    }
+  ]
+}`;
+
+export interface ReverseImportPromptVars {
+  bookTitle: string;
+  genrePreset: GenrePresetId;
+  povMode: PovMode;
+  targetTotalWords: number;
+  targetChapterWords: number;
+  detectedMode: 'chapters' | 'outline';
+  importedChapterCount: number;
+  nextChapterIndex: number;
+  upcomingChapterCount: number;
+  sourceContent: string;
+}
+
+export function buildReverseImportPrompt(
+  vars: ReverseImportPromptVars
+): RenderedPromptPair {
+  return {
+    promptId: 'reverse_book_import_blueprint',
+    systemPrompt: renderPromptTemplate(P9_SYSTEM, {
+      next_chapter_index: vars.nextChapterIndex,
+      upcoming_chapter_count: vars.upcomingChapterCount
+    }),
+    userPrompt: renderPromptTemplate(P9_USER, {
+      book_title: vars.bookTitle,
+      genre_preset: formatGenreLabel(vars.genrePreset),
+      pov_mode: formatPovLabel(vars.povMode),
+      target_total_words: vars.targetTotalWords,
+      target_chapter_words: vars.targetChapterWords,
+      import_mode_label:
+        vars.detectedMode === 'chapters' ? '已写前几章正文' : '故事大纲与设定',
+      imported_chapter_count: vars.importedChapterCount,
+      next_chapter_index: vars.nextChapterIndex,
+      upcoming_chapter_count: vars.upcomingChapterCount,
+      source_content: vars.sourceContent
     })
   };
 }

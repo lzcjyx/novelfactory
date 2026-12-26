@@ -44,6 +44,8 @@ export const LoreCandidateStatusSchema = z.enum([
   'rejected'
 ]);
 
+export const LoreCandidateKindSchema = z.enum(['new', 'update']);
+
 export const ReplanProposalStatusSchema = z.enum([
   'pending',
   'partial',
@@ -365,6 +367,14 @@ export const NewLoreCandidateSchema = z.object({
   content: z.string().min(1)
 });
 
+export const UpdateLoreCandidateSchema = z.object({
+  target_lore_id: z.string().trim().min(1),
+  title_hint: z.string().default(''),
+  new_keys: z.array(z.string().min(1)).default([]),
+  additional_content: z.string().trim().min(1),
+  reason: z.string().default('')
+});
+
 export const NewCharacterDraftOutputSchema = z.object({
   temp_id: z.string().trim().min(1).optional(),
   name: z.string().trim().min(1),
@@ -388,13 +398,15 @@ export const StateExtractionSchema = z.object({
   new_characters: z.array(NewCharacterDraftOutputSchema).default([]),
   character_deltas: z.array(CharacterDeltaOutputSchema).default([]),
   foreshadowing_updates: z.array(ForeshadowingUpdateOutputSchema).default([]),
-  new_lore_candidates: z.array(NewLoreCandidateSchema).default([])
+  new_lore_candidates: z.array(NewLoreCandidateSchema).default([]),
+  update_lore_candidates: z.array(UpdateLoreCandidateSchema).default([])
 });
 
 export type CharacterDeltaOutput = z.infer<typeof CharacterDeltaOutputSchema>;
 export type NewCharacterDraftOutput = z.infer<typeof NewCharacterDraftOutputSchema>;
 export type ForeshadowingUpdateOutput = z.infer<typeof ForeshadowingUpdateOutputSchema>;
 export type NewLoreCandidate = z.infer<typeof NewLoreCandidateSchema>;
+export type UpdateLoreCandidate = z.infer<typeof UpdateLoreCandidateSchema>;
 export type StateExtraction = z.infer<typeof StateExtractionSchema>;
 
 // =============================================================================
@@ -876,10 +888,12 @@ export const ReviewLoreCandidateInputSchema = z.object({
   bookId: z.string().min(1),
   candidateId: z.string().min(1),
   action: z.enum(['approve', 'reject']),
+  mergeIntoLoreId: z.string().trim().min(1).optional(),
   title: z.string().trim().min(1).optional(),
   category: LoreCategorySchema.optional(),
   keysJson: z.string().optional(),
   secondaryKeysJson: z.string().optional(),
+  appendKeysJson: z.string().optional(),
   content: z.string().trim().min(1).optional(),
   constant: z.boolean().optional(),
   selective: z.boolean().optional(),
@@ -887,6 +901,124 @@ export const ReviewLoreCandidateInputSchema = z.object({
   unlockedChapterIndex: z.number().int().min(0).optional(),
   reviewNote: z.string().max(500).optional()
 });
+
+export const CheckLoreCandidateSimilaritiesInputSchema = z.object({
+  bookId: z.string().min(1),
+  threshold: z.number().min(0.3).max(0.99).optional()
+});
+
+export const AuditConsistencyInputSchema = z.object({
+  bookId: z.string().min(1),
+  overdueChapterThreshold: z.number().int().min(1).max(200).optional()
+});
+
+export const ImportSourceModeSchema = z.enum(['auto', 'chapters', 'outline']);
+
+export const ImportTextFileInputSchema = z.object({
+  fileName: z.string().trim().min(1).max(255),
+  content: z.string().max(5_000_000)
+});
+
+export const SelectTextFilesInputSchema = z
+  .object({
+    title: z.string().trim().max(120).optional(),
+    defaultPath: z.string().trim().max(1024).optional()
+  })
+  .optional();
+
+export const PreviewBookImportInputSchema = z.object({
+  files: z.array(ImportTextFileInputSchema).max(50).optional(),
+  rawText: z.string().max(5_000_000).optional(),
+  mode: ImportSourceModeSchema.default('auto')
+});
+
+export const ImportBookFromTextInputSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  parentDir: z.string().trim().min(1).max(1024).optional(),
+  genrePreset: GenrePresetIdSchema.default('cn_xuanhuan'),
+  povMode: PovModeSchema.default('third_limited'),
+  targetTotalWords: z.number().int().min(1000).max(50_000_000).default(500_000),
+  targetChapterWords: z.number().int().min(300).max(20_000).default(5500),
+  files: z.array(ImportTextFileInputSchema).max(50).optional(),
+  rawText: z.string().max(5_000_000).optional(),
+  mode: ImportSourceModeSchema.default('auto'),
+  upcomingChapterCount: z.number().int().min(0).max(30).default(5)
+});
+
+// =============================================================================
+// Prompt 9: Reverse Book Import Blueprint
+// =============================================================================
+
+export const ReverseImportCharacterSchema = z.object({
+  name: z.string().trim().min(1),
+  aliases: z.array(z.string().min(1)).default([]),
+  role_tier: RoleTierSchema.default('supporting'),
+  description: z.string().trim().min(1),
+  personality: z.string().default(''),
+  speech_style: z.string().default(''),
+  initial_location: z.string().default(''),
+  initial_power_realm: z.string().default(''),
+  physical_mental_status: z.string().default(''),
+  inventory: z.array(z.string().min(1)).default([]),
+  known_secrets: z.array(z.string().min(1)).default([]),
+  is_alive: z.boolean().default(true),
+  arc_goal: z.string().default('')
+});
+
+export const ReverseImportLoreCandidateSchema = z.object({
+  category: LoreCategorySchema,
+  title: z.string().trim().min(1),
+  keys: z.array(z.string().min(1)).default([]),
+  content: z.string().trim().min(1),
+  source_chapter_index: z.number().int().min(0).default(0)
+});
+
+export const ReverseImportChapterSummarySchema = z.object({
+  chapter_index: z.number().int().min(1),
+  summary_short: z.string().trim().min(1)
+});
+
+export const ReverseImportTimelineEventSchema = z.object({
+  chapter_index: z.number().int().min(1),
+  story_time_label: z.string().default('开篇'),
+  location: z.string().default(''),
+  event_summary: z.string().trim().min(1),
+  participant_names: z.array(z.string().min(1)).default([])
+});
+
+export const ReverseImportForeshadowingSchema = z.object({
+  title: z.string().trim().min(1),
+  description: z.string().trim().min(1),
+  importance: ForeshadowingImportanceSchema.default('sub_plot'),
+  planted_chapter_index: z.number().int().min(1).default(1),
+  target_resolve_volume: z.number().int().min(1).nullable().optional().default(null),
+  related_character_names: z.array(z.string().min(1)).default([])
+});
+
+export const ReverseImportUpcomingChapterSchema = z.object({
+  chapter_index: z.number().int().min(1),
+  title: z.string().trim().min(1),
+  outline_brief: z.string().trim().min(1),
+  featured_character_names: z.array(z.string().min(1)).default([]),
+  chapter_hook: z.string().default('')
+});
+
+export const ReverseBookImportResultSchema = z.object({
+  world_rules: WorldRulesSchema,
+  master_outline: MasterOutlineSchema,
+  volume_title: z.string().trim().min(1).default('第一卷'),
+  volume_arc_goal: z.string().default(''),
+  characters: z.array(ReverseImportCharacterSchema).default([]),
+  lore_candidates: z.array(ReverseImportLoreCandidateSchema).default([]),
+  chapter_summaries: z.array(ReverseImportChapterSummarySchema).default([]),
+  timeline_events: z.array(ReverseImportTimelineEventSchema).default([]),
+  foreshadowing: z.array(ReverseImportForeshadowingSchema).default([]),
+  upcoming_chapters: z.array(ReverseImportUpcomingChapterSchema).default([])
+});
+
+export type ReverseBookImportPayload = z.infer<typeof ReverseBookImportResultSchema>;
+export type PreviewBookImportInput = z.infer<typeof PreviewBookImportInputSchema>;
+export type ImportBookFromTextInput = z.infer<typeof ImportBookFromTextInputSchema>;
 
 export const BatchReviewLoreCandidatesInputSchema = z.object({
   bookId: z.string().min(1),

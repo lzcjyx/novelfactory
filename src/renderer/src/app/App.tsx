@@ -17,6 +17,7 @@ import {
 import { useAppStore, type WorkbenchView } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { BookManagerModal } from '@renderer/components/BookManagerModal';
+import { ImportBookModal } from '@renderer/components/ImportBookModal';
 import { ExportModal } from '@renderer/components/ExportModal';
 import { ArchitectView } from '@renderer/features/architect/ArchitectView';
 import { StudioView } from '@renderer/features/studio/StudioView';
@@ -443,6 +444,7 @@ export function App() {
 
       {/* Global Modals */}
       <BookManagerModal />
+      <ImportBookModal />
       <ExportModal />
 
       {/* Compact Non-Blocking Toast Stack (bottom-right above footer strip, never blocks headers/tabs) */}

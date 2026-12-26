@@ -12,6 +12,8 @@ const api: NovelFactoryApi = {
   selectFolder: (input) => ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_FOLDER, input),
   selectBookFile: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_BOOK_FILE, input),
+  selectTextFiles: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_TEXT_FILES, input),
   revealPath: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHELL_REVEAL_PATH, input),
   setWindowTheme: (input) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_THEME, input),
 
@@ -20,6 +22,12 @@ const api: NovelFactoryApi = {
   createBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_CREATE, input),
   openBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_OPEN, input),
   openExistingBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_OPEN_EXISTING, input),
+  previewBookImport: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_PREVIEW_IMPORT, input),
+  importBookFromText: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_IMPORT_REVERSE, input),
+  auditConsistency: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_AUDIT_CONSISTENCY, input),
   getBookState: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_GET_STATE, input),
   updateBook: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_UPDATE, input),
   exportManuscript: (input) =>
@@ -91,6 +99,8 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.LORE_CANDIDATE_REVIEW, input),
   batchReviewLoreCandidates: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.LORE_CANDIDATE_BATCH_REVIEW, input),
+  checkLoreCandidateSimilarities: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LORE_CANDIDATE_CHECK_SIMILARITY, input),
   generateReplanProposal: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.REPLAN_GENERATE, input),
   listReplanProposals: (input) =>

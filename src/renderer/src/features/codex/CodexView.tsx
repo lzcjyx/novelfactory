@@ -1,13 +1,12 @@
 import { useState } from 'react';
-import { BookMarked, Network, ScrollText, Users } from 'lucide-react';
+import { BookMarked, Network, ScrollText, ShieldCheck, Users } from 'lucide-react';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { CharacterCardsTab } from './CharacterCardsTab';
 import { LorebookTab } from './LorebookTab';
 import { LedgerTab } from './LedgerTab';
 import { RelationshipGraphTab } from './RelationshipGraphTab';
-
-type CodexTab = 'cards' | 'lore' | 'ledger' | 'graph';
+import { ConsistencyAuditTab, type CodexSubTab } from './ConsistencyAuditTab';
 
 export function CodexView() {
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
@@ -21,7 +20,7 @@ export function CodexView() {
     (s) => s.bookState?.loreCandidates.filter((c) => c.status === 'pending').length ?? 0
   );
   const foreshadowCount = useWorkspaceStore((s) => s.bookState?.foreshadowing.length ?? 0);
-  const [tab, setTab] = useState<CodexTab>('cards');
+  const [tab, setTab] = useState<CodexSubTab>('cards');
 
   if (!hasBook) {
     return (
@@ -90,7 +89,8 @@ export function CodexView() {
               badge: null,
               icon: ScrollText
             },
-            { id: 'graph' as const, label: '人物关系图', badge: null, icon: Network }
+            { id: 'graph' as const, label: '人物关系图', badge: null, icon: Network },
+            { id: 'audit' as const, label: '一致性体检', badge: null, icon: ShieldCheck }
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -131,6 +131,7 @@ export function CodexView() {
         {tab === 'lore' && <LorebookTab />}
         {tab === 'ledger' && <LedgerTab />}
         {tab === 'graph' && <RelationshipGraphTab />}
+        {tab === 'audit' && <ConsistencyAuditTab onNavigateTab={setTab} />}
       </div>
     </div>
   );
