@@ -1,6 +1,6 @@
 import { estimateTokenCount, truncateTextToTokenBudget } from '@main/domain/memory/tokenCounter';
 import { DEFAULT_BANNED_AI_PHRASES } from '@shared/presets/genres';
-import type { PovMode } from '@shared/types/domain';
+import type { PovMode, StyleSampleRecord, StyleSampleTag } from '@shared/types/domain';
 
 export interface StyleAnchorInput {
   povMode: PovMode;
@@ -103,5 +103,133 @@ export function buildStyleAnchor(input: StyleAnchorInput): BuiltStyleAnchor {
     fewShotBlock,
     combinedText,
     tokenCount: estimateTokenCount(combinedText)
+  };
+}
+
+const SCENE_TAG_KEYWORDS: ReadonlyArray<{
+  tag: Exclude<StyleSampleTag, 'general'>;
+  keywords: readonly string[];
+}> = [
+  {
+    tag: 'action',
+    keywords: ['打斗', '搏杀', '交手', '追击', '逃亡', '劈砍', '剑光', '拔刀', '伏击', '突围', '爆炸', '厮杀', '格挡', '反杀']
+  },
+  {
+    tag: 'dialogue',
+    keywords: ['对话', '质问', '冷笑', '对峙', '交锋', '谈判', '试探', '台词', '盘查', '反问', '争执', '低语', '开口']
+  },
+  {
+    tag: 'psychology',
+    keywords: ['心理', '回忆', '犹豫', '挣扎', '权衡', '恐惧', '自责', '念头', '心底', '独白', '顿悟', '执念']
+  },
+  {
+    tag: 'environment',
+    keywords: ['雨夜', '雪夜', '浓雾', '光影', '街巷', '矿坑', '渡口', '山门', '荒原', '寒风', '建筑', '景致', '气味', '陈设']
+  },
+  {
+    tag: 'intrigue',
+    keywords: ['算计', '布局', '情报', '朝堂', '暗桩', '契约', '账册', '栽赃', '密谋', '交换', '线索', '陷阱', '筹码']
+  }
+];
+
+export function inferSceneTagsFromText(text: string): StyleSampleTag[] {
+  const scored: Array<{ tag: Exclude<StyleSampleTag, 'general'>; score: number }> = [];
+  for (const entry of SCENE_TAG_KEYWORDS) {
+    let score = 0;
+    for (const kw of entry.keywords) {
+      if (text.includes(kw)) {
+        score += 1;
+      }
+    }
+    if (score > 0) {
+      scored.push({ tag: entry.tag, score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((item) => item.tag);
+}
+
+/**
+ * Selects up to `maxCount` enabled non-pinned style samples matching the current
+ * chapter/beat scene tags, strictly capped by `maxTokens`.
+ * Pinned samples belong in systemPrompt for Prompt Caching stability; these dynamic
+ * samples belong in userPrompt so switching scenes never invalidates systemPrompt cache.
+ */
+export function selectDynamicStyleSamples(params: {
+  samples: readonly StyleSampleRecord[];
+  seedText: string;
+  maxCount?: number;
+  maxTokens?: number;
+}): {
+  selected: StyleSampleRecord[];
+  formattedBlock: string;
+  tokenCount: number;
+  matchedTags: StyleSampleTag[];
+} {
+  const maxCount = Math.max(0, params.maxCount ?? 2);
+  const maxTokens = Math.max(120, params.maxTokens ?? 900);
+  const candidates = params.samples.filter((s) => s.enabled && !s.pinned && s.content.trim());
+  if (candidates.length === 0 || maxCount === 0) {
+    return { selected: [], formattedBlock: '', tokenCount: 0, matchedTags: [] };
+  }
+
+  const inferred = inferSceneTagsFromText(params.seedText);
+  const tagRank = new Map<StyleSampleTag, number>();
+  inferred.forEach((tag, idx) => tagRank.set(tag, inferred.length - idx));
+
+  const ranked = [...candidates]
+    .map((sample) => {
+      const rank =
+        sample.sceneTag === 'general'
+          ? 0.5
+          : (tagRank.get(sample.sceneTag) ?? 0);
+      return { sample, rank };
+    })
+    .filter((item) => item.rank > 0)
+    .sort((a, b) => {
+      if (b.rank !== a.rank) return b.rank - a.rank;
+      if (b.sample.updatedAt !== a.sample.updatedAt) {
+        return b.sample.updatedAt - a.sample.updatedAt;
+      }
+      return a.sample.id.localeCompare(b.sample.id);
+    });
+
+  const selected: StyleSampleRecord[] = [];
+  const blocks: string[] = [];
+  const matchedTags = new Set<StyleSampleTag>();
+  let usedTokens = 0;
+
+  for (const { sample } of ranked) {
+    if (selected.length >= maxCount) break;
+    const header = `【场景样章 · ${sample.title} (${sample.sceneTag})】\n`;
+    const body = sample.content.trim();
+    const full = `${header}${body}`;
+    const fullTokens = estimateTokenCount(full);
+
+    if (usedTokens + fullTokens <= maxTokens) {
+      selected.push(sample);
+      blocks.push(full);
+      matchedTags.add(sample.sceneTag);
+      usedTokens += fullTokens;
+    } else if (selected.length === 0) {
+      const remaining = maxTokens - estimateTokenCount(header);
+      if (remaining >= 80) {
+        const truncated = truncateTextToTokenBudget(body, remaining);
+        if (truncated) {
+          selected.push(sample);
+          blocks.push(`${header}${truncated}`);
+          matchedTags.add(sample.sceneTag);
+          usedTokens += estimateTokenCount(`${header}${truncated}`);
+        }
+      }
+      break;
+    }
+  }
+
+  return {
+    selected,
+    formattedBlock: blocks.join('\n\n'),
+    tokenCount: usedTokens,
+    matchedTags: [...matchedTags]
   };
 }

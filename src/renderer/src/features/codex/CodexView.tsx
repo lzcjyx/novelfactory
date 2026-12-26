@@ -1,8 +1,9 @@
-import { BookMarked, Network, ScrollText, ShieldCheck, Users } from 'lucide-react';
+import { BookMarked, Feather, Network, ScrollText, ShieldCheck, Users } from 'lucide-react';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { CharacterCardsTab } from './CharacterCardsTab';
 import { LorebookTab } from './LorebookTab';
+import { StyleSamplesTab } from './StyleSamplesTab';
 import { LedgerTab } from './LedgerTab';
 import { RelationshipGraphTab } from './RelationshipGraphTab';
 import { ConsistencyAuditTab } from './ConsistencyAuditTab';
@@ -20,6 +21,7 @@ export function CodexView() {
   const pendingLoreCount = useWorkspaceStore(
     (s) => s.bookState?.loreCandidates.filter((c) => c.status === 'pending').length ?? 0
   );
+  const styleSampleCount = useWorkspaceStore((s) => s.bookState?.styleSamples.length ?? 0);
   const foreshadowCount = useWorkspaceStore((s) => s.bookState?.foreshadowing.length ?? 0);
 
   if (!hasBook) {
@@ -84,6 +86,12 @@ export function CodexView() {
               icon: BookMarked
             },
             {
+              id: 'styles' as const,
+              label: `文风样本 (${styleSampleCount})`,
+              badge: null,
+              icon: Feather
+            },
+            {
               id: 'ledger' as const,
               label: `伏笔与时间线 (${foreshadowCount})`,
               badge: null,
@@ -129,6 +137,7 @@ export function CodexView() {
       <div key={tab} className="animate-nf-view min-h-0 flex-1 overflow-y-auto pb-8">
         {tab === 'cards' && <CharacterCardsTab />}
         {tab === 'lore' && <LorebookTab />}
+        {tab === 'styles' && <StyleSamplesTab />}
         {tab === 'ledger' && <LedgerTab />}
         {tab === 'graph' && <RelationshipGraphTab />}
         {tab === 'audit' && <ConsistencyAuditTab onNavigateTab={setTab} />}

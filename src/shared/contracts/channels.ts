@@ -10,6 +10,8 @@ export const IPC_CHANNELS = {
   DIALOG_SELECT_FOLDER: 'dialog:selectFolder',
   DIALOG_SELECT_BOOK_FILE: 'dialog:selectBookFile',
   DIALOG_SELECT_TEXT_FILES: 'dialog:selectTextFiles',
+  DIALOG_SELECT_ARCHIVE_SAVE: 'dialog:selectArchiveSave',
+  DIALOG_SELECT_ARCHIVE_OPEN: 'dialog:selectArchiveOpen',
   SHELL_REVEAL_PATH: 'shell:revealPath',
   WINDOW_SET_THEME: 'window:setTheme',
 
@@ -24,6 +26,8 @@ export const IPC_CHANNELS = {
   BOOK_GET_STATE: 'book:getState',
   BOOK_UPDATE: 'book:update',
   BOOK_EXPORT_MANUSCRIPT: 'book:exportManuscript',
+  BOOK_EXPORT_ARCHIVE: 'book:exportArchive',
+  BOOK_IMPORT_ARCHIVE: 'book:importArchive',
   BOOK_LIST_BACKUPS: 'book:listBackups',
   BOOK_CREATE_BACKUP: 'book:createBackup',
   BOOK_RESTORE_BACKUP: 'book:restoreBackup',
@@ -33,6 +37,7 @@ export const IPC_CHANNELS = {
   BOOK_REBUILD_VECTOR_INDEX: 'book:rebuildVectorIndex',
   BOOK_CANCEL_VECTOR_INDEX_REBUILD: 'book:cancelVectorIndexRebuild',
   BOOK_VECTOR_INDEX_PROGRESS: 'book:vectorIndexProgress',
+  BOOK_GET_VOLUME_PACING: 'book:getVolumePacing',
 
   // Architect & approval gates
   ARCHITECT_GENERATE_BLUEPRINT: 'architect:generateBlueprint',
@@ -80,6 +85,9 @@ export const IPC_CHANNELS = {
   FORESHADOWING_LIST: 'foreshadowing:list',
   FORESHADOWING_UPSERT: 'foreshadowing:upsert',
   TIMELINE_LIST: 'timeline:list',
+  STYLE_SAMPLE_LIST: 'style:listSamples',
+  STYLE_SAMPLE_UPSERT: 'style:upsertSample',
+  STYLE_SAMPLE_DELETE: 'style:deleteSample',
 
   // Batch pipeline runner
   PIPELINE_START: 'pipeline:start',

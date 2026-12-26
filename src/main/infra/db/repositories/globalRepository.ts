@@ -162,6 +162,62 @@ export class GlobalRepository implements GlobalRepositoryPort {
   }
 
   saveProvider(input: SaveProviderInput): ProviderProfileMeta {
+    return this.persistProvider(input, undefined);
+  }
+
+  async saveProviderAsync(input: SaveProviderInput): Promise<ProviderProfileMeta> {
+    let preEncrypted: { encryptedKey: string | null; maskedKey: string | null } | undefined;
+    if (input.apiKey !== undefined) {
+      if (input.apiKey === null || input.apiKey.trim() === '') {
+        preEncrypted = { encryptedKey: null, maskedKey: null };
+      } else {
+        const cleanKey = input.apiKey.trim();
+        const encryptedKey = this.vault.encryptAsync
+          ? await this.vault.encryptAsync(cleanKey)
+          : this.vault.encrypt(cleanKey);
+        preEncrypted = {
+          encryptedKey,
+          maskedKey: maskApiKeyPreview(cleanKey)
+        };
+      }
+    }
+    return this.persistProvider(input, preEncrypted);
+  }
+
+  async warmSecretVaultAsync(): Promise<{ warmed: number; rotated: number }> {
+    if (!this.vault.decryptAsync) {
+      return { warmed: 0, rotated: 0 };
+    }
+    const rows = this.db
+      .prepare<[], { id: string; encrypted_api_key: string }>(
+        'SELECT id, encrypted_api_key FROM ai_providers WHERE encrypted_api_key IS NOT NULL'
+      )
+      .all();
+    let warmed = 0;
+    let rotated = 0;
+    for (const row of rows) {
+      try {
+        const res = await this.vault.decryptAsync(row.encrypted_api_key);
+        warmed += 1;
+        if (res.reEncryptedCiphertext) {
+          this.db
+            .prepare<[string, number, string]>(
+              'UPDATE ai_providers SET encrypted_api_key = ?, updated_at = ? WHERE id = ?'
+            )
+            .run(res.reEncryptedCiphertext, this.clock.nowMs(), row.id);
+          rotated += 1;
+        }
+      } catch {
+        // Keep unreadable rows intact so the user can re-enter the API key in settings.
+      }
+    }
+    return { warmed, rotated };
+  }
+
+  private persistProvider(
+    input: SaveProviderInput,
+    preEncrypted?: { encryptedKey: string | null; maskedKey: string | null }
+  ): ProviderProfileMeta {
     return this.transaction(() => {
       const now = this.clock.nowMs();
       const existing = this.db
@@ -171,13 +227,32 @@ export class GlobalRepository implements GlobalRepositoryPort {
       let encryptedKey: string | null = existing?.encrypted_api_key ?? null;
       let maskedKey: string | null = existing?.api_key_masked ?? null;
 
-      if (input.apiKey !== undefined) {
+      if (preEncrypted !== undefined) {
+        if (
+          existing?.encrypted_api_key &&
+          existing.encrypted_api_key !== preEncrypted.encryptedKey
+        ) {
+          this.vault.evictCachedCiphertext?.(existing.encrypted_api_key);
+        }
+        encryptedKey = preEncrypted.encryptedKey;
+        maskedKey = preEncrypted.maskedKey;
+      } else if (input.apiKey !== undefined) {
         if (input.apiKey === null || input.apiKey.trim() === '') {
+          if (existing?.encrypted_api_key) {
+            this.vault.evictCachedCiphertext?.(existing.encrypted_api_key);
+          }
           encryptedKey = null;
           maskedKey = null;
         } else {
           const cleanKey = input.apiKey.trim();
-          encryptedKey = this.vault.encrypt(cleanKey);
+          const nextCiphertext = this.vault.encrypt(cleanKey);
+          if (
+            existing?.encrypted_api_key &&
+            existing.encrypted_api_key !== nextCiphertext
+          ) {
+            this.vault.evictCachedCiphertext?.(existing.encrypted_api_key);
+          }
+          encryptedKey = nextCiphertext;
           maskedKey = maskApiKeyPreview(cleanKey);
         }
       }
@@ -307,6 +382,14 @@ export class GlobalRepository implements GlobalRepositoryPort {
   }
 
   deleteProvider(id: string): void {
+    const existing = this.db
+      .prepare<[string], { encrypted_api_key: string | null }>(
+        'SELECT encrypted_api_key FROM ai_providers WHERE id = ?'
+      )
+      .get(id);
+    if (existing?.encrypted_api_key) {
+      this.vault.evictCachedCiphertext?.(existing.encrypted_api_key);
+    }
     this.db.prepare<[string]>('DELETE FROM ai_providers WHERE id = ?').run(id);
   }
 

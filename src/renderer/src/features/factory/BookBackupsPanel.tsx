@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Archive,
   ArchiveRestore,
   FolderOpen,
   History,
+  PackagePlus,
   RefreshCw,
   ShieldAlert
 } from 'lucide-react';
@@ -52,6 +54,10 @@ export function BookBackupsPanel() {
   const [isCreating, setIsCreating] = useState(false);
   const [confirmFileName, setConfirmFileName] = useState<string | null>(null);
   const [restoringFileName, setRestoringFileName] = useState<string | null>(null);
+  const [isExportingArchive, setIsExportingArchive] = useState(false);
+  const [isImportingArchive, setIsImportingArchive] = useState(false);
+  const openBook = useWorkspaceStore((s) => s.openBook);
+  const refreshBooks = useWorkspaceStore((s) => s.refreshBooks);
 
   const loadBackups = useCallback(async () => {
     if (!activeBookId) {
@@ -107,6 +113,53 @@ export function BookBackupsPanel() {
       await getApi().revealPath({ path: backupsDir });
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleExportArchive = async () => {
+    setIsExportingArchive(true);
+    try {
+      const safeTitle = (bookTitle ?? 'novel').replace(/[\\/:*?"<>|]+/g, '_');
+      const pick = await getApi().selectArchiveSavePath({
+        title: '导出整书归档 (.anfbook)',
+        defaultPath: `${safeTitle}.anfbook`
+      });
+      if (pick.canceled || !pick.path) return;
+      const res = await getApi().exportBookArchive({
+        bookId: activeBookId,
+        outputPath: pick.path,
+        includeBackups: true,
+        includeCharacterCards: true
+      });
+      pushToast(
+        'ok',
+        `已导出整书归档（${formatBytes(res.byteLength)}，含 ${res.manifest.files.length} 个校验文件）`
+      );
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsExportingArchive(false);
+    }
+  };
+
+  const handleImportArchive = async () => {
+    setIsImportingArchive(true);
+    try {
+      const pick = await getApi().selectArchiveOpenPath({
+        title: '选择整书归档 (.anfbook)'
+      });
+      if (pick.canceled || !pick.path) return;
+      const res = await getApi().importBookArchive({ archivePath: pick.path });
+      await refreshBooks();
+      await openBook(res.workspace.book.id);
+      pushToast(
+        'ok',
+        `已导入《${res.manifest.title}》（恢复 ${res.restoredBackupsCount} 份备份 / ${res.restoredCharacterCardsCount} 张角色卡）`
+      );
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsImportingArchive(false);
     }
   };
 
@@ -182,6 +235,28 @@ export function BookBackupsPanel() {
             aria-label="刷新备份列表"
           >
             <RefreshCw size={12} className={isLoading ? 'animate-spin' : ''} />
+          </button>
+          <button
+            type="button"
+            disabled={isExportingArchive || isPipelineRunning}
+            onClick={() => void handleExportArchive()}
+            data-testid="export-anfbook-btn"
+            className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px]"
+            title="导出含书库、备份与 V2 角色卡的 .anfbook 归档"
+          >
+            <Archive size={12} />
+            {isExportingArchive ? '打包中…' : '导出归档'}
+          </button>
+          <button
+            type="button"
+            disabled={isImportingArchive || isPipelineRunning}
+            onClick={() => void handleImportArchive()}
+            data-testid="import-anfbook-btn"
+            className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11.5px]"
+            title="从 .anfbook 整书归档恢复/迁移书籍"
+          >
+            <PackagePlus size={12} />
+            {isImportingArchive ? '导入中…' : '导入归档'}
           </button>
           <button
             type="button"

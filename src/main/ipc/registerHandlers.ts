@@ -25,12 +25,15 @@ import {
   CreateVolumeInputSchema,
   DeleteCharacterDraftInputSchema,
   DeleteProviderInputSchema,
+  DeleteStyleSampleInputSchema,
+  ExportBookArchiveInputSchema,
   ExportManuscriptInputSchema,
   ExportV2InputSchema,
   ForceApproveChapterInputSchema,
   GenerateBlueprintInputSchema,
   GenerateReplanInputSchema,
   GenerateVolumeChaptersInputSchema,
+  ImportBookArchiveInputSchema,
   ImportBookFromTextInputSchema,
   ImportV2JsonInputSchema,
   ImportV2PngInputSchema,
@@ -58,6 +61,7 @@ import {
   SaveHumanEditInputSchema,
   SavePricingInputSchema,
   SearchAcrossChaptersInputSchema,
+  SelectArchivePathInputSchema,
   SelectBookFileInputSchema,
   SelectFolderInputSchema,
   SelectTextFilesInputSchema,
@@ -73,6 +77,8 @@ import {
   UpdateVolumeInputSchema,
   UpsertCharacterInputSchema,
   UpsertForeshadowingInputSchema,
+  UpsertStyleSampleInputSchema,
+  VolumePacingInputSchema,
   UpsertLoreInputSchema,
   UsageFilterInputSchema,
   VectorIndexStatusInputSchema,
@@ -107,6 +113,14 @@ export interface IpcServices {
     canceled: boolean;
     files: Array<{ fileName: string; content: string; byteLength: number }>;
   }>;
+  selectArchiveSavePath?: (options?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; path: string | null }>;
+  selectArchiveOpenPath?: (options?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; path: string | null }>;
   revealPath?: (targetPath: string) => Promise<void> | void;
   setWindowTheme?: (theme: 'dark' | 'light') => void;
 }
@@ -242,6 +256,20 @@ export function registerIpcHandlers(services: IpcServices): void {
     }
     return services.selectTextFiles(input);
   });
+  handleSafe(IPC_CHANNELS.DIALOG_SELECT_ARCHIVE_SAVE, async (payload) => {
+    const input = SelectArchivePathInputSchema.parse(payload);
+    if (!services.selectArchiveSavePath) {
+      throw new Error('Archive save dialog is not available in this environment.');
+    }
+    return services.selectArchiveSavePath(input);
+  });
+  handleSafe(IPC_CHANNELS.DIALOG_SELECT_ARCHIVE_OPEN, async (payload) => {
+    const input = SelectArchivePathInputSchema.parse(payload);
+    if (!services.selectArchiveOpenPath) {
+      throw new Error('Archive open dialog is not available in this environment.');
+    }
+    return services.selectArchiveOpenPath(input);
+  });
   handleSafe(IPC_CHANNELS.SHELL_REVEAL_PATH, async (payload) => {
     const input = RevealPathInputSchema.parse(payload);
     if (!requireWorkspace().isAllowedRevealPath(input.path)) {
@@ -354,6 +382,14 @@ export function registerIpcHandlers(services: IpcServices): void {
       fileName: input.fileName
     });
   });
+  handleSafe(IPC_CHANNELS.BOOK_EXPORT_ARCHIVE, (payload) => {
+    const input = ExportBookArchiveInputSchema.parse(payload);
+    return requireWorkspace().exportBookArchive(input);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_IMPORT_ARCHIVE, (payload) => {
+    const input = ImportBookArchiveInputSchema.parse(payload);
+    return requireWorkspace().importBookArchive(input);
+  });
   handleSafe(IPC_CHANNELS.BOOK_SEARCH_CHAPTERS, (payload) => {
     const input = SearchAcrossChaptersInputSchema.parse(payload);
     return requireWorkspace().searchAcrossChapters(input);
@@ -373,6 +409,10 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.BOOK_CANCEL_VECTOR_INDEX_REBUILD, (payload) => {
     const input = CancelVectorIndexRebuildInputSchema.parse(payload);
     return requireWorkspace().cancelVectorIndexRebuild(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_GET_VOLUME_PACING, (payload) => {
+    const input = VolumePacingInputSchema.parse(payload);
+    return requireWorkspace().getVolumePacing(input);
   });
 
   // Architect & approval gates
@@ -748,6 +788,16 @@ export function registerIpcHandlers(services: IpcServices): void {
       .ensureOpened(input.bookId)
       .repo.listTimelineEvents(input.maxChapterIndex);
   });
+  handleSafe(IPC_CHANNELS.STYLE_SAMPLE_LIST, (payload) => {
+    const input = OpenBookInputSchema.parse(payload);
+    return requireWorkspace().listStyleSamples(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.STYLE_SAMPLE_UPSERT, (payload) =>
+    requireWorkspace().upsertStyleSample(UpsertStyleSampleInputSchema.parse(payload))
+  );
+  handleSafe(IPC_CHANNELS.STYLE_SAMPLE_DELETE, (payload) =>
+    requireWorkspace().deleteStyleSample(DeleteStyleSampleInputSchema.parse(payload))
+  );
 
   // Batch pipeline runner
   handleSafe(IPC_CHANNELS.PIPELINE_START, async (payload) => {
@@ -787,9 +837,10 @@ export function registerIpcHandlers(services: IpcServices): void {
 
   // AI providers, routes, pricing & usage
   handleSafe(IPC_CHANNELS.AI_LIST_PROVIDERS, () => requireGlobalRepo().listProviders());
-  handleSafe(IPC_CHANNELS.AI_SAVE_PROVIDER, (payload) => {
+  handleSafe(IPC_CHANNELS.AI_SAVE_PROVIDER, async (payload) => {
     const input = ProviderConfigInputSchema.parse(payload);
-    const saved = requireGlobalRepo().saveProvider({
+    const repo = requireGlobalRepo();
+    const savePayload = {
       id: input.id,
       name: input.name,
       providerType: input.providerType,
@@ -798,7 +849,10 @@ export function registerIpcHandlers(services: IpcServices): void {
       timeoutMs: input.timeoutMs,
       extraHeaders: input.extraHeaders,
       isEnabled: input.isEnabled
-    });
+    };
+    const saved = repo.saveProviderAsync
+      ? await repo.saveProviderAsync(savePayload)
+      : repo.saveProvider(savePayload);
     services.workspaceManager?.refreshAllEmbeddingClients();
     return saved;
   });

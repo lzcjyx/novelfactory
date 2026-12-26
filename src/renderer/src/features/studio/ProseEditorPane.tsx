@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Columns2,
+  Feather,
   GitBranch,
   Minus,
   Play,
@@ -87,7 +88,7 @@ function measureSelectionAnchor(
   const rawLeft = taRect.left - cRect.left + markerLeft;
   return {
     top: Math.max(10, Math.min(cRect.height - 56, rawTop - 48)),
-    left: Math.max(12, Math.min(Math.max(12, cRect.width - 390), rawLeft - 24))
+    left: Math.max(12, Math.min(Math.max(12, cRect.width - 470), rawLeft - 24))
   };
 }
 
@@ -403,6 +404,30 @@ export function ProseEditorPane() {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
       setIsRewriting(false);
+    }
+  };
+
+  const handleSaveAsStyleSample = async () => {
+    if (!selection || !activeChapter) return;
+    if (selection.text.trim().length < 10) {
+      pushToast('warn', '文风样本至少需选中 10 个字符');
+      return;
+    }
+    try {
+      await getApi().upsertStyleSample({
+        bookId,
+        title: `第${activeChapter.chapterIndex}章摘录`,
+        sceneTag: 'general',
+        content: selection.text.trim(),
+        sourceChapterIndex: activeChapter.chapterIndex,
+        pinned: false,
+        enabled: true
+      });
+      await refreshActiveBook();
+      pushToast('ok', '已存入专属文风样本库（可在「设定与角色 → 文风样本」调整场景标签）');
+      clearSelectionState();
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -773,6 +798,16 @@ export function ProseEditorPane() {
               className="nf-btn-secondary whitespace-nowrap px-2 py-1 text-[11px]"
             >
               自定义…
+            </button>
+            <button
+              type="button"
+              data-testid="selection-action-save-sample"
+              onClick={() => void handleSaveAsStyleSample()}
+              className="nf-btn-ghost inline-flex items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px]"
+              title="将选中段落保存至专属文风样本库"
+            >
+              <Feather size={11} />
+              存为样本
             </button>
             <button
               type="button"

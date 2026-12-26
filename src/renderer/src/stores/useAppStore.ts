@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { HealthPingResponse, AppInfoResponse } from '@shared/contracts/health';
 
 export type WorkbenchView = 'architect' | 'studio' | 'codex' | 'factory';
-export type CodexSubTabId = 'cards' | 'lore' | 'ledger' | 'graph' | 'audit';
+export type CodexSubTabId = 'cards' | 'lore' | 'styles' | 'ledger' | 'graph' | 'audit';
 export type CommandPaletteMode = 'jump' | 'replace';
 export type ThemeMode = 'dark' | 'light';
 export type EditorFontFamily = 'sans' | 'serif';

@@ -4,7 +4,10 @@ import type {
   MemoryRetrieverPort
 } from '@main/domain/ports';
 import { CharacterStateService } from '@main/domain/state/characterStateService';
-import { buildStyleAnchor } from '@main/domain/style/fewShotBuilder';
+import {
+  buildStyleAnchor,
+  selectDynamicStyleSamples
+} from '@main/domain/style/fewShotBuilder';
 import type {
   CharacterDynamicState,
   CharacterRecord,
@@ -37,6 +40,7 @@ export interface AssembledPromptVariables {
   pov_mode: PovMode;
   banned_phrases_list: string;
   style_few_shot_samples: string;
+  dynamic_style_samples?: string;
   p0_world_rules: string;
   p1_character_cards_and_snapshots: string;
   p1_open_foreshadowing: string;
@@ -296,10 +300,19 @@ export class ContextAssembler {
     // P0: System Rules, Style Anchor, Constant World Rules, Chapter Mission & Tail
     // -------------------------------------------------------------------------
     const styleProfile = parseJsonSafe<ParsedStyleProfile>(book.styleProfileJson, {});
+    const allStyleSamples = this.repo.listStyleSamples?.() ?? [];
+    const pinnedSampleTexts = allStyleSamples
+      .filter((s) => s.enabled && s.pinned && s.content.trim())
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((s) => s.content.trim());
+    const combinedPinnedFewShots = [
+      ...(styleProfile.fewShotSamples ?? []),
+      ...pinnedSampleTexts
+    ];
     const styleAnchor = buildStyleAnchor({
       povMode: book.povMode,
       toneDescription: styleProfile.toneDescription,
-      fewShotSamples: styleProfile.fewShotSamples,
+      fewShotSamples: combinedPinnedFewShots,
       customBannedPhrases: styleProfile.bannedPhrases,
       maxSampleTokens: Math.max(250, Math.floor(totalBudget * 0.12))
     });
@@ -940,10 +953,32 @@ export class ContextAssembler {
       .filter(Boolean)
       .join('\n\n');
 
+    const dynamicStyleSelection = selectDynamicStyleSamples({
+      samples: allStyleSamples,
+      seedText: [chapterTitle, chapterOutlineBrief, beatsText].filter(Boolean).join('\n'),
+      maxCount: 2,
+      maxTokens: Math.min(900, Math.max(200, Math.floor((totalBudget - usedTotal) * 0.18)))
+    });
+    if (dynamicStyleSelection.tokenCount > 0 && usedTotal + dynamicStyleSelection.tokenCount <= totalBudget) {
+      usedTotal += dynamicStyleSelection.tokenCount;
+      p2Tokens += dynamicStyleSelection.tokenCount;
+      items.push({
+        id: 'p2:dynamic_style_samples',
+        tier: 'P2',
+        sourceType: 'style_and_rules',
+        label: `动态场景样章（${dynamicStyleSelection.selected.map((s) => s.title).join(' / ')}）`,
+        tokenCount: dynamicStyleSelection.tokenCount,
+        reason: `按场景标签 [${dynamicStyleSelection.matchedTags.join(', ')}] 动态匹配（置于 userPrompt 不影响前缀缓存）`
+      });
+    }
+
     const promptVariables: AssembledPromptVariables = {
       pov_mode: book.povMode,
       banned_phrases_list: bannedPhrases.join('、'),
       style_few_shot_samples: styleFewShotText,
+      ...(dynamicStyleSelection.formattedBlock && dynamicStyleSelection.tokenCount <= totalBudget
+        ? { dynamic_style_samples: dynamicStyleSelection.formattedBlock }
+        : {}),
       p0_world_rules: p0WorldRulesCombined || '（暂无额外世界铁律）',
       p1_character_cards_and_snapshots:
         characterBlocks.join('\n\n') || '（本章暂无指定出场角色档案）',

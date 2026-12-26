@@ -14,6 +14,10 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_BOOK_FILE, input),
   selectTextFiles: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_TEXT_FILES, input),
+  selectArchiveSavePath: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_ARCHIVE_SAVE, input),
+  selectArchiveOpenPath: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DIALOG_SELECT_ARCHIVE_OPEN, input),
   revealPath: (input) => ipcRenderer.invoke(IPC_CHANNELS.SHELL_REVEAL_PATH, input),
   setWindowTheme: (input) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_THEME, input),
 
@@ -38,6 +42,10 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_CREATE_BACKUP, input),
   restoreBookBackup: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_RESTORE_BACKUP, input),
+  exportBookArchive: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_EXPORT_ARCHIVE, input),
+  importBookArchive: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_IMPORT_ARCHIVE, input),
   searchAcrossChapters: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_SEARCH_CHAPTERS, input),
   replaceAcrossChapters: (input) =>
@@ -48,6 +56,8 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_REBUILD_VECTOR_INDEX, input),
   cancelVectorIndexRebuild: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_CANCEL_VECTOR_INDEX_REBUILD, input),
+  getVolumePacing: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_GET_VOLUME_PACING, input),
   onVectorIndexProgress: (listener) => {
     const wrapped = (
       _event: IpcRendererEvent,
@@ -143,6 +153,12 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.FORESHADOWING_UPSERT, input),
   listTimelineEvents: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.TIMELINE_LIST, input),
+  listStyleSamples: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.STYLE_SAMPLE_LIST, input),
+  upsertStyleSample: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.STYLE_SAMPLE_UPSERT, input),
+  deleteStyleSample: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.STYLE_SAMPLE_DELETE, input),
 
   // Batch pipeline runner
   startPipeline: (input) => ipcRenderer.invoke(IPC_CHANNELS.PIPELINE_START, input),

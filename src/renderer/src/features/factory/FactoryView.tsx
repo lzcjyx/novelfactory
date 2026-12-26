@@ -1,26 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  Copy,
   Cpu,
   Download,
-  FolderOpen,
-  FolderSearch,
-  HardDrive,
-  KeyRound,
   ListFilter,
   Pause,
   Pencil,
   Play,
-  Plus,
   RotateCw,
   Save,
   Sparkles,
-  Trash2,
   Wifi
 } from 'lucide-react';
 import {
-  DEFAULT_PROVIDER_ENDPOINTS,
   RECOMMENDED_ROUTE_PRESETS,
   supportsEmbeddings,
   type RoutePresetDefinition
@@ -29,147 +21,30 @@ import type { ResumePipelineAction } from '@shared/contracts/pipeline';
 import type {
   AgentRole,
   AgentRouteConfig,
-  ModelBinding,
-  PipelineStage,
-  ProviderType,
-  ThinkingLevelOption,
-  ThinkingOptions
+  ModelBinding
 } from '@shared/types/domain';
 import {
   ApprovalBadge,
-  Badge,
   RunStatusBadge
 } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
-import { copyTextToClipboard } from '@renderer/lib/pathUtils';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
-import { formatCacheHitRate } from '@shared/utils/usageMetrics';
-import { BookBackupsPanel } from './BookBackupsPanel';
-import { UsageBreakdownPanel } from './UsageBreakdownPanel';
-import { VectorIndexPanel } from './VectorIndexPanel';
-
-const STAGES: ReadonlyArray<{ id: PipelineStage; label: string; short: string }> = [
-  { id: 'beat', label: '1. 节拍编排', short: '节拍' },
-  { id: 'assemble', label: '2. 记忆装配', short: '记忆' },
-  { id: 'write', label: '3. 流式写稿', short: '写稿' },
-  { id: 'critic', label: '4. 质检门禁', short: '质检' },
-  { id: 'extract', label: '5. 状态落库', short: '落库' }
-];
-
-const AGENT_ROLES: ReadonlyArray<{ role: AgentRole; label: string; hint: string }> = [
-  { role: 'architect', label: 'Architect 策划师', hint: '世界观 / 总纲 / 卷纲' },
-  { role: 'planner', label: 'Planner 分镜师', hint: '细纲拆节拍' },
-  { role: 'writer', label: 'Writer 写手', hint: '流式正文生成' },
-  { role: 'critic', label: 'Critic 审计官', hint: '逻辑 / OOC / 文风质检' },
-  { role: 'extractor', label: 'Extractor 档案员', hint: '增量状态与摘要' }
-];
-
-type ThinkingModeValue = '' | 'off' | 'on' | ThinkingLevelOption;
-
-interface RouteDraftEntry {
-  primaryProviderId: string;
-  primaryModel: string;
-  primaryThinkingMode: ThinkingModeValue;
-  primaryTemperature?: number;
-  primaryMaxOutputTokensDraft: string;
-  primaryThinking?: ThinkingOptions;
-  fallbackProviderId: string;
-  fallbackModel: string;
-  fallbackTemperature?: number;
-  fallbackMaxOutputTokensDraft: string;
-  fallbackThinking?: ThinkingOptions;
-}
-
-function parseMaxOutputTokensDraft(
-  raw: string,
-  label: string
-): { ok: true; value: number | undefined } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { ok: true, value: undefined };
-  }
-  if (!/^\d+$/.test(trimmed)) {
-    return {
-      ok: false,
-      error: `${label} 需为 1–1000000 的整数（留空使用模型默认）`
-    };
-  }
-  const num = Number(trimmed);
-  if (!Number.isSafeInteger(num) || num < 1 || num > 1_000_000) {
-    return {
-      ok: false,
-      error: `${label} 需为 1–1000000 的整数（留空使用模型默认）`
-    };
-  }
-  return { ok: true, value: num };
-}
-
-function thinkingToMode(thinking?: ThinkingOptions): ThinkingModeValue {
-  if (!thinking) return '';
-  if (thinking.enabled === false) return 'off';
-  if (thinking.level) return thinking.level;
-  if (thinking.enabled === true || thinking.budgetTokens !== undefined) return 'on';
-  return '';
-}
-
-function modeToThinking(
-  mode: ThinkingModeValue,
-  existing?: ThinkingOptions
-): ThinkingOptions | undefined {
-  if (mode === '') return undefined;
-  if (mode === 'off') return { enabled: false };
-  if (mode === 'on') {
-    return {
-      enabled: true,
-      ...(existing?.budgetTokens !== undefined ? { budgetTokens: existing.budgetTokens } : {})
-    };
-  }
-  return {
-    enabled: true,
-    level: mode,
-    ...(existing?.budgetTokens !== undefined ? { budgetTokens: existing.budgetTokens } : {})
-  };
-}
-
-function formatDurationCompact(durationMs: number): string {
-  if (!Number.isFinite(durationMs) || durationMs < 0) return '-';
-  if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
-  return `${(durationMs / 1000).toFixed(1)}s`;
-}
-
-function SectionHeading({
-  icon: Icon,
-  title,
-  description,
-  right
-}: {
-  icon: typeof Activity;
-  title: string;
-  description?: string;
-  right?: React.ReactNode;
-}) {
-  return (
-    <div
-      className="flex flex-wrap items-center justify-between gap-2 border-b pb-3"
-      style={{ borderColor: 'var(--border-subtle)' }}
-    >
-      <div className="min-w-0">
-        <div className="flex items-center gap-2">
-          <Icon size={14.5} strokeWidth={1.7} style={{ color: 'var(--text-muted)' }} />
-          <h2 className="text-[14px] font-semibold tracking-[-0.01em]">{title}</h2>
-        </div>
-        {description && (
-          <p className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-muted)' }}>
-            {description}
-          </p>
-        )}
-      </div>
-      {right}
-    </div>
-  );
-}
+import { BudgetPricingPanel } from './BudgetPricingPanel';
+import { EmbeddingPanel } from './EmbeddingPanel';
+import {
+  AGENT_ROLES,
+  STAGES,
+  SectionHeading,
+  modeToThinking,
+  parseMaxOutputTokensDraft,
+  thinkingToMode,
+  type RouteDraftEntry,
+  type ThinkingModeValue
+} from './factoryShared';
+import { LocalStoragePanel } from './LocalStoragePanel';
+import { ProvidersPanel } from './ProvidersPanel';
 
 export function FactoryView() {
   const pushToast = useAppStore((s) => s.pushToast);
@@ -177,22 +52,12 @@ export function FactoryView() {
 
   // Fine-grained selectors so streaming writer_text deltas never re-render FactoryView
   const bookState = useWorkspaceStore((s) => s.bookState);
-  const activeBookId = useWorkspaceStore((s) => s.activeBookId);
-  const activeBookDbPath = useWorkspaceStore((s) =>
-    s.activeBookId ? s.books.find((b) => b.id === s.activeBookId)?.dbPath ?? null : null
-  );
   const providers = useWorkspaceStore((s) => s.providers);
   const modelsByProvider = useWorkspaceStore((s) => s.modelsByProvider);
   const loadingModelsByProvider = useWorkspaceStore((s) => s.loadingModelsByProvider);
-  const modelFetchErrorByProvider = useWorkspaceStore((s) => s.modelFetchErrorByProvider);
   const routes = useWorkspaceStore((s) => s.routes);
-  const pricing = useWorkspaceStore((s) => s.pricing);
   const embeddingStatus = useWorkspaceStore((s) => s.embeddingStatus);
-  const storageInfo = useWorkspaceStore((s) => s.storageInfo);
   const runtimeSettings = useWorkspaceStore((s) => s.runtimeSettings);
-  const todayUsage = useWorkspaceStore((s) => s.todayUsage);
-  const totalUsage = useWorkspaceStore((s) => s.totalUsage);
-  const usageLogs = useWorkspaceStore((s) => s.usageLogs);
   const liveRun = useWorkspaceStore((s) => s.liveRun);
   const liveStage = useWorkspaceStore((s) => s.liveStage);
   const reasoningLogs = useWorkspaceStore((s) => s.reasoningLogs);
@@ -200,9 +65,7 @@ export function FactoryView() {
 
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
   const refreshAiConfig = useWorkspaceStore((s) => s.refreshAiConfig);
-  const refreshStorageInfo = useWorkspaceStore((s) => s.refreshStorageInfo);
   const fetchProviderModels = useWorkspaceStore((s) => s.fetchProviderModels);
-  const clearProviderModels = useWorkspaceStore((s) => s.clearProviderModels);
   const refreshUsage = useWorkspaceStore((s) => s.refreshUsage);
   const clearStreamingLogs = useWorkspaceStore((s) => s.clearStreamingLogs);
 
@@ -217,18 +80,6 @@ export function FactoryView() {
   const [criticFeedback, setCriticFeedback] = useState('');
   const [isStarting, setIsStarting] = useState(false);
   const [isResuming, setIsResuming] = useState(false);
-
-  // Storage state
-  const [isUpdatingDir, setIsUpdatingDir] = useState(false);
-
-  // Provider form
-  const [provId, setProvId] = useState('');
-  const [provName, setProvName] = useState('');
-  const [provType, setProvType] = useState<ProviderType>('deepseek');
-  const [provBaseUrl, setProvBaseUrl] = useState<string>('https://api.deepseek.com');
-  const [provApiKey, setProvApiKey] = useState('');
-  const [provTimeoutMs, setProvTimeoutMs] = useState(180000);
-  const [provEnabled, setProvEnabled] = useState(true);
 
   // Route draft map
   const [routeDrafts, setRouteDrafts] = useState<Record<AgentRole, RouteDraftEntry>>({
@@ -254,17 +105,6 @@ export function FactoryView() {
   const [sessionLimitCooldownDraft, setSessionLimitCooldownDraft] = useState('5000');
   const [interStageDelayDraft, setInterStageDelayDraft] = useState('0');
   const [isSavingRuntimeSettings, setIsSavingRuntimeSettings] = useState(false);
-
-  // Pricing draft
-  const [priceProvType, setPriceProvType] = useState<ProviderType>('deepseek');
-  const [pricePattern, setPricePattern] = useState('');
-  const [priceIn, setPriceIn] = useState(0.3);
-  const [priceCachedIn, setPriceCachedIn] = useState(0.006);
-  const [priceOut, setPriceOut] = useState(1.2);
-
-  useEffect(() => {
-    void refreshStorageInfo();
-  }, [refreshStorageInfo]);
 
   useEffect(() => {
     if (!bookState || bookState.volumes.length === 0) {
@@ -359,89 +199,13 @@ export function FactoryView() {
     [bookState?.volumes, selectedVolId]
   );
 
-  const handleChangeDefaultDir = async () => {
-    setIsUpdatingDir(true);
-    try {
-      const picked = await getApi().selectFolder({
-        title: '选择默认新书保存目录',
-        ...(storageInfo?.defaultBooksRootDir
-          ? { defaultPath: storageInfo.defaultBooksRootDir }
-          : {})
-      });
-      if (picked.canceled || !picked.path) {
-        return;
-      }
-      await getApi().setDefaultBooksDir({ dirPath: picked.path });
-      await refreshStorageInfo();
-      pushToast('ok', '默认新书保存目录已更新');
-    } catch (error) {
-      pushToast('danger', error instanceof Error ? error.message : String(error));
-    } finally {
-      setIsUpdatingDir(false);
-    }
-  };
-
-  const handleRevealPath = async (targetPath: string) => {
-    try {
-      await getApi().revealPath({ path: targetPath });
-    } catch (error) {
-      pushToast('danger', error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const handleCopyPath = async (targetPath: string, label: string) => {
-    const ok = await copyTextToClipboard(targetPath);
-    pushToast(ok ? 'ok' : 'warn', ok ? `已复制${label}` : '复制失败，请手动查看');
-  };
-
-  const handleSaveProvider = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const id = provId.trim() || `${provType}-${Date.now().toString(36)}`;
-    if (!provName.trim()) {
-      pushToast('warn', '请输入供应商名称');
-      return;
-    }
-    try {
-      await getApi().saveProvider({
-        id,
-        name: provName.trim(),
-        providerType: provType,
-        baseUrl: provBaseUrl.trim() || null,
-        apiKey: provApiKey.trim() ? provApiKey.trim() : undefined,
-        timeoutMs: Math.max(1000, Math.min(600_000, Math.trunc(provTimeoutMs) || 180000)),
-        isEnabled: provEnabled
-      });
-      clearProviderModels(id);
-      await refreshAiConfig();
-      const savedName = provName.trim();
-      setProvId('');
-      setProvName('');
-      setProvApiKey('');
-      setProvTimeoutMs(180000);
-      setProvEnabled(true);
-      pushToast('ok', `已加密保存供应商${formatCornerQuotedTitle(savedName)}（Windows DPAPI safeStorage）`);
-    } catch (error) {
-      pushToast('danger', error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const handleDeleteProvider = async (providerId: string) => {
-    try {
-      await getApi().deleteProvider({ providerId });
-      clearProviderModels(providerId);
-      await refreshAiConfig();
-      pushToast('info', '已删除供应商配置');
-    } catch (error) {
-      pushToast('danger', error instanceof Error ? error.message : String(error));
-    }
-  };
-
   const handleFetchModels = async (
     providerId: string,
     target?:
       | { kind: 'primary'; role: AgentRole }
       | { kind: 'fallback'; role: AgentRole }
       | { kind: 'embedding' }
+      | { kind?: 'chat' | 'embedding' }
   ) => {
     if (!providerId) {
       pushToast('warn', '请先选择供应商');
@@ -779,29 +543,6 @@ export function FactoryView() {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
       setIsSavingRuntimeSettings(false);
-    }
-  };
-
-  const handleSavePricing = async () => {
-    if (!pricePattern.trim()) {
-      pushToast('warn', '请输入模型匹配名');
-      return;
-    }
-    try {
-      await getApi().savePricing({
-        providerType: priceProvType,
-        modelPattern: pricePattern.trim(),
-        pricing: {
-          inputPerMillionUsd: Math.max(0, priceIn),
-          cachedInputPerMillionUsd: Math.max(0, priceCachedIn),
-          outputPerMillionUsd: Math.max(0, priceOut)
-        }
-      });
-      await refreshAiConfig();
-      setPricePattern('');
-      pushToast('ok', '自定义模型单价已保存');
-    } catch (error) {
-      pushToast('danger', error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -1288,546 +1029,21 @@ export function FactoryView() {
         )}
       </section>
 
-      {/* Local Storage & Default Save Path */}
-      <section className="nf-panel space-y-3.5 p-5" data-testid="factory-storage-section">
-        <SectionHeading
-          icon={HardDrive}
-          title="本地存储与默认保存路径"
-          description="每本小说独立保存为文件夹与 novel.sqlite；修改默认目录仅影响后续新建项目，已有项目位置保持不变。"
-        />
+      <LocalStoragePanel />
 
-        <div
-          className="rounded-md border"
-          style={{
-            borderColor: 'var(--border-subtle)',
-            background: 'var(--bg-rail)'
-          }}
-        >
-          {/* Default books root directory */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
-            <div className="min-w-0 flex-1">
-              <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                默认新书保存目录
-              </div>
-              <div
-                className="font-mono-data mt-0.5 truncate text-[11.5px]"
-                style={{ color: 'var(--text-primary)' }}
-                title={storageInfo?.defaultBooksRootDir ?? ''}
-                data-testid="storage-default-dir"
-              >
-                {storageInfo?.defaultBooksRootDir ?? '加载中…'}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                disabled={isUpdatingDir}
-                onClick={() => void handleChangeDefaultDir()}
-                data-testid="change-default-dir-btn"
-                className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px]"
-              >
-                <FolderSearch size={12} />
-                {isUpdatingDir ? '切换中…' : '更改目录…'}
-              </button>
-              <button
-                type="button"
-                disabled={!storageInfo?.defaultBooksRootDir}
-                onClick={() =>
-                  storageInfo?.defaultBooksRootDir &&
-                  void handleCopyPath(storageInfo.defaultBooksRootDir, '默认保存目录')
-                }
-                data-testid="copy-default-dir-btn"
-                className="nf-btn-ghost inline-flex h-7 w-7 items-center justify-center"
-                title="复制默认保存目录"
-                aria-label="复制默认保存目录"
-              >
-                <Copy size={12} />
-              </button>
-              <button
-                type="button"
-                disabled={!storageInfo?.defaultBooksRootDir}
-                onClick={() =>
-                  storageInfo?.defaultBooksRootDir &&
-                  void handleRevealPath(storageInfo.defaultBooksRootDir)
-                }
-                data-testid="reveal-default-dir-btn"
-                className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11.5px]"
-              >
-                <FolderOpen size={12} />
-                打开
-              </button>
-            </div>
-          </div>
+      <ProvidersPanel onFetchModels={handleFetchModels} />
 
-          {/* Active book project DB */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-3.5 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                当前书籍项目文件
-                {activeBookId && bookState ? `（《${bookState.book.title}》）` : ''}
-              </div>
-              <div
-                className="font-mono-data mt-0.5 truncate text-[11.5px]"
-                style={{ color: activeBookDbPath ? 'var(--text-primary)' : 'var(--text-muted)' }}
-                title={activeBookDbPath ?? ''}
-                data-testid="storage-active-book-path"
-              >
-                {activeBookDbPath ?? '当前未打开任何书籍'}
-              </div>
-            </div>
-            {activeBookDbPath && (
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPath(activeBookDbPath, '项目文件路径')}
-                  data-testid="copy-active-book-btn"
-                  className="nf-btn-ghost inline-flex h-7 w-7 items-center justify-center"
-                  title="复制当前项目路径"
-                  aria-label="复制当前项目路径"
-                >
-                  <Copy size={12} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleRevealPath(activeBookDbPath)}
-                  data-testid="reveal-active-book-btn"
-                  className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11.5px]"
-                >
-                  <FolderOpen size={12} />
-                  打开位置
-                </button>
-              </div>
-            )}
-          </div>
-
-          <BookBackupsPanel />
-
-          {/* Global config DB */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t px-3.5 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11.5px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                全局配置与密钥库（global.sqlite）
-              </div>
-              <div
-                className="font-mono-data mt-0.5 truncate text-[11.5px]"
-                style={{ color: 'var(--text-primary)' }}
-                title={storageInfo?.globalDbPath ?? ''}
-                data-testid="storage-global-db-path"
-              >
-                {storageInfo?.globalDbPath ?? '加载中…'}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                disabled={!storageInfo?.globalDbPath}
-                onClick={() =>
-                  storageInfo?.globalDbPath &&
-                  void handleCopyPath(storageInfo.globalDbPath, '全局配置库路径')
-                }
-                data-testid="copy-global-db-btn"
-                className="nf-btn-ghost inline-flex h-7 w-7 items-center justify-center"
-                title="复制全局配置库路径"
-                aria-label="复制全局配置库路径"
-              >
-                <Copy size={12} />
-              </button>
-              <button
-                type="button"
-                disabled={!storageInfo?.globalDbPath}
-                onClick={() =>
-                  storageInfo?.globalDbPath && void handleRevealPath(storageInfo.globalDbPath)
-                }
-                data-testid="reveal-global-db-btn"
-                className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11.5px]"
-              >
-                <FolderOpen size={12} />
-                打开位置
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Providers & API Keys (DPAPI) */}
-      <section className="nf-panel space-y-4 p-5">
-        <SectionHeading
-          icon={KeyRound}
-          title="供应商配置与 DPAPI 密钥库"
-          description="密钥经 Windows safeStorage（DPAPI）加密存入本地 SQLite，界面与日志仅保留脱敏掩码。"
-        />
-
-        {providers.length > 0 && (
-          <div className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-3">
-            {providers.map((p) => {
-              const fetchedModels = modelsByProvider[p.id];
-              const isLoadingModels = Boolean(loadingModelsByProvider[p.id]);
-              const fetchError = modelFetchErrorByProvider[p.id];
-              return (
-                <div
-                  key={p.id}
-                  className="flex flex-col justify-between space-y-2.5 rounded-md border p-3 transition-colors duration-150"
-                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
-                  data-testid={`provider-card-${p.id}`}
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[13px] font-medium">{p.name}</span>
-                      <Badge tone={p.isEnabled ? 'ok' : 'warn'}>
-                        {p.isEnabled ? p.providerType : `${p.providerType} · 已禁用`}
-                      </Badge>
-                    </div>
-                    <div
-                      className="font-mono-data truncate text-[10.5px]"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      ID: {p.id} · 超时 {(p.timeoutMs / 1000).toFixed(0)}s
-                    </div>
-                    <div
-                      className="font-mono-data truncate text-[10.5px]"
-                      style={{ color: 'var(--text-secondary)' }}
-                      title={p.baseUrl || 'SDK 默认端点'}
-                    >
-                      {p.baseUrl || 'SDK 默认端点'}
-                    </div>
-                    <div
-                      className="font-mono-data text-[10.5px]"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      密钥：{p.hasApiKey ? (p.apiKeyMasked ?? '已加密保存') : '未设置'}
-                    </div>
-                    {fetchedModels !== undefined && (
-                      <div
-                        className="font-mono-data text-[10.5px]"
-                        style={{
-                          color: fetchError
-                            ? 'var(--status-warn)'
-                            : fetchedModels.length > 0
-                              ? 'var(--status-ok)'
-                              : 'var(--status-warn)'
-                        }}
-                        data-testid={`provider-models-count-${p.id}`}
-                      >
-                        {fetchError
-                          ? `已缓存 ${fetchedModels.length} 个模型（刷新失败）`
-                          : `已获取 ${fetchedModels.length} 个模型`}
-                      </div>
-                    )}
-                    {fetchError && (
-                      <div
-                        className="font-mono-data truncate text-[10.5px]"
-                        style={{ color: 'var(--status-danger)' }}
-                        title={fetchError}
-                      >
-                        获取失败：{fetchError}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex justify-end gap-1.5 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <button
-                      type="button"
-                      className="nf-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px]"
-                      data-testid={`fetch-models-${p.id}`}
-                      disabled={!p.isEnabled || isLoadingModels}
-                      onClick={() => void handleFetchModels(p.id)}
-                    >
-                      <RotateCw size={11} className={isLoadingModels ? 'animate-spin' : undefined} />
-                      {isLoadingModels ? '获取中…' : '获取模型'}
-                    </button>
-                    <button
-                      type="button"
-                      className="nf-btn-ghost px-2 py-1 text-[11px]"
-                      data-testid={`edit-provider-${p.id}`}
-                      onClick={() => {
-                        setProvId(p.id);
-                        setProvName(p.name);
-                        setProvType(p.providerType);
-                        setProvBaseUrl(p.baseUrl ?? '');
-                        setProvTimeoutMs(p.timeoutMs);
-                        setProvEnabled(p.isEnabled);
-                        setProvApiKey('');
-                      }}
-                    >
-                      编辑
-                    </button>
-                    <button
-                      type="button"
-                      className="nf-btn-danger px-2 py-1 text-[11px]"
-                      onClick={() => void handleDeleteProvider(p.id)}
-                      aria-label={`删除供应商 ${p.name}`}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        <form
-          onSubmit={(e) => void handleSaveProvider(e)}
-          className="grid gap-2.5 rounded-md border p-3.5 md:grid-cols-6"
-          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
-        >
-          <input
-            className="nf-input px-2.5 py-1.5 text-xs"
-            placeholder="供应商 ID（可选）"
-            value={provId}
-            onChange={(e) => setProvId(e.target.value)}
-            data-testid="provider-id-input"
-          />
-          <input
-            className="nf-input px-2.5 py-1.5 text-xs"
-            placeholder="显示名称 *"
-            value={provName}
-            onChange={(e) => setProvName(e.target.value)}
-            data-testid="provider-name-input"
-            required
-          />
-          <select
-            className="nf-input px-2.5 py-1.5 text-xs"
-            value={provType}
-            onChange={(e) => {
-              const t = e.target.value as ProviderType;
-              setProvType(t);
-              setProvBaseUrl(DEFAULT_PROVIDER_ENDPOINTS[t] ?? '');
-            }}
-            data-testid="provider-type-select"
-          >
-            <option value="deepseek">DeepSeek</option>
-            <option value="gemini">Google Gemini (@google/genai)</option>
-            <option value="openai">OpenAI</option>
-            <option value="siliconflow">SiliconFlow 硅基流动</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="ollama">Ollama 本地</option>
-            <option value="openai_compatible">自定义 OpenAI 兼容</option>
-          </select>
-          <input
-            className="nf-input font-mono-data px-2.5 py-1.5 text-xs md:col-span-2"
-            placeholder="Base URL（Gemini 可留空）"
-            value={provBaseUrl}
-            onChange={(e) => setProvBaseUrl(e.target.value)}
-            data-testid="provider-baseurl-input"
-          />
-          <input
-            type="password"
-            className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
-            placeholder="API Key（留空保留原密钥）"
-            value={provApiKey}
-            onChange={(e) => setProvApiKey(e.target.value)}
-            data-testid="provider-apikey-input"
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5 md:col-span-6">
-            <div
-              className="flex flex-wrap items-center gap-4 text-[11px]"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <label className="flex items-center gap-1.5">
-                超时 (ms)
-                <input
-                  type="number"
-                  min={1000}
-                  max={600000}
-                  step={1000}
-                  className="nf-input font-mono-data w-24 px-2 py-1 text-xs"
-                  value={provTimeoutMs}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    if (Number.isFinite(val)) setProvTimeoutMs(val);
-                  }}
-                  data-testid="provider-timeout-input"
-                />
-              </label>
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  className="nf-checkbox"
-                  checked={provEnabled}
-                  onChange={(e) => setProvEnabled(e.target.checked)}
-                  data-testid="provider-enabled-checkbox"
-                />
-                启用该供应商
-              </label>
-              <span style={{ color: 'var(--text-muted)' }}>
-                思考/审计模型建议 120000–240000ms，常规模型 60000ms。
-              </span>
-            </div>
-            <button
-              type="submit"
-              data-testid="save-provider-btn"
-              className="nf-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
-            >
-              <Plus size={13} />
-              保存供应商
-            </button>
-          </div>
-        </form>
-      </section>
-
-      {/* Embedding Mode A / B Configuration */}
-      <section className="nf-panel space-y-3.5 p-5">
-        <SectionHeading
-          icon={Sparkles}
-          title="混合检索 Embedding 绑定"
-          description={
-            embeddingStatus?.notice ??
-            '未配置 Embedding 时自动降级为 FTS5 中文分词 + 实体共现检索。'
-          }
-          right={
-            <Badge tone={embeddingStatus?.effectiveMode === 'hybrid' ? 'ok' : 'warn'} dot>
-              <span data-testid="embedding-mode-badge">
-                {embeddingStatus?.effectiveMode === 'hybrid'
-                  ? 'Mode A · 混合向量 + FTS5'
-                  : 'Mode B · FTS5 本地降级'}
-              </span>
-            </Badge>
-          }
-        />
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            className="nf-input max-w-xs px-2.5 py-1.5 text-xs"
-            value={embProviderId}
-            onChange={(e) => {
-              setEmbProviderId(e.target.value);
-              setManualEmbedding(false);
-            }}
-            data-testid="embedding-provider-select"
-          >
-            <option value="">-- 选择 Embedding 供应商 --</option>
-            {embeddingProviders.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.providerType})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            disabled={
-              !embProviderId ||
-              Boolean(loadingModelsByProvider[embProviderId]) ||
-              !embeddingProviders.some((p) => p.id === embProviderId && p.isEnabled)
-            }
-            onClick={() => void handleFetchModels(embProviderId, { kind: 'embedding' })}
-            data-testid="fetch-embedding-models-btn"
-            className="nf-btn-secondary inline-flex shrink-0 items-center gap-1 px-2.5 py-1.5 text-xs"
-          >
-            <RotateCw
-              size={12}
-              className={loadingModelsByProvider[embProviderId] ? 'animate-spin' : undefined}
-            />
-            {loadingModelsByProvider[embProviderId] ? '获取中…' : '获取模型'}
-          </button>
-          {(() => {
-            const embModels = embProviderId ? (modelsByProvider[embProviderId] ?? []) : [];
-            const showSelect = embModels.length > 0 && !manualEmbedding;
-            const embRecommended = embModels.filter((m) => m.isEmbedding);
-            const embOthers = embModels.filter((m) => !m.isEmbedding);
-            const hasCurrentInList = embModels.some((m) => m.id === embModel);
-            return (
-              <>
-                {showSelect ? (
-                  <select
-                    className="nf-input font-mono-data min-w-[14rem] max-w-md flex-1 px-2.5 py-1.5 text-xs"
-                    title={embModel || '选择 Embedding 模型'}
-                    value={embModel}
-                    onChange={(e) => setEmbModel(e.target.value)}
-                    data-testid="embedding-model-select"
-                  >
-                    <option value="">-- 选择 Embedding 模型 --</option>
-                    {embModel && !hasCurrentInList && (
-                      <option value={embModel}>{embModel}（未在列表）</option>
-                    )}
-                    {embRecommended.length > 0 ? (
-                      <>
-                        <optgroup label="推荐 Embedding 模型">
-                          {embRecommended.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.displayName && m.displayName !== m.id
-                                ? `${m.id} (${m.displayName})`
-                                : m.id}
-                            </option>
-                          ))}
-                        </optgroup>
-                        {embOthers.length > 0 && (
-                          <optgroup label="其他模型">
-                            {embOthers.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.displayName && m.displayName !== m.id
-                                  ? `${m.id} (${m.displayName})`
-                                  : m.id}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </>
-                    ) : (
-                      embModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.displayName && m.displayName !== m.id
-                            ? `${m.id} (${m.displayName})`
-                            : m.id}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                ) : (
-                  <input
-                    className="nf-input font-mono-data min-w-[14rem] max-w-md flex-1 px-2.5 py-1.5 text-xs"
-                    placeholder="例如：BAAI/bge-m3 / gemini-embedding-001"
-                    value={embModel}
-                    onChange={(e) => setEmbModel(e.target.value)}
-                    data-testid="embedding-model-input"
-                  />
-                )}
-                {embModels.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="toggle-embedding-model-manual"
-                    className="nf-btn-ghost inline-flex shrink-0 items-center gap-1 px-2 py-1.5 text-xs"
-                    title={manualEmbedding ? '切换回下拉列表选择' : '切换为手动输入'}
-                    onClick={() => setManualEmbedding((prev) => !prev)}
-                  >
-                    {manualEmbedding ? <ListFilter size={12} /> : <Pencil size={12} />}
-                    {manualEmbedding ? '列表选择' : '手动输入'}
-                  </button>
-                )}
-              </>
-            );
-          })()}
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              disabled={!embProviderId || !embModel.trim()}
-              onClick={() =>
-                void handleSaveEmbedding({
-                  providerId: embProviderId,
-                  model: embModel.trim()
-                })
-              }
-              data-testid="save-embedding-btn"
-              className="nf-btn-primary px-3 py-1.5 text-xs"
-            >
-              启用 Mode A 混合检索
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleSaveEmbedding(null)}
-              data-testid="clear-embedding-btn"
-              className="nf-btn-secondary px-3 py-1.5 text-xs"
-            >
-              清除并降级 Mode B
-            </button>
-          </div>
-        </div>
-        {embeddingProviders.length === 0 && (
-          <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            当前暂无支持 Embedding 的供应商（DeepSeek 不提供 Embedding 接口）；可添加 SiliconFlow / OpenAI / Gemini / Ollama，或保持 Mode B。
-          </p>
-        )}
-        <VectorIndexPanel />
-      </section>
+      <EmbeddingPanel
+        embeddingProviders={embeddingProviders}
+        embProviderId={embProviderId}
+        setEmbProviderId={setEmbProviderId}
+        embModel={embModel}
+        setEmbModel={setEmbModel}
+        manualEmbedding={manualEmbedding}
+        setManualEmbedding={setManualEmbedding}
+        onFetchModels={handleFetchModels}
+        onSaveEmbedding={handleSaveEmbedding}
+      />
 
       {/* 5-Role Routing */}
       <section className="nf-panel space-y-4 p-5">
@@ -2350,233 +1566,7 @@ export function FactoryView() {
         </div>
       </section>
 
-      {/* Budget & Usage Statistics + Custom Pricing */}
-      <section className="grid grid-cols-1 gap-5 xl:grid-cols-[1.35fr_1fr]">
-        <div className="nf-panel space-y-4 p-5">
-          <div
-            className="flex items-center justify-between border-b pb-3"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <h2 className="text-[14px] font-semibold tracking-[-0.01em]">费用统计与调用日志</h2>
-            <span className="font-mono-data text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              最近 {usageLogs.length} 条
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div
-              className="rounded-md border px-3.5 py-3"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
-              data-testid="usage-kpi-today"
-            >
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                今日花费
-              </div>
-              <div className="font-mono-data mt-1 text-[20px] font-semibold tracking-tight">
-                ${todayUsage.totalCostUsd.toFixed(4)}
-              </div>
-              <div
-                className="font-mono-data mt-0.5 text-[10.5px]"
-                style={{ color: 'var(--text-muted)' }}
-                title={
-                  todayUsage.promptTokens > 0
-                    ? `输入 ${todayUsage.promptTokens.toLocaleString()} t · 缓存 ${todayUsage.cachedTokens.toLocaleString()} t`
-                    : '暂无输入 Token 记录'
-                }
-              >
-                {todayUsage.totalCalls} 次 · {todayUsage.totalTokens.toLocaleString()} t · 缓存{' '}
-                {formatCacheHitRate(todayUsage.cacheHitRate)}
-              </div>
-            </div>
-            <div
-              className="rounded-md border px-3.5 py-3"
-              style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
-              data-testid="usage-kpi-total"
-            >
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                累计总花费
-              </div>
-              <div className="font-mono-data mt-1 text-[20px] font-semibold tracking-tight">
-                ${totalUsage.totalCostUsd.toFixed(4)}
-              </div>
-              <div
-                className="font-mono-data mt-0.5 text-[10.5px]"
-                style={{ color: 'var(--text-muted)' }}
-                title={
-                  totalUsage.promptTokens > 0
-                    ? `输入 ${totalUsage.promptTokens.toLocaleString()} t · 缓存 ${totalUsage.cachedTokens.toLocaleString()} t`
-                    : '暂无输入 Token 记录'
-                }
-              >
-                {totalUsage.totalCalls} 次 · {totalUsage.totalTokens.toLocaleString()} t · 缓存{' '}
-                {formatCacheHitRate(totalUsage.cacheHitRate)}
-              </div>
-            </div>
-          </div>
-
-          <UsageBreakdownPanel />
-
-          <div
-            className="pane-scroll max-h-56 overflow-auto rounded-md border"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <table className="w-full text-left text-[11px]" data-testid="usage-logs-table">
-              <thead style={{ background: 'var(--bg-rail)', color: 'var(--text-muted)' }}>
-                <tr>
-                  <th className="px-2 py-1.5 font-medium">角色</th>
-                  <th className="px-2 py-1.5 font-medium">模型</th>
-                  <th className="px-2 py-1.5 font-medium">状态</th>
-                  <th className="px-2 py-1.5 text-right font-medium">耗时</th>
-                  <th className="px-2 py-1.5 text-right font-medium">Tokens</th>
-                  <th className="px-2 py-1.5 text-right font-medium">思考</th>
-                  <th className="px-2 py-1.5 text-right font-medium">USD</th>
-                </tr>
-              </thead>
-              <tbody className="font-mono-data">
-                {usageLogs.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="p-4 text-center" style={{ color: 'var(--text-muted)' }}>
-                      暂无调用记录
-                    </td>
-                  </tr>
-                ) : (
-                  usageLogs.map((log) => (
-                    <tr
-                      key={log.id}
-                      className="border-t"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    >
-                      <td className="px-2 py-1.5">{log.agentRole}</td>
-                      <td className="max-w-[7.5rem] truncate px-2 py-1.5" title={log.model}>
-                        {log.model}
-                      </td>
-                      <td
-                        className="whitespace-nowrap px-2 py-1.5"
-                        style={{ color: log.success ? 'var(--status-ok)' : 'var(--status-danger)' }}
-                        title={log.errorCode ?? 'OK'}
-                      >
-                        {log.success ? 'OK' : log.errorCode || 'ERR'}
-                      </td>
-                      <td className="whitespace-nowrap px-2 py-1.5 text-right">
-                        {formatDurationCompact(log.durationMs)}
-                      </td>
-                      <td className="px-2 py-1.5 text-right">{log.totalTokens}</td>
-                      <td
-                        className="px-2 py-1.5 text-right"
-                        style={{
-                          color:
-                            log.reasoningTokens > 0 ? 'var(--mark-warm)' : 'var(--text-muted)'
-                        }}
-                      >
-                        {log.reasoningTokens}
-                      </td>
-                      <td className="px-2 py-1.5 text-right">${log.costUsd.toFixed(5)}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="nf-panel space-y-4 p-5">
-          <div className="border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
-            <h2 className="text-[14px] font-semibold tracking-[-0.01em]">
-              自定义模型单价（USD / 百万 Token）
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              className="nf-input px-2.5 py-1.5 text-xs"
-              value={priceProvType}
-              onChange={(e) => setPriceProvType(e.target.value as ProviderType)}
-            >
-              <option value="deepseek">deepseek</option>
-              <option value="gemini">gemini</option>
-              <option value="openai">openai</option>
-              <option value="openrouter">openrouter</option>
-              <option value="siliconflow">siliconflow</option>
-              <option value="ollama">ollama</option>
-              <option value="openai_compatible">openai_compatible</option>
-            </select>
-            <input
-              className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
-              placeholder="模型匹配名（如 my-model*）"
-              value={pricePattern}
-              onChange={(e) => setPricePattern(e.target.value)}
-            />
-            <input
-              type="number"
-              step="0.001"
-              min={0}
-              className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
-              placeholder="输入价 ($/M)"
-              title="输入价（未命中缓存）USD / 1M Tokens"
-              value={priceIn}
-              onChange={(e) => setPriceIn(Number(e.target.value) || 0)}
-            />
-            <input
-              type="number"
-              step="0.001"
-              min={0}
-              className="nf-input font-mono-data px-2.5 py-1.5 text-xs"
-              placeholder="缓存输入价 ($/M)"
-              title="缓存命中输入价 USD / 1M Tokens"
-              value={priceCachedIn}
-              onChange={(e) => setPriceCachedIn(Number(e.target.value) || 0)}
-            />
-            <input
-              type="number"
-              step="0.001"
-              min={0}
-              className="nf-input font-mono-data col-span-2 px-2.5 py-1.5 text-xs"
-              placeholder="输出价 ($/M)"
-              title="输出价 USD / 1M Tokens"
-              value={priceOut}
-              onChange={(e) => setPriceOut(Number(e.target.value) || 0)}
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleSavePricing()}
-            className="nf-btn-secondary w-full py-1.5 text-xs"
-          >
-            保存 / 覆盖单价
-          </button>
-
-          <div
-            className="pane-scroll max-h-44 overflow-y-auto rounded-md border"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <table className="w-full text-left text-[11px]">
-              <thead style={{ background: 'var(--bg-rail)', color: 'var(--text-muted)' }}>
-                <tr>
-                  <th className="px-2.5 py-1.5 font-medium">供应商</th>
-                  <th className="px-2.5 py-1.5 font-medium">模式</th>
-                  <th className="px-2.5 py-1.5 text-right font-medium">入 / 缓 / 出 ($)</th>
-                </tr>
-              </thead>
-              <tbody className="font-mono-data">
-                {pricing.map((p) => (
-                  <tr
-                    key={`${p.providerType}-${p.modelPattern}`}
-                    className="border-t"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <td className="px-2.5 py-1">{p.providerType}</td>
-                    <td className="px-2.5 py-1">{p.modelPattern}</td>
-                    <td className="px-2.5 py-1 text-right">
-                      {p.pricing.inputPerMillionUsd} / {p.pricing.cachedInputPerMillionUsd ?? 0} /{' '}
-                      {p.pricing.outputPerMillionUsd}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
+      <BudgetPricingPanel />
     </div>
   );
 }

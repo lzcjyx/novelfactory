@@ -682,6 +682,70 @@ export interface StyleGuardReport {
   warnings: string[];
 }
 
+export type StyleSampleTag =
+  | 'general'
+  | 'dialogue'
+  | 'action'
+  | 'psychology'
+  | 'environment'
+  | 'intrigue';
+
+export interface StyleSampleRecord {
+  id: string;
+  title: string;
+  sceneTag: StyleSampleTag;
+  content: string;
+  sourceChapterIndex: number | null;
+  pinned: boolean;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface VolumePacingPoint {
+  chapterId: string;
+  chapterIndex: number;
+  title: string;
+  status: ChapterStatus;
+  wordCount: number;
+  wordRatio: number;
+  criticScore: number | null;
+  criticPassed: boolean | null;
+  dimensions: {
+    world: number;
+    character: number;
+    pacing: number;
+    style: number;
+  } | null;
+  foreshadowingPlanted: number;
+  foreshadowingResolved: number;
+  isWordDip: boolean;
+  isScoreDip: boolean;
+}
+
+export interface VolumePacingReport {
+  volumeId: string;
+  targetChapterWords: number;
+  totalWrittenChapters: number;
+  totalWords: number;
+  avgWords: number;
+  avgCriticScore: number | null;
+  minCriticScore: number | null;
+  maxCriticScore: number | null;
+  overdueForeshadowingCount: number;
+  longestUnresolvedGap: number;
+  points: VolumePacingPoint[];
+}
+
+export type ExportPlatformPreset = 'standard' | 'qidian' | 'fanqie' | 'jinjiang';
+
+export interface ExportPreflightWarning {
+  chapterIndex: number;
+  chapterTitle: string;
+  kind: 'markdown_leftover' | 'placeholder' | 'ai_meta' | 'long_paragraph' | 'blank_lines';
+  message: string;
+}
+
 export interface BookWorkspaceState {
   book: BookRecord;
   volumes: VolumeRecord[];
@@ -694,6 +758,7 @@ export interface BookWorkspaceState {
   arcChunkSummaries: ArcChunkSummaryRecord[];
   replanProposals: ReplanProposalRecord[];
   pipelineRuns: PipelineRunRecord[];
+  styleSamples: StyleSampleRecord[];
 }
 
 export interface LoreTestMatchResult {
@@ -774,6 +839,7 @@ export interface ManuscriptExportResult {
     foreshadowingCount: number;
     timelineCount: number;
   };
+  preflightWarnings?: ExportPreflightWarning[];
 }
 
 export type BookBackupReason = 'manual' | 'pre_batch' | 'quit' | 'pre_restore';
@@ -797,6 +863,40 @@ export interface RestoreBookBackupResult {
   restoredFrom: string;
   safetyBackup: BookBackupRecord | null;
   backups: BookBackupRecord[];
+}
+
+export interface AnfbookManifestFile {
+  path: string;
+  sha256: string;
+  byteLength: number;
+}
+
+export interface AnfbookManifest {
+  format: 'ai-novel-factory-archive';
+  schemaVersion: 1;
+  appVersion: string;
+  exportedAt: number;
+  bookId: string;
+  title: string;
+  genrePreset: string;
+  chapterCount: number;
+  wordCount: number;
+  includedBackups: boolean;
+  includedCharacterCards: boolean;
+  files: AnfbookManifestFile[];
+}
+
+export interface ExportBookArchiveResult {
+  filePath: string;
+  byteLength: number;
+  manifest: AnfbookManifest;
+}
+
+export interface ImportBookArchiveResult {
+  workspace: BookWorkspaceState;
+  manifest: AnfbookManifest;
+  restoredBackupsCount: number;
+  restoredCharacterCardsCount: number;
 }
 
 export type SearchMatchField = 'prose' | 'title' | 'outline';
@@ -952,6 +1052,14 @@ export type NovelFactoryApi = {
     title?: string;
     defaultPath?: string;
   }) => Promise<{ canceled: boolean; files: SelectedTextFile[] }>;
+  selectArchiveSavePath: (input?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; path: string | null }>;
+  selectArchiveOpenPath: (input?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<{ canceled: boolean; path: string | null }>;
   revealPath: (input: { path: string }) => Promise<{ ok: true }>;
   setWindowTheme: (input: { theme: 'dark' | 'light' }) => Promise<{ ok: true }>;
 
@@ -1015,6 +1123,7 @@ export type NovelFactoryApi = {
     splitByVolume?: boolean;
     splitByChapter?: boolean;
     indentParagraphs?: boolean;
+    platformPreset?: ExportPlatformPreset;
     authorName?: string;
     coverImageBase64?: string;
     coverImageMimeType?: 'image/png' | 'image/jpeg';
@@ -1028,6 +1137,16 @@ export type NovelFactoryApi = {
     bookId: string;
     fileName: string;
   }) => Promise<RestoreBookBackupResult>;
+  exportBookArchive: (input: {
+    bookId: string;
+    outputPath: string;
+    includeBackups?: boolean;
+    includeCharacterCards?: boolean;
+  }) => Promise<ExportBookArchiveResult>;
+  importBookArchive: (input: {
+    archivePath: string;
+    parentDir?: string;
+  }) => Promise<ImportBookArchiveResult>;
   searchAcrossChapters: (input: {
     bookId: string;
     query: string;
@@ -1357,6 +1476,26 @@ export type NovelFactoryApi = {
     bookId: string;
     maxChapterIndex?: number;
   }) => Promise<TimelineEventRecord[]>;
+  listStyleSamples: (input: { bookId: string }) => Promise<StyleSampleRecord[]>;
+  upsertStyleSample: (input: {
+    bookId: string;
+    id?: string;
+    title: string;
+    sceneTag: StyleSampleTag;
+    content: string;
+    sourceChapterIndex?: number | null;
+    pinned?: boolean;
+    enabled?: boolean;
+  }) => Promise<StyleSampleRecord>;
+  deleteStyleSample: (input: {
+    bookId: string;
+    sampleId: string;
+  }) => Promise<{ ok: true; deletedSampleId: string }>;
+  getVolumePacing: (input: {
+    bookId: string;
+    volumeId: string;
+    passThreshold?: number;
+  }) => Promise<VolumePacingReport>;
 
   // Batch pipeline runner
   startPipeline: (input: {

@@ -376,6 +376,7 @@ export interface ProseWriterPromptVars {
   minWords: number;
   maxWords: number;
   styleFewShotSamples: string;
+  dynamicStyleSamples?: string;
   p0WorldRules: string;
   p2TriggeredLore: string;
   p1CharacterCardsAndSnapshots: string;
@@ -420,6 +421,10 @@ export function buildProseWriterPrompt(
     max_words: vars.maxWords,
     chapter_beats_formatted: vars.chapterBeatsFormatted
   });
+
+  if (vars.dynamicStyleSamples?.trim()) {
+    userPrompt = `【本章场景动态文风参考（按当前节拍题材匹配，仅学习节奏与画面颗粒度）】\n${vars.dynamicStyleSamples.trim()}\n\n${userPrompt}`;
+  }
 
   if (vars.humanFeedback?.trim()) {
     userPrompt += `\n\n【作者补充指导（请优先遵循）】\n${vars.humanFeedback.trim()}`;

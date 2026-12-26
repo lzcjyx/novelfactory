@@ -728,6 +728,13 @@ export const ReextractChapterStateInputSchema = z.object({
   chapterId: z.string().min(1)
 });
 
+export const ExportPlatformPresetSchema = z.enum([
+  'standard',
+  'qidian',
+  'fanqie',
+  'jinjiang'
+]);
+
 export const ExportManuscriptInputSchema = z
   .object({
     bookId: z.string().min(1),
@@ -737,6 +744,7 @@ export const ExportManuscriptInputSchema = z
     splitByVolume: z.boolean().optional(),
     splitByChapter: z.boolean().optional(),
     indentParagraphs: z.boolean().optional(),
+    platformPreset: ExportPlatformPresetSchema.optional(),
     authorName: z.string().trim().max(80).optional(),
     coverImageBase64: z.string().max(14_000_000).optional(),
     coverImageMimeType: z.enum(['image/png', 'image/jpeg']).optional()
@@ -1003,24 +1011,62 @@ export const SelectTextFilesInputSchema = z
   })
   .optional();
 
-export const PreviewBookImportInputSchema = z.object({
-  files: z.array(ImportTextFileInputSchema).max(50).optional(),
-  rawText: z.string().max(5_000_000).optional(),
-  mode: ImportSourceModeSchema.default('auto')
-});
+export const MAX_BOOK_IMPORT_TOTAL_BYTES = 5 * 1024 * 1024;
 
-export const ImportBookFromTextInputSchema = z.object({
-  title: z.string().trim().min(1).max(120),
-  parentDir: z.string().trim().min(1).max(1024).optional(),
-  genrePreset: GenrePresetIdSchema.default('cn_xuanhuan'),
-  povMode: PovModeSchema.default('third_limited'),
-  targetTotalWords: z.number().int().min(1000).max(50_000_000).default(500_000),
-  targetChapterWords: z.number().int().min(300).max(20_000).default(5500),
-  files: z.array(ImportTextFileInputSchema).max(50).optional(),
-  rawText: z.string().max(5_000_000).optional(),
-  mode: ImportSourceModeSchema.default('auto'),
-  upcomingChapterCount: z.number().int().min(0).max(30).default(5)
-});
+const utf8Encoder = new TextEncoder();
+
+function computeImportPayloadBytes(data: {
+  files?: Array<{ content: string }>;
+  rawText?: string;
+}): number {
+  let total = 0;
+  if (data.rawText) {
+    total += utf8Encoder.encode(data.rawText).byteLength;
+  }
+  if (data.files) {
+    for (const file of data.files) {
+      total += utf8Encoder.encode(file.content).byteLength;
+    }
+  }
+  return total;
+}
+
+function refineImportTotalSize(
+  data: { files?: Array<{ content: string }>; rawText?: string },
+  ctx: z.RefinementCtx
+): void {
+  const totalBytes = computeImportPayloadBytes(data);
+  if (totalBytes > MAX_BOOK_IMPORT_TOTAL_BYTES) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `导入文本总大小超过 5 MB 上限（当前 ${(totalBytes / (1024 * 1024)).toFixed(2)} MB），请分批或精简后再导入。`,
+      path: ['files']
+    });
+  }
+}
+
+export const PreviewBookImportInputSchema = z
+  .object({
+    files: z.array(ImportTextFileInputSchema).max(50).optional(),
+    rawText: z.string().max(5_000_000).optional(),
+    mode: ImportSourceModeSchema.default('auto')
+  })
+  .superRefine(refineImportTotalSize);
+
+export const ImportBookFromTextInputSchema = z
+  .object({
+    title: z.string().trim().min(1).max(120),
+    parentDir: z.string().trim().min(1).max(1024).optional(),
+    genrePreset: GenrePresetIdSchema.default('cn_xuanhuan'),
+    povMode: PovModeSchema.default('third_limited'),
+    targetTotalWords: z.number().int().min(1000).max(50_000_000).default(500_000),
+    targetChapterWords: z.number().int().min(300).max(20_000).default(5500),
+    files: z.array(ImportTextFileInputSchema).max(50).optional(),
+    rawText: z.string().max(5_000_000).optional(),
+    mode: ImportSourceModeSchema.default('auto'),
+    upcomingChapterCount: z.number().int().min(0).max(30).default(5)
+  })
+  .superRefine(refineImportTotalSize);
 
 // =============================================================================
 // Prompt 9: Reverse Book Import Blueprint
@@ -1193,6 +1239,56 @@ export const RebuildVectorIndexInputSchema = z.object({
 
 export const CancelVectorIndexRebuildInputSchema = z.object({
   bookId: z.string().min(1)
+});
+
+export const StyleSampleTagSchema = z.enum([
+  'general',
+  'dialogue',
+  'action',
+  'psychology',
+  'environment',
+  'intrigue'
+]);
+
+export const UpsertStyleSampleInputSchema = z.object({
+  bookId: z.string().min(1),
+  id: z.string().min(1).optional(),
+  title: z.string().trim().min(1).max(80),
+  sceneTag: StyleSampleTagSchema.default('general'),
+  content: z.string().trim().min(10).max(4000),
+  sourceChapterIndex: z.number().int().min(1).nullable().optional(),
+  pinned: z.boolean().default(false),
+  enabled: z.boolean().default(true)
+});
+
+export const DeleteStyleSampleInputSchema = z.object({
+  bookId: z.string().min(1),
+  sampleId: z.string().min(1)
+});
+
+export const VolumePacingInputSchema = z.object({
+  bookId: z.string().min(1),
+  volumeId: z.string().min(1),
+  passThreshold: z.number().min(0).max(100).optional()
+});
+
+export const SelectArchivePathInputSchema = z
+  .object({
+    title: z.string().trim().max(120).optional(),
+    defaultPath: z.string().trim().max(1024).optional()
+  })
+  .optional();
+
+export const ExportBookArchiveInputSchema = z.object({
+  bookId: z.string().min(1),
+  outputPath: z.string().trim().min(1).max(1024),
+  includeBackups: z.boolean().default(true),
+  includeCharacterCards: z.boolean().default(true)
+});
+
+export const ImportBookArchiveInputSchema = z.object({
+  archivePath: z.string().trim().min(1).max(1024),
+  parentDir: z.string().trim().min(1).max(1024).optional()
 });
 
 export {

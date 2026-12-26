@@ -294,7 +294,7 @@ export function cleanupStaleBackupTempFiles(
  */
 export function validateNovelBackupFile(
   filePath: string,
-  expectedBookId: string
+  expectedBookId?: string | null
 ): { bookId: string; title: string } {
   let probe: SqliteDatabase | null = null;
   try {
@@ -336,7 +336,7 @@ export function validateNovelBackupFile(
     if (rows.length !== 1 || !rows[0]?.id) {
       throw new Error('备份文件中的书籍记录数量异常，已拒绝恢复。');
     }
-    if (rows[0].id !== expectedBookId) {
+    if (expectedBookId && rows[0].id !== expectedBookId) {
       throw new Error('备份文件所属书籍与当前打开书籍不一致，已拒绝覆盖恢复。');
     }
 

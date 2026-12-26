@@ -22,6 +22,7 @@ import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
 let globalDb: SqliteDatabase | null = null;
 let workspaceManager: BookWorkspaceManager | null = null;
+let secretVaultRef: ElectronSecretVault | null = null;
 
 if (process.env['NOVEL_FACTORY_USER_DATA_DIR']) {
   app.setPath('userData', process.env['NOVEL_FACTORY_USER_DATA_DIR']);
@@ -99,7 +100,7 @@ function applyProductionCsp(): void {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   applyProductionCsp();
 
   const clock = new SystemClockAdapter();
@@ -109,7 +110,10 @@ app.whenReady().then(() => {
   runSqliteMigrations(globalDb, GLOBAL_MIGRATIONS);
 
   const secretVault = new ElectronSecretVault();
+  secretVaultRef = secretVault;
+  await secretVault.initializeAsync();
   const globalRepo = new GlobalRepository(globalDb, secretVault, clock);
+  await globalRepo.warmSecretVaultAsync();
   globalRepo.ensureDefaultPricingSeeded();
   const modelRouter = ModelRouter.fromGlobalRepository(globalRepo, { clock });
 
@@ -124,6 +128,7 @@ app.whenReady().then(() => {
     booksRootDir: join(userDataDir, 'books'),
     userDataDir,
     globalDbPath,
+    appVersion: app.getVersion(),
     globalRepo,
     modelRouter,
     clock,
@@ -227,6 +232,42 @@ app.whenReady().then(() => {
       }
       return { canceled: false, files };
     },
+    selectArchiveSavePath: async (options) => {
+      const targetWin = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const dialogOptions: Electron.SaveDialogOptions = {
+        title: options?.title ?? '导出整书归档 (.anfbook)',
+        filters: [{ name: 'AI小说工厂整书归档', extensions: ['anfbook'] }],
+        ...(options?.defaultPath ? { defaultPath: options.defaultPath } : {})
+      };
+      const result = targetWin
+        ? await dialog.showSaveDialog(targetWin, dialogOptions)
+        : await dialog.showSaveDialog(dialogOptions);
+      if (result.canceled || !result.filePath) {
+        return { canceled: true, path: null };
+      }
+      const outPath = result.filePath.toLowerCase().endsWith('.anfbook')
+        ? result.filePath
+        : `${result.filePath}.anfbook`;
+      return { canceled: false, path: outPath };
+    },
+    selectArchiveOpenPath: async (options) => {
+      const targetWin = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title: options?.title ?? '选择要导入的整书归档 (.anfbook)',
+        properties: ['openFile'],
+        filters: [{ name: 'AI小说工厂整书归档', extensions: ['anfbook'] }],
+        ...(options?.defaultPath && existsSync(options.defaultPath)
+          ? { defaultPath: options.defaultPath }
+          : {})
+      };
+      const result = targetWin
+        ? await dialog.showOpenDialog(targetWin, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+      if (result.canceled || result.filePaths.length === 0) {
+        return { canceled: true, path: null };
+      }
+      return { canceled: false, path: result.filePaths[0]! };
+    },
     revealPath: async (targetPath) => {
       const resolved = resolve(targetPath);
       if (!existsSync(resolved)) {
@@ -266,7 +307,12 @@ let isQuitBackupDone = false;
 let isQuitBackupInFlight = false;
 
 app.on('before-quit', (event) => {
-  if (isQuitBackupDone || !workspaceManager || !workspaceManager.hasOpenedBooks()) {
+  if (isQuitBackupDone || !workspaceManager) {
+    return;
+  }
+  workspaceManager.abortActiveRuns();
+  if (!workspaceManager.hasDirtyOpenedBooks()) {
+    isQuitBackupDone = true;
     return;
   }
   event.preventDefault();
@@ -275,12 +321,11 @@ app.on('before-quit', (event) => {
   }
   isQuitBackupInFlight = true;
   const wm = workspaceManager;
-  wm.abortActiveRuns();
   const timeout = new Promise<void>((resolveTimeout) => {
     const timer = setTimeout(resolveTimeout, 4000);
     timer.unref?.();
   });
-  void Promise.race([wm.backupAllOpened('quit'), timeout])
+  void Promise.race([wm.backupAllOpened('quit', { onlyDirty: true }), timeout])
     .catch((err) => {
       console.error('[backup] quit online backup failed:', err);
     })
@@ -293,6 +338,8 @@ app.on('before-quit', (event) => {
 app.on('will-quit', () => {
   workspaceManager?.closeAll();
   workspaceManager = null;
+  secretVaultRef?.clearCache();
+  secretVaultRef = null;
   if (globalDb?.open) {
     globalDb.close();
   }

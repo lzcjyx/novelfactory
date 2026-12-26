@@ -9,7 +9,15 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import type { ManuscriptExportResult } from '@shared/types/domain';
+import type {
+  ExportPlatformPreset,
+  ExportPreflightWarning,
+  ManuscriptExportResult
+} from '@shared/types/domain';
+import {
+  EXPORT_PLATFORM_PRESETS,
+  EXPORT_PLATFORM_PRESET_LIST
+} from '@shared/presets/exportPresets';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
@@ -63,6 +71,7 @@ export function ExportModal() {
   const [splitByVolume, setSplitByVolume] = useState(false);
   const [splitByChapter, setSplitByChapter] = useState(false);
   const [indentParagraphs, setIndentParagraphs] = useState(true);
+  const [platformPreset, setPlatformPreset] = useState<ExportPlatformPreset>('standard');
   const [includeUnwrittenOutline, setIncludeUnwrittenOutline] = useState(false);
   const [authorName, setAuthorName] = useState('');
   const [coverFileName, setCoverFileName] = useState<string | null>(null);
@@ -79,6 +88,7 @@ export function ExportModal() {
     fileCount?: number;
     isArchive?: boolean;
     bibleStats?: ManuscriptExportResult['bibleStats'];
+    preflightWarnings?: ExportPreflightWarning[];
   } | null>(null);
 
   useEffect(() => {
@@ -86,6 +96,7 @@ export function ExportModal() {
     setSplitByVolume(false);
     setSplitByChapter(false);
     setIndentParagraphs(true);
+    setPlatformPreset('standard');
     setCoverFileName(null);
     setCoverBase64(null);
     setCoverMimeType(null);
@@ -153,7 +164,7 @@ export function ExportModal() {
         ...(format !== 'bible_md' ? { includeUnwrittenOutline } : {}),
         ...(format !== 'bible_md' && splitByVolume ? { splitByVolume: true } : {}),
         ...(format === 'txt' && splitByChapter ? { splitByChapter: true } : {}),
-        ...(format === 'txt' && indentParagraphs ? { indentParagraphs: true } : {}),
+        ...(format === 'txt' ? { indentParagraphs, platformPreset } : {}),
         ...(authorName.trim() ? { authorName: authorName.trim() } : {}),
         ...(format === 'epub' && coverBase64 && coverMimeType
           ? { coverImageBase64: coverBase64, coverImageMimeType: coverMimeType }
@@ -169,7 +180,8 @@ export function ExportModal() {
         volumeCount: result.volumeCount,
         fileCount: result.fileCount,
         isArchive: result.isArchive,
-        bibleStats: result.bibleStats
+        bibleStats: result.bibleStats,
+        preflightWarnings: result.preflightWarnings
       });
       if (result.format === 'bible_md') {
         const stats = result.bibleStats;
@@ -305,9 +317,39 @@ export function ExportModal() {
           >
             {format === 'txt' && (
               <div
-                className="flex flex-col gap-2 rounded-md border px-3 py-2.5"
+                className="flex flex-col gap-2.5 rounded-md border px-3 py-2.5"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-input)' }}
               >
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    网文平台排版预设
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {EXPORT_PLATFORM_PRESET_LIST.map((preset) => {
+                      const active = platformPreset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-testid={`export-preset-${preset.id}`}
+                          title={preset.description}
+                          onClick={() => {
+                            setPlatformPreset(preset.id);
+                            setIndentParagraphs(preset.defaultIndentParagraphs);
+                          }}
+                          className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            active ? 'nf-btn-primary' : 'nf-btn-secondary'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                    {EXPORT_PLATFORM_PRESETS[platformPreset].description}
+                  </p>
+                </div>
                 <label className="flex cursor-pointer items-center gap-2">
                   <input
                     type="checkbox"
@@ -412,19 +454,42 @@ export function ExportModal() {
         )}
 
         {lastResult && (
-          <div
-            className="rounded-md px-3 py-2 text-xs"
-            style={{ background: 'var(--status-ok-soft)', color: 'var(--status-ok)' }}
-            data-testid="export-result-summary"
-          >
-            已导出：{lastResult.fileName}
-            {lastResult.format === 'bible_md' && lastResult.bibleStats
-              ? ` · ${lastResult.bibleStats.characterCount} 角色 · ${lastResult.bibleStats.loreCount} 词条 · ${lastResult.bibleStats.foreshadowingCount} 伏笔 · ${lastResult.bibleStats.timelineCount} 事件`
-              : lastResult.isArchive
-                ? ` · ${lastResult.fileCount ?? 0} 个文件 · ${lastResult.chapterCount} 章`
-                : ` · ${lastResult.chapterCount} 章 · 约 ${lastResult.totalWords} 字`}
-            {' · '}
-            {(lastResult.byteLength / 1024).toFixed(1)} KB
+          <div className="space-y-2">
+            <div
+              className="rounded-md px-3 py-2 text-xs"
+              style={{ background: 'var(--status-ok-soft)', color: 'var(--status-ok)' }}
+              data-testid="export-result-summary"
+            >
+              已导出：{lastResult.fileName}
+              {lastResult.format === 'bible_md' && lastResult.bibleStats
+                ? ` · ${lastResult.bibleStats.characterCount} 角色 · ${lastResult.bibleStats.loreCount} 词条 · ${lastResult.bibleStats.foreshadowingCount} 伏笔 · ${lastResult.bibleStats.timelineCount} 事件`
+                : lastResult.isArchive
+                  ? ` · ${lastResult.fileCount ?? 0} 个文件 · ${lastResult.chapterCount} 章`
+                  : ` · ${lastResult.chapterCount} 章 · 约 ${lastResult.totalWords} 字`}
+              {' · '}
+              {(lastResult.byteLength / 1024).toFixed(1)} KB
+            </div>
+            {lastResult.preflightWarnings && lastResult.preflightWarnings.length > 0 && (
+              <div
+                className="max-h-28 space-y-1 overflow-y-auto rounded-md border px-3 py-2 text-[11px]"
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--status-warn) 35%, transparent)',
+                  background: 'var(--status-warn-soft)',
+                  color: 'var(--status-warn)'
+                }}
+                data-testid="export-preflight-warnings"
+              >
+                <div className="font-medium">
+                  格式自检提示（{lastResult.preflightWarnings.length} 项，不阻塞导出）：
+                </div>
+                {lastResult.preflightWarnings.slice(0, 6).map((w, i) => (
+                  <div key={`${w.chapterIndex}-${w.kind}-${i}`}>• {w.message}</div>
+                ))}
+                {lastResult.preflightWarnings.length > 6 && (
+                  <div>… 另有 {lastResult.preflightWarnings.length - 6} 项提示</div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

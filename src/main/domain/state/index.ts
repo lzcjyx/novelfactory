@@ -17,3 +17,4 @@ export {
   auditBookConsistency,
   type ConsistencyAuditInput
 } from './consistencyAuditor';
+export { analyzeVolumePacing } from './pacingAnalyzer';

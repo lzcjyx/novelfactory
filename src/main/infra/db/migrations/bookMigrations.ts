@@ -271,5 +271,26 @@ export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
         CREATE INDEX idx_lore_candidates_kind_status ON lore_candidates(kind, status);
       `);
     }
+  },
+  {
+    version: 5,
+    name: '005_add_style_samples',
+    up(db) {
+      db.exec(`
+        CREATE TABLE style_samples (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          scene_tag TEXT NOT NULL DEFAULT 'general',
+          content TEXT NOT NULL,
+          source_chapter_index INTEGER,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_style_samples_enabled_tag ON style_samples(enabled, scene_tag);
+      `);
+    }
   }
 ];

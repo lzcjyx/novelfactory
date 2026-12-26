@@ -28,6 +28,8 @@ import type {
   ReplanProposalStatus,
   RoleTier,
   RollbackReport,
+  StyleSampleRecord,
+  StyleSampleTag,
   TimelineEventRecord,
   VolumeRecord
 } from '@shared/types/domain';
@@ -2310,5 +2312,89 @@ export class BookRepository implements BookRepositoryPort {
       embeddingDim: row.embedding_dim,
       embeddingBlob: row.embedding_blob ? new Uint8Array(row.embedding_blob) : null
     };
+  }
+
+  listStyleSamples(): StyleSampleRecord[] {
+    const rows = this.db
+      .prepare<
+        [],
+        {
+          id: string;
+          title: string;
+          scene_tag: string;
+          content: string;
+          source_chapter_index: number | null;
+          pinned: number;
+          enabled: number;
+          created_at: number;
+          updated_at: number;
+        }
+      >(
+        'SELECT * FROM style_samples ORDER BY pinned DESC, updated_at DESC, id ASC'
+      )
+      .all();
+    return rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      sceneTag: row.scene_tag as StyleSampleTag,
+      content: row.content,
+      sourceChapterIndex: row.source_chapter_index,
+      pinned: row.pinned === 1,
+      enabled: row.enabled === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }));
+  }
+
+  upsertStyleSample(
+    sample: Omit<StyleSampleRecord, 'createdAt' | 'updatedAt'>
+  ): StyleSampleRecord {
+    const now = this.clock.nowMs();
+    const existing = this.db
+      .prepare<[string], { created_at: number }>(
+        'SELECT created_at FROM style_samples WHERE id = ?'
+      )
+      .get(sample.id);
+    const createdAt = existing?.created_at ?? now;
+
+    this.db
+      .prepare<
+        [string, string, string, string, number | null, number, number, number, number]
+      >(
+        `INSERT INTO style_samples (
+          id, title, scene_tag, content, source_chapter_index, pinned, enabled, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          scene_tag = excluded.scene_tag,
+          content = excluded.content,
+          source_chapter_index = excluded.source_chapter_index,
+          pinned = excluded.pinned,
+          enabled = excluded.enabled,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        sample.id,
+        sample.title,
+        sample.sceneTag,
+        sample.content,
+        sample.sourceChapterIndex,
+        sample.pinned ? 1 : 0,
+        sample.enabled ? 1 : 0,
+        createdAt,
+        now
+      );
+
+    return {
+      ...sample,
+      createdAt,
+      updatedAt: now
+    };
+  }
+
+  deleteStyleSample(sampleId: string): number {
+    return this.db
+      .prepare<[string]>('DELETE FROM style_samples WHERE id = ?')
+      .run(sampleId).changes;
   }
 }

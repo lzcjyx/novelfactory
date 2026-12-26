@@ -26,3 +26,13 @@ export {
 } from './manuscriptExporter';
 
 export { exportBookBibleMarkdown } from './bibleExporter';
+
+export {
+  ANFBOOK_EXTENSION,
+  ANFBOOK_FORMAT_ID,
+  ANFBOOK_SCHEMA_VERSION,
+  buildAnfbookArchive,
+  extractAndValidateAnfbookArchive,
+  parseZipArchiveSafe,
+  type ParsedZipEntry
+} from './anfbookArchive';

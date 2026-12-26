@@ -22,6 +22,7 @@ import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { RollingReplanPanel } from './RollingReplanPanel';
+import { VolumePacingPanel } from './VolumePacingPanel';
 
 interface ParsedStyleProfile {
   toneDescription: string;
@@ -104,6 +105,7 @@ export function ArchitectView() {
   const [editChBrief, setEditChBrief] = useState('');
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [volumeSubTab, setVolumeSubTab] = useState<'chapters' | 'pacing'>('chapters');
   const [highlightReplan, setHighlightReplan] = useState(false);
   const replanSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -166,6 +168,7 @@ export function ArchitectView() {
       clearFocusReplan();
       return;
     }
+    setVolumeSubTab('chapters');
     setHighlightReplan(true);
     clearFocusReplan();
   }, [focusReplanSignal, bookState, activeVolume, clearFocusReplan, pushToast]);
@@ -1001,6 +1004,42 @@ export function ArchitectView() {
                   )}
                 </div>
 
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className="flex items-center gap-0.5 rounded-md p-0.5"
+                    style={{ background: 'var(--bg-canvas)' }}
+                  >
+                    <button
+                      type="button"
+                      data-testid="volume-tab-chapters"
+                      onClick={() => setVolumeSubTab('chapters')}
+                      className="rounded-[5px] px-2.5 py-1 text-[11px] font-medium transition-colors"
+                      style={{
+                        background: volumeSubTab === 'chapters' ? 'var(--bg-surface-elevated)' : 'transparent',
+                        color: volumeSubTab === 'chapters' ? 'var(--text-primary)' : 'var(--text-muted)'
+                      }}
+                    >
+                      章节细纲 ({volumeChapters.length})
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="volume-tab-pacing"
+                      onClick={() => setVolumeSubTab('pacing')}
+                      className="rounded-[5px] px-2.5 py-1 text-[11px] font-medium transition-colors"
+                      style={{
+                        background: volumeSubTab === 'pacing' ? 'var(--bg-surface-elevated)' : 'transparent',
+                        color: volumeSubTab === 'pacing' ? 'var(--text-primary)' : 'var(--text-muted)'
+                      }}
+                    >
+                      节奏与质检看板
+                    </button>
+                  </div>
+                </div>
+
+                {volumeSubTab === 'pacing' ? (
+                  <VolumePacingPanel bookId={book.id} volumeId={activeVolume.id} />
+                ) : (
+                <>
                 <div
                   ref={replanSectionRef}
                   data-testid="architect-replan-anchor"
@@ -1102,6 +1141,8 @@ export function ArchitectView() {
                     </div>
                   ))}
                 </div>
+                </>
+                )}
 
                 {/* Manual add chapter */}
                 <div

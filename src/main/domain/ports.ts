@@ -26,6 +26,7 @@ import type {
   ReplanProposalStatus,
   RetrievalMode,
   RollbackReport,
+  StyleSampleRecord,
   ThinkingOptions,
   TimelineEventRecord,
   TokenUsage,
@@ -55,6 +56,10 @@ export interface SecretVaultPort {
   isEncryptionAvailable(): boolean;
   encrypt(plaintext: string): string;
   decrypt(ciphertext: string): string;
+  encryptAsync?(plaintext: string): Promise<string>;
+  decryptAsync?(ciphertext: string): Promise<{ plaintext: string; reEncryptedCiphertext: string | null }>;
+  evictCachedCiphertext?(ciphertext: string): void;
+  clearCache?(): void;
 }
 
 export interface ProviderRuntimeConfig {
@@ -225,6 +230,8 @@ export interface GlobalRepositoryPort extends UsageRecorderPort, PricingLookupPo
   listSettings(): Record<string, unknown>;
 
   saveProvider(input: SaveProviderInput): ProviderProfileMeta;
+  saveProviderAsync?(input: SaveProviderInput): Promise<ProviderProfileMeta>;
+  warmSecretVaultAsync?(): Promise<{ warmed: number; rotated: number }>;
   listProviders(): ProviderProfileMeta[];
   getProviderMeta(id: string): ProviderProfileMeta | null;
   getDecryptedProvider(id: string): ProviderRuntimeConfig | null;
@@ -408,6 +415,12 @@ export interface BookRepositoryPort {
   ): PipelineRunRecord;
   getPipelineRun(runId: string): PipelineRunRecord | null;
   listPipelineRuns(volumeId?: string): PipelineRunRecord[];
+
+  listStyleSamples?(): StyleSampleRecord[];
+  upsertStyleSample?(
+    sample: Omit<StyleSampleRecord, 'createdAt' | 'updatedAt'>
+  ): StyleSampleRecord;
+  deleteStyleSample?(sampleId: string): number;
 }
 
 export interface LlmClientPort {

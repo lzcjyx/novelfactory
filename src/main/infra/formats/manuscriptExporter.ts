@@ -2,9 +2,12 @@ import { createHash } from 'node:crypto';
 import { deflateRawSync, deflateSync } from 'node:zlib';
 import type { BookRepositoryPort } from '@main/domain/ports';
 import { GENRE_PRESETS } from '@shared/presets/genres';
+import { EXPORT_PLATFORM_PRESETS } from '@shared/presets/exportPresets';
 import type {
   BookRecord,
   ChapterRecord,
+  ExportPlatformPreset,
+  ExportPreflightWarning,
   GenrePresetId,
   ManuscriptExportResult,
   VolumeRecord
@@ -20,6 +23,7 @@ export interface ExportManuscriptOptions {
   splitByVolume?: boolean;
   splitByChapter?: boolean;
   indentParagraphs?: boolean;
+  platformPreset?: ExportPlatformPreset;
   authorName?: string;
   coverImageBase64?: string;
   coverImageMimeType?: 'image/png' | 'image/jpeg';
@@ -758,24 +762,89 @@ function renderMarkdownDocument(params: {
   return Buffer.from(lines.join('\n'), 'utf8');
 }
 
-function applyFullWidthParagraphIndent(txt: string): string {
-  return txt
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => {
-      if (line.trim().length === 0) {
-        return '';
+function formatTxtChapterBody(
+  contentMd: string,
+  options: {
+    indentParagraphs?: boolean;
+    blankLineBetweenParagraphs: boolean;
+  }
+): string {
+  const clean = stripMarkdownForTxt(contentMd).replace(/\r\n/g, '\n');
+  const paragraphs = clean
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => {
+      if (!options.indentParagraphs || /^-{6,}$/.test(p)) {
+        return p;
       }
-      if (/^-{6,}$/.test(line.trim())) {
-        return line;
+      return `\u3000\u3000${p.replace(/^[ \t\u3000]+/, '')}`;
+    });
+  return paragraphs.join(options.blankLineBetweenParagraphs ? '\n\n' : '\n');
+}
+
+export function runExportPreflightChecks(
+  chapters: readonly ResolvedExportChapter[],
+  format: 'md' | 'txt' | 'epub',
+  platformPreset: ExportPlatformPreset = 'standard'
+): ExportPreflightWarning[] {
+  const preset = EXPORT_PLATFORM_PRESETS[platformPreset];
+  const warnings: ExportPreflightWarning[] = [];
+  const maxWarnings = 40;
+
+  for (const item of chapters) {
+    if (warnings.length >= maxWarnings) break;
+    const raw = item.contentMd;
+    const idx = item.chapter.chapterIndex;
+    const title = item.chapter.title;
+
+    if (/【本章细纲占位】|\bTODO\b|\bTBD\b|待补充|待完善/.test(raw)) {
+      warnings.push({
+        chapterIndex: idx,
+        chapterTitle: title,
+        kind: 'placeholder',
+        message: `第${idx}章《${title}》包含未完成的占位标记（如 TODO / 待补充 / 细纲占位）。`
+      });
+    }
+    if (/^\s*(?:好的[，,。]|以下是(?:正文|第?\s*\d*\s*章)|下面是正文|我已为你)/m.test(raw)) {
+      warnings.push({
+        chapterIndex: idx,
+        chapterTitle: title,
+        kind: 'ai_meta',
+        message: `第${idx}章《${title}》疑似残留 AI 开场元话语（如“以下是正文”）。`
+      });
+    }
+    if (format === 'txt' && (/\*\*[^*]+\*\*|^#{1,4}\s+|```/m.test(raw))) {
+      warnings.push({
+        chapterIndex: idx,
+        chapterTitle: title,
+        kind: 'markdown_leftover',
+        message: `第${idx}章《${title}》原稿含 Markdown 标记（导出 TXT 时已尽量剥离，建议抽查）。`
+      });
+    }
+    if (/\n{4,}/.test(raw)) {
+      warnings.push({
+        chapterIndex: idx,
+        chapterTitle: title,
+        kind: 'blank_lines',
+        message: `第${idx}章《${title}》存在连续 3 行以上空白换行。`
+      });
+    }
+    if (preset.mobileLongParaChars) {
+      const hasLongPara = raw
+        .split(/\n+/)
+        .some((p) => p.replace(/\s+/g, '').length > preset.mobileLongParaChars!);
+      if (hasLongPara) {
+        warnings.push({
+          chapterIndex: idx,
+          chapterTitle: title,
+          kind: 'long_paragraph',
+          message: `第${idx}章《${title}》有超过 ${preset.mobileLongParaChars} 字的长段落，建议在 ${preset.label} 后台适当拆段以适配手机阅读。`
+        });
       }
-      if (line.startsWith('\u3000\u3000')) {
-        return line;
-      }
-      const trimmedLeft = line.replace(/^[ \t\u3000]+/, '');
-      return `\u3000\u3000${trimmedLeft}`;
-    })
-    .join('\n');
+    }
+  }
+  return warnings;
 }
 
 function renderTxtDocument(params: {
@@ -785,10 +854,18 @@ function renderTxtDocument(params: {
   totalChapters: number;
   totalWords: number;
   indentParagraphs?: boolean;
+  platformPreset?: ExportPlatformPreset;
 }): Buffer {
+  const preset = EXPORT_PLATFORM_PRESETS[params.platformPreset ?? 'standard'];
+  const effectiveIndent =
+    params.indentParagraphs !== undefined
+      ? params.indentParagraphs
+      : preset.defaultIndentParagraphs;
+
   const lines: string[] = [
     `《${params.headingTitle}》`,
     `作者：${params.authorName}`,
+    `排版预设：${preset.label}（${effectiveIndent ? '段首全角缩进' : '无缩进'}）`,
     `导出卷数：${params.groups.length} 卷  |  导出章节：${params.totalChapters} 章  |  总字数：约 ${params.totalWords} 字`,
     '========================================',
     ''
@@ -805,17 +882,19 @@ function renderTxtDocument(params: {
       lines.push(`本卷主线：${group.volume.arcGoal.trim()}`, '');
     }
     for (const item of group.chapters) {
-      const cleanBody = stripMarkdownForTxt(item.contentMd);
-      const formattedBody = params.indentParagraphs
-        ? applyFullWidthParagraphIndent(cleanBody)
-        : cleanBody;
-      lines.push(
-        `第${item.chapter.chapterIndex}章 ${item.chapter.title}`,
-        '',
-        formattedBody,
-        '',
-        ''
+      const formattedBody = formatTxtChapterBody(item.contentMd, {
+        indentParagraphs: effectiveIndent,
+        blankLineBetweenParagraphs: preset.blankLineBetweenParagraphs
+      });
+      const chHeading = preset.chapterTitleTemplate(
+        item.chapter.chapterIndex,
+        item.chapter.title
       );
+      lines.push(chHeading, '', formattedBody);
+      if (preset.chapterDivider) {
+        lines.push('', preset.chapterDivider);
+      }
+      lines.push('', '');
     }
   }
   if (params.totalChapters === 0) {
@@ -1193,6 +1272,17 @@ export function exportBookManuscript(
   const authorName = options.authorName?.trim() || DEFAULT_AUTHOR;
   const chapters = collectChapters(repo, options);
   const groups = groupByVolume(chapters);
+  const platformPreset: ExportPlatformPreset = options.platformPreset ?? 'standard';
+  const presetDef = EXPORT_PLATFORM_PRESETS[platformPreset];
+  const effectiveIndent =
+    options.indentParagraphs !== undefined
+      ? options.indentParagraphs
+      : presetDef.defaultIndentParagraphs;
+  const preflightWarnings = runExportPreflightChecks(
+    chapters,
+    options.format,
+    platformPreset
+  );
   const totalWords = chapters.reduce(
     (acc, item) => acc + item.contentMd.replace(/\s+/g, '').length,
     0
@@ -1211,7 +1301,7 @@ export function exportBookManuscript(
     const indexLines: string[] = [
       `《${book.title}》按章拆分 TXT 导出清单`,
       `作者：${authorName}`,
-      `排版：${options.indentParagraphs ? '段首两格全角空格' : '原始段落排版'}`,
+      `排版预设：${presetDef.label}（${effectiveIndent ? '段首两格全角空格' : '无缩进'}）`,
       `导出卷数：${groups.length} 卷`,
       `总章节数：${chapters.length} 章`,
       `总字数：约 ${totalWords} 字`,
@@ -1229,14 +1319,18 @@ export function exportBookManuscript(
       }
       usedNames.add(entryName);
 
-      const cleanBody = stripMarkdownForTxt(item.contentMd);
-      const formattedBody = options.indentParagraphs
-        ? applyFullWidthParagraphIndent(cleanBody)
-        : cleanBody;
+      const formattedBody = formatTxtChapterBody(item.contentMd, {
+        indentParagraphs: effectiveIndent,
+        blankLineBetweenParagraphs: presetDef.blankLineBetweenParagraphs
+      });
       const chWords = item.contentMd.replace(/\s+/g, '').length;
+      const chHeading = presetDef.chapterTitleTemplate(
+        item.chapter.chapterIndex,
+        item.chapter.title
+      );
       const chapterTxt =
-        `第${item.chapter.chapterIndex}章 ${item.chapter.title}\n\n` +
-        `${formattedBody}\n`;
+        `${chHeading}\n\n` +
+        `${formattedBody}${presetDef.chapterDivider ? `\n\n${presetDef.chapterDivider}` : ''}\n`;
 
       zipEntries.push({
         name: entryName,
@@ -1268,7 +1362,8 @@ export function exportBookManuscript(
       volumeCount: groups.length,
       fileCount: chapters.length,
       isArchive: true,
-      archiveEntries: archiveEntryNames
+      archiveEntries: archiveEntryNames,
+      preflightWarnings
     };
   }
 
@@ -1317,7 +1412,8 @@ export function exportBookManuscript(
           authorName,
           totalChapters: group.chapters.length,
           totalWords: group.wordCount,
-          indentParagraphs: options.indentParagraphs
+          indentParagraphs: effectiveIndent,
+          platformPreset
         });
       } else {
         payload = buildEpubBuffer({
@@ -1366,7 +1462,8 @@ export function exportBookManuscript(
       volumeCount: groups.length,
       fileCount: groups.length,
       isArchive: true,
-      archiveEntries: archiveEntryNames
+      archiveEntries: archiveEntryNames,
+      preflightWarnings
     };
   }
 
@@ -1389,7 +1486,8 @@ export function exportBookManuscript(
       format: 'md',
       volumeCount: groups.length,
       fileCount: 1,
-      isArchive: false
+      isArchive: false,
+      preflightWarnings
     };
   }
 
@@ -1400,7 +1498,8 @@ export function exportBookManuscript(
       authorName,
       totalChapters: chapters.length,
       totalWords,
-      indentParagraphs: options.indentParagraphs
+      indentParagraphs: effectiveIndent,
+      platformPreset
     });
     return {
       fileName: `${baseName}${scopeSuffix}.txt`,
@@ -1412,7 +1511,8 @@ export function exportBookManuscript(
       format: 'txt',
       volumeCount: groups.length,
       fileCount: 1,
-      isArchive: false
+      isArchive: false,
+      preflightWarnings
     };
   }
 
@@ -1443,6 +1543,7 @@ export function exportBookManuscript(
     format: 'epub',
     volumeCount: groups.length,
     fileCount: 1,
-    isArchive: false
+    isArchive: false,
+    preflightWarnings
   };
 }
