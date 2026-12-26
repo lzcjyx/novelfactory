@@ -3,9 +3,9 @@ import type { BookRepositoryPort, LlmClientPort } from '@main/domain/ports';
 import { buildRollingReplanPrompt } from '@main/domain/prompts';
 import { CharacterStateService } from '@main/domain/state/characterStateService';
 import {
-  RollingReplanResultSchema,
-  type WorldRules
+  RollingReplanResultSchema
 } from '@shared/contracts/pipeline';
+import { buildLongRangePlanningContext } from './planningContext';
 import type {
   ChapterRecord,
   ReplanProposalItem,
@@ -40,41 +40,6 @@ export interface ResolveReplanDecision {
 export interface ResolveReplanOutput {
   proposal: ReplanProposalRecord;
   updatedChapters: ChapterRecord[];
-}
-
-function formatWorldRulesCompact(worldRulesJson: string): string {
-  try {
-    const parsed = JSON.parse(worldRulesJson) as Partial<WorldRules>;
-    const lines: string[] = [];
-    if (parsed.era_and_geography) {
-      lines.push(`时代与地理：${parsed.era_and_geography}`);
-    }
-    if (
-      Array.isArray(parsed.power_or_tech_system) &&
-      parsed.power_or_tech_system.length > 0
-    ) {
-      lines.push(
-        `力量/科技阶梯：${parsed.power_or_tech_system
-          .map((t) => `${t.tier_order}.${t.name}（上限：${t.capability_boundary}）`)
-          .join(' -> ')}`
-      );
-    }
-    if (Array.isArray(parsed.hard_taboos) && parsed.hard_taboos.length > 0) {
-      lines.push(`世界铁律：${parsed.hard_taboos.join('；')}`);
-    }
-    return lines.join('\n') || worldRulesJson;
-  } catch {
-    return worldRulesJson;
-  }
-}
-
-function extractTransitionHook(outlineJson: string): string {
-  try {
-    const parsed = JSON.parse(outlineJson) as { transition_hook?: unknown };
-    return typeof parsed.transition_hook === 'string' ? parsed.transition_hook : '';
-  } catch {
-    return '';
-  }
 }
 
 function parseProposalItems(raw: string): ReplanProposalItem[] {
@@ -162,117 +127,16 @@ export class RollingReplanner {
       );
     }
 
-    const arcSummariesBlock = repo
-      .listAllArcChunkSummaries()
-      .filter((arc) => arc.endChapter <= triggerChapterIndex)
-      .map(
-        (arc) =>
-          `【第${arc.startChapter}-${arc.endChapter}章阶段摘要】\n${arc.summaryText.trim()}`
-      )
-      .join('\n\n');
-
-    const recentFinalized = finalizedChapters
-      .filter((ch) => ch.chapterIndex <= triggerChapterIndex)
-      .slice(-6);
-    const timelineEvents = repo
-      .listTimelineEvents(triggerChapterIndex)
-      .slice(-10);
-
-    const summaryLines = recentFinalized.map(
-      (ch) =>
-        `- 第${ch.chapterIndex}章《${ch.title}》：${ch.summaryShort.trim() || '（无摘要）'}`
-    );
-    const timelineLines = timelineEvents.map(
-      (ev) =>
-        `- [第${ev.chapterIndex}章 | ${ev.storyTimeLabel} | ${ev.location || '未知地点'}] ${ev.eventSummary}`
-    );
-    const recentSummariesAndTimeline = [
-      summaryLines.length > 0 ? `【章节摘要】\n${summaryLines.join('\n')}` : '',
-      timelineLines.length > 0 ? `【时间线】\n${timelineLines.join('\n')}` : ''
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-
-    const characters = repo.listCharacters();
-    const charById = new Map(characters.map((c) => [c.id, c]));
-    const latestSnapshots = this.stateService.getAllCharacterStatesBeforeChapter(
+    const planningCtx = buildLongRangePlanningContext({
       repo,
-      triggerChapterIndex + 1
-    );
-    const snapshotLines = Array.from(latestSnapshots.values()).map((snap) => {
-      const char = charById.get(snap.characterId);
-      const name = char?.name ?? snap.characterId;
-      const draftTag = char?.isDraft ? '[草稿]' : '';
-      const relSummary = snap.relationships
-        .map((r) => `${charById.get(r.targetId)?.name ?? r.targetId}:${r.label}(${r.attitudeScore})`)
-        .join('、');
-      return `- ${name}${draftTag}：存活=${snap.isAlive ? '是' : '否'}，地点=${snap.location || '未知'}，境界=${snap.powerRealm || '未知'}，状态=${snap.physicalMentalStatus || '正常'}，道具=[${snap.inventory.join('、')}]，已知秘密=[${snap.knownSecrets.join('；')}]${relSummary ? `，关系=[${relSummary}]` : ''}`;
+      stateService: this.stateService,
+      book,
+      volume,
+      anchorChapterIndex: triggerChapterIndex,
+      includeTailProse: false,
+      recentSummaryLimit: 6,
+      timelineEventLimit: 10
     });
-    for (const char of characters) {
-      if (
-        !char.isDraft ||
-        latestSnapshots.has(char.id) ||
-        (char.sourceChapterIndex !== null &&
-          char.sourceChapterIndex !== undefined &&
-          char.sourceChapterIndex > triggerChapterIndex)
-      ) {
-        continue;
-      }
-      let desc = '';
-      try {
-        const card = JSON.parse(char.coreCardV2Json) as { data?: { description?: unknown } };
-        if (typeof card?.data?.description === 'string') {
-          desc = card.data.description.trim();
-        }
-      } catch {
-        desc = '';
-      }
-      snapshotLines.push(
-        `- ${char.name}[草稿]：暂无动态快照${desc ? `，简介=${desc.slice(0, 120)}` : ''}`
-      );
-    }
-
-    const allForeshadowing = repo
-      .listForeshadowing()
-      .filter((f) => f.plantedChapterIndex <= triggerChapterIndex);
-    const openForeshadowing = allForeshadowing.filter(
-      (f) => f.status === 'open' || f.status === 'hinted'
-    );
-    const recentlyResolved = allForeshadowing
-      .filter(
-        (f) =>
-          f.status === 'resolved' &&
-          f.resolvedChapterIndex !== null &&
-          f.resolvedChapterIndex >= Math.max(1, triggerChapterIndex - 5) &&
-          f.resolvedChapterIndex <= triggerChapterIndex
-      );
-    const foreshadowLines = [
-      ...openForeshadowing.map(
-        (f) =>
-          `- [${f.importance}/${f.status}] 《${f.title}》（第${f.plantedChapterIndex}章埋下，最近提及第${f.lastReferencedChapter}章）：${f.description}`
-      ),
-      ...recentlyResolved.map(
-        (f) =>
-          `- [已回收·第${f.resolvedChapterIndex}章] 《${f.title}》：${f.description}`
-      )
-    ];
-
-    const unlockedLore = repo
-      .listLoreEntries()
-      .filter((l) => l.enabled && l.unlockedChapterIndex <= triggerChapterIndex)
-      .sort((a, b) => {
-        if (a.constant !== b.constant) {
-          return a.constant ? -1 : 1;
-        }
-        return b.unlockedChapterIndex - a.unlockedChapterIndex;
-      })
-      .slice(0, 25);
-    const unlockedLoreBlock = unlockedLore
-      .map(
-        (l) =>
-          `- [${l.category}${l.constant ? '/常驻' : ''}] 《${l.title}》：${l.content.slice(0, 180)}`
-      )
-      .join('\n');
 
     const upcomingChaptersBlock = targetChapters
       .map(
@@ -283,18 +147,18 @@ export class RollingReplanner {
 
     const prompt = buildRollingReplanPrompt({
       genrePreset: book.genrePreset,
-      worldRulesCompact: formatWorldRulesCompact(book.worldRulesJson),
+      worldRulesCompact: planningCtx.worldRulesCompact,
       volumeIndex: volume.volumeIndex,
       volumeTitle: volume.title,
       targetChapterWords: book.targetChapterWords,
       volumeArcGoal: volume.arcGoal,
-      transitionHook: extractTransitionHook(volume.outlineJson),
+      transitionHook: planningCtx.transitionHook,
       triggerChapterIndex,
-      arcSummariesBlock,
-      recentSummariesAndTimeline,
-      latestCharacterSnapshots: snapshotLines.join('\n'),
-      foreshadowingLedgerBlock: foreshadowLines.join('\n'),
-      unlockedLoreBlock,
+      arcSummariesBlock: planningCtx.arcSummariesBlock,
+      recentSummariesAndTimeline: planningCtx.recentSummariesAndTimeline,
+      latestCharacterSnapshots: planningCtx.activeCharacterSnapshots,
+      foreshadowingLedgerBlock: planningCtx.foreshadowingLedgerBlock,
+      unlockedLoreBlock: planningCtx.unlockedLoreBlock,
       userInstruction: options.userInstruction ?? '',
       upcomingChaptersBlock
     });
@@ -460,6 +324,9 @@ export class RollingReplanner {
         const updated = repo.updateChapter(chapter.id, {
           title: nextTitle,
           outlineBrief: nextBrief,
+          chapterHook: item.chapterHook ?? '',
+          featuredCharactersJson: JSON.stringify(item.featuredCharacterNames ?? []),
+          foreshadowingActionsJson: JSON.stringify(item.foreshadowingActions ?? []),
           // Reset stale beats so BeatPlanner generates beats matching the revised outline.
           beatsJson: '[]'
         });

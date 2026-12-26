@@ -292,5 +292,16 @@ export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
         CREATE INDEX idx_style_samples_enabled_tag ON style_samples(enabled, scene_tag);
       `);
     }
+  },
+  {
+    version: 6,
+    name: '006_add_chapter_arc_metadata_columns',
+    up(db) {
+      db.exec(`
+        ALTER TABLE chapters ADD COLUMN chapter_hook TEXT NOT NULL DEFAULT '';
+        ALTER TABLE chapters ADD COLUMN featured_characters_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE chapters ADD COLUMN foreshadowing_actions_json TEXT NOT NULL DEFAULT '[]';
+      `);
+    }
   }
 ];

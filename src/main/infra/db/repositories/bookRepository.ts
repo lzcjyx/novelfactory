@@ -68,6 +68,9 @@ interface ChapterRow {
   chapter_index: number;
   title: string;
   outline_brief: string;
+  chapter_hook: string;
+  featured_characters_json: string;
+  foreshadowing_actions_json: string;
   beats_json: string;
   active_version_id: string | null;
   status: string;
@@ -436,12 +439,18 @@ export class BookRepository implements BookRepositoryPort {
     chapter: Omit<ChapterRecord, 'createdAt' | 'updatedAt'>
   ): ChapterRecord {
     const now = this.clock.nowMs();
+    const chapterHook = chapter.chapterHook ?? '';
+    const featuredCharactersJson = chapter.featuredCharactersJson ?? '[]';
+    const foreshadowingActionsJson = chapter.foreshadowingActionsJson ?? '[]';
     this.db
       .prepare<
         [
           string,
           string,
           number,
+          string,
+          string,
+          string,
           string,
           string,
           string,
@@ -454,9 +463,10 @@ export class BookRepository implements BookRepositoryPort {
         ]
       >(
         `INSERT INTO chapters (
-          id, volume_id, chapter_index, title, outline_brief, beats_json,
-          active_version_id, status, summary_short, word_count, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, volume_id, chapter_index, title, outline_brief,
+          chapter_hook, featured_characters_json, foreshadowing_actions_json,
+          beats_json, active_version_id, status, summary_short, word_count, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         chapter.id,
@@ -464,6 +474,9 @@ export class BookRepository implements BookRepositoryPort {
         chapter.chapterIndex,
         chapter.title,
         chapter.outlineBrief,
+        chapterHook,
+        featuredCharactersJson,
+        foreshadowingActionsJson,
         chapter.beatsJson,
         chapter.activeVersionId,
         chapter.status,
@@ -473,7 +486,14 @@ export class BookRepository implements BookRepositoryPort {
         now
       );
 
-    return { ...chapter, createdAt: now, updatedAt: now };
+    return {
+      ...chapter,
+      chapterHook,
+      featuredCharactersJson,
+      foreshadowingActionsJson,
+      createdAt: now,
+      updatedAt: now
+    };
   }
 
   getChapter(chapterId: string): ChapterRecord | null {
@@ -547,6 +567,9 @@ export class BookRepository implements BookRepositoryPort {
         ChapterRecord,
         | 'title'
         | 'outlineBrief'
+        | 'chapterHook'
+        | 'featuredCharactersJson'
+        | 'foreshadowingActionsJson'
         | 'beatsJson'
         | 'activeVersionId'
         | 'status'
@@ -564,15 +587,36 @@ export class BookRepository implements BookRepositoryPort {
       const next: ChapterRecord = {
         ...existing,
         ...patch,
+        chapterHook: patch.chapterHook ?? existing.chapterHook ?? '',
+        featuredCharactersJson:
+          patch.featuredCharactersJson ?? existing.featuredCharactersJson ?? '[]',
+        foreshadowingActionsJson:
+          patch.foreshadowingActionsJson ?? existing.foreshadowingActionsJson ?? '[]',
         updatedAt: now
       };
       this.db
         .prepare<
-          [string, string, string, string | null, string, string, number, number, string]
+          [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string | null,
+            string,
+            string,
+            number,
+            number,
+            string
+          ]
         >(
           `UPDATE chapters SET
             title = ?,
             outline_brief = ?,
+            chapter_hook = ?,
+            featured_characters_json = ?,
+            foreshadowing_actions_json = ?,
             beats_json = ?,
             active_version_id = ?,
             status = ?,
@@ -584,6 +628,9 @@ export class BookRepository implements BookRepositoryPort {
         .run(
           next.title,
           next.outlineBrief,
+          next.chapterHook ?? '',
+          next.featuredCharactersJson ?? '[]',
+          next.foreshadowingActionsJson ?? '[]',
           next.beatsJson,
           next.activeVersionId,
           next.status,
@@ -2182,6 +2229,9 @@ export class BookRepository implements BookRepositoryPort {
       chapterIndex: row.chapter_index,
       title: row.title,
       outlineBrief: row.outline_brief,
+      chapterHook: row.chapter_hook ?? '',
+      featuredCharactersJson: row.featured_characters_json ?? '[]',
+      foreshadowingActionsJson: row.foreshadowing_actions_json ?? '[]',
       beatsJson: row.beats_json,
       activeVersionId: row.active_version_id,
       status: row.status as ChapterStatus,

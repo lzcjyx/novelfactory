@@ -21,6 +21,17 @@ import { ApprovalBadge, Badge, ChapterStatusBadge } from '@renderer/components/B
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+import {
+  computeUnfulfilledForeshadowingActions,
+  formatForeshadowingActionsEditorText,
+  parseForeshadowingActionsEditorText,
+  resolveChapterArcMeta
+} from '@shared/utils/chapterArcMeta';
+import {
+  estimateAvgChaptersPerVolume,
+  parseVolumeEstimatedChapters,
+  recommendVolumeCount
+} from '@shared/utils/volumeSizing';
 import { RollingReplanPanel } from './RollingReplanPanel';
 import { VolumePacingPanel } from './VolumePacingPanel';
 
@@ -87,7 +98,10 @@ export function ArchitectView() {
   const [fewShotText, setFewShotText] = useState('');
 
   const [premise, setPremise] = useState('');
-  const [estimatedVolumes, setEstimatedVolumes] = useState(3);
+  const [estimatedVolumes, setEstimatedVolumes] = useState(() =>
+    recommendVolumeCount(500000, DEFAULT_TARGET_CHAPTER_WORDS)
+  );
+  const estimatedVolumesTouchedRef = useRef(false);
   const [worldRulesJson, setWorldRulesJson] = useState('{}');
   const [masterOutlineJson, setMasterOutlineJson] = useState('{}');
   const [showRawJson, setShowRawJson] = useState(false);
@@ -103,6 +117,9 @@ export function ArchitectView() {
   const [editingChapterId, setEditingChapterId] = useState<string | null>(null);
   const [editChTitle, setEditChTitle] = useState('');
   const [editChBrief, setEditChBrief] = useState('');
+  const [editChHook, setEditChHook] = useState('');
+  const [editChCharacters, setEditChCharacters] = useState('');
+  const [editChForeshadowing, setEditChForeshadowing] = useState('');
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [volumeSubTab, setVolumeSubTab] = useState<'chapters' | 'pacing'>('chapters');
@@ -127,6 +144,8 @@ export function ArchitectView() {
 
     setWorldRulesJson(book.worldRulesJson || '{}');
     setMasterOutlineJson(book.masterOutlineJson || '{}');
+    estimatedVolumesTouchedRef.current = false;
+    setEstimatedVolumes(recommendVolumeCount(book.targetTotalWords, book.targetChapterWords));
     setEditingChapterId(null);
     // Reset local draft fields only when switching books or restoring a backup so background refreshes never clobber unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -156,6 +175,38 @@ export function ArchitectView() {
       .filter((c) => c.volumeId === activeVolume.id)
       .sort((a, b) => a.chapterIndex - b.chapterIndex);
   }, [bookState, activeVolume]);
+
+  const recommendedVolumes = useMemo(
+    () => recommendVolumeCount(targetTotalWords, targetChapterWords),
+    [targetTotalWords, targetChapterWords]
+  );
+
+  const avgChaptersPerVolume = useMemo(
+    () => estimateAvgChaptersPerVolume(targetTotalWords, targetChapterWords, estimatedVolumes),
+    [targetTotalWords, targetChapterWords, estimatedVolumes]
+  );
+
+  useEffect(() => {
+    if (!estimatedVolumesTouchedRef.current) {
+      setEstimatedVolumes(recommendedVolumes);
+    }
+  }, [recommendedVolumes]);
+
+  const volumeProgress = useMemo(() => {
+    const finalizedCount = volumeChapters.filter((c) => c.status === 'finalized').length;
+    const plannedCount = volumeChapters.length;
+    const estimatedCount = activeVolume
+      ? parseVolumeEstimatedChapters(activeVolume.outlineJson)
+      : null;
+    const denominator = Math.max(estimatedCount ?? plannedCount, plannedCount, 1);
+    return {
+      finalizedCount,
+      plannedCount,
+      estimatedCount,
+      finalizedPct: Math.min(100, Math.round((finalizedCount / denominator) * 100)),
+      plannedPct: Math.min(100, Math.round((plannedCount / denominator) * 100))
+    };
+  }, [activeVolume, volumeChapters]);
 
   useEffect(() => {
     if (focusReplanSignal === 0) return;
@@ -385,11 +436,23 @@ export function ArchitectView() {
   const handleSaveChapterEdit = () => {
     if (!editingChapterId) return;
     return runAction('saveChEdit', async () => {
+      const featuredNames = Array.from(
+        new Set(
+          editChCharacters
+            .split(/[,，、]/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
+      const actions = parseForeshadowingActionsEditorText(editChForeshadowing);
       await getApi().updateChapterOutline({
         bookId: book.id,
         chapterId: editingChapterId,
         title: editChTitle.trim(),
-        outlineBrief: editChBrief.trim()
+        outlineBrief: editChBrief.trim(),
+        chapterHook: editChHook.trim(),
+        featuredCharactersJson: JSON.stringify(featuredNames),
+        foreshadowingActionsJson: JSON.stringify(actions)
       });
       setEditingChapterId(null);
       await refreshActiveBook();
@@ -682,15 +745,32 @@ export function ArchitectView() {
               onChange={(e) => setPremise(e.target.value)}
             />
           </div>
-          <div className="w-20 space-y-1">
-            <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>预计卷数</label>
+          <div className="w-36 space-y-1">
+            <label
+              className="flex items-center justify-between text-[11.5px]"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <span>预计卷数</span>
+              <span
+                className="font-mono-data text-[10px]"
+                style={{ color: 'var(--text-muted)' }}
+                data-testid="recommended-volumes-hint"
+              >
+                推荐 {recommendedVolumes} 卷
+              </span>
+            </label>
             <input
               type="number"
               min={1}
               max={20}
+              data-testid="estimated-volumes-input"
+              title={`按约 25–30 章 / 15 万字每卷估算，当前约 ${avgChaptersPerVolume} 章/卷`}
               className="nf-input font-mono-data w-full px-2.5 py-1.5 text-[13px]"
               value={estimatedVolumes}
-              onChange={(e) => setEstimatedVolumes(Number(e.target.value) || 3)}
+              onChange={(e) => {
+                estimatedVolumesTouchedRef.current = true;
+                setEstimatedVolumes(Math.max(1, Math.min(20, Number(e.target.value) || 1)));
+              }}
             />
           </div>
           <button
@@ -932,6 +1012,51 @@ export function ArchitectView() {
                     <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                       {activeVolume.arcGoal || '暂未填写卷级核心目标'}
                     </p>
+                    <div
+                      className="max-w-md space-y-1 pt-1"
+                      data-testid="volume-planning-progress"
+                    >
+                      <div
+                        className="font-mono-data flex items-center justify-between gap-3 text-[10.5px]"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <span>
+                          已定稿 {volumeProgress.finalizedCount} · 已规划 {volumeProgress.plannedCount}
+                          {volumeProgress.estimatedCount
+                            ? ` / 预计 ${volumeProgress.estimatedCount} 章`
+                            : ' 章'}
+                        </span>
+                        {volumeProgress.estimatedCount && (
+                          <span>
+                            {Math.round(
+                              (volumeProgress.finalizedCount /
+                                Math.max(volumeProgress.estimatedCount, volumeProgress.plannedCount, 1)) *
+                                100
+                            )}
+                            % 完成
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="relative h-1.5 w-full overflow-hidden rounded-full"
+                        style={{ background: 'var(--bg-canvas)' }}
+                      >
+                        <div
+                          className="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
+                          style={{
+                            width: `${volumeProgress.plannedPct}%`,
+                            background: 'color-mix(in srgb, var(--status-info) 45%, transparent)'
+                          }}
+                        />
+                        <div
+                          className="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
+                          style={{
+                            width: `${volumeProgress.finalizedPct}%`,
+                            background: 'var(--status-ok)'
+                          }}
+                        />
+                      </div>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -1054,7 +1179,17 @@ export function ArchitectView() {
                 </div>
 
                 <div>
-                  {volumeChapters.map((ch, idx) => (
+                  {volumeChapters.map((ch, idx) => {
+                    const arcMeta = resolveChapterArcMeta(ch, activeVolume);
+                    const unfulfilledActions =
+                      ch.status === 'finalized'
+                        ? computeUnfulfilledForeshadowingActions(
+                            ch.chapterIndex,
+                            arcMeta.foreshadowingActions,
+                            bookState.foreshadowing
+                          )
+                        : [];
+                    return (
                     <div
                       key={ch.id}
                       className={`py-2.5 first:pt-1 ${idx > 0 ? 'border-t' : ''}`}
@@ -1064,14 +1199,40 @@ export function ArchitectView() {
                         <div className="space-y-2">
                           <input
                             className="nf-input w-full px-2.5 py-1.5 text-[13px]"
+                            data-testid="edit-chapter-title-input"
                             value={editChTitle}
                             onChange={(e) => setEditChTitle(e.target.value)}
                           />
                           <textarea
                             rows={2}
                             className="nf-input w-full px-2.5 py-1.5 text-xs"
+                            data-testid="edit-chapter-brief-input"
                             value={editChBrief}
                             onChange={(e) => setEditChBrief(e.target.value)}
+                          />
+                          <div className="grid gap-2 md:grid-cols-2">
+                            <input
+                              className="nf-input px-2.5 py-1.5 text-xs"
+                              data-testid="edit-chapter-hook-input"
+                              placeholder="章末钩子（作为分镜最后节拍落点）"
+                              value={editChHook}
+                              onChange={(e) => setEditChHook(e.target.value)}
+                            />
+                            <input
+                              className="nf-input px-2.5 py-1.5 text-xs"
+                              data-testid="edit-chapter-characters-input"
+                              placeholder="出场角色（逗号分隔，如：沈砚, 陆知行）"
+                              value={editChCharacters}
+                              onChange={(e) => setEditChCharacters(e.target.value)}
+                            />
+                          </div>
+                          <textarea
+                            rows={2}
+                            className="nf-input font-mono-data w-full px-2.5 py-1.5 text-[11px]"
+                            data-testid="edit-chapter-foreshadowing-input"
+                            placeholder="伏笔动作（每行一条）：plant:伏笔名:说明 / hint:伏笔名:说明 / resolve:伏笔名:说明"
+                            value={editChForeshadowing}
+                            onChange={(e) => setEditChForeshadowing(e.target.value)}
                           />
                           <div className="flex justify-end gap-1.5">
                             <button
@@ -1083,6 +1244,7 @@ export function ArchitectView() {
                             </button>
                             <button
                               type="button"
+                              data-testid="save-chapter-edit-btn"
                               className="nf-btn-primary px-2.5 py-1 text-xs"
                               onClick={() => void handleSaveChapterEdit()}
                             >
@@ -1092,7 +1254,7 @@ export function ArchitectView() {
                         </div>
                       ) : (
                         <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span
                                 className="font-mono-data text-[11px] font-medium"
@@ -1108,19 +1270,63 @@ export function ArchitectView() {
                               >
                                 {ch.wordCount} 字
                               </span>
+                              {unfulfilledActions.length > 0 && (
+                                <span
+                                  data-testid={`chapter-foreshadow-warning-${ch.chapterIndex}`}
+                                  title={unfulfilledActions
+                                    .map((a) => `${a.action}:《${a.title}》`)
+                                    .join('；')}
+                                >
+                                  <Badge tone="warn">
+                                    伏笔待核对：{unfulfilledActions.length}
+                                  </Badge>
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                               {ch.outlineBrief || '（缺失细纲，批准卷纲前请补全）'}
                             </p>
+                            {(arcMeta.chapterHook ||
+                              arcMeta.featuredCharacterNames.length > 0 ||
+                              arcMeta.foreshadowingActions.length > 0) && (
+                              <div
+                                className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px]"
+                                style={{ color: 'var(--text-muted)' }}
+                                data-testid={`chapter-arc-meta-${ch.chapterIndex}`}
+                              >
+                                {arcMeta.featuredCharacterNames.length > 0 && (
+                                  <span>角色：{arcMeta.featuredCharacterNames.join('、')}</span>
+                                )}
+                                {arcMeta.foreshadowingActions.length > 0 && (
+                                  <span>
+                                    伏笔：
+                                    {arcMeta.foreshadowingActions
+                                      .map((a) => `${a.action === 'plant' ? '埋' : a.action === 'resolve' ? '收' : '推'}《${a.title}》`)
+                                      .join(' ')}
+                                  </span>
+                                )}
+                                {arcMeta.chapterHook && (
+                                  <span className="truncate" title={arcMeta.chapterHook}>
+                                    钩子：{arcMeta.chapterHook}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
                             <button
                               type="button"
+                              data-testid={`edit-chapter-btn-${ch.chapterIndex}`}
                               className="nf-btn-ghost px-2 py-1 text-[11px]"
                               onClick={() => {
                                 setEditingChapterId(ch.id);
                                 setEditChTitle(ch.title);
                                 setEditChBrief(ch.outlineBrief);
+                                setEditChHook(arcMeta.chapterHook);
+                                setEditChCharacters(arcMeta.featuredCharacterNames.join('、'));
+                                setEditChForeshadowing(
+                                  formatForeshadowingActionsEditorText(arcMeta.foreshadowingActions)
+                                );
                               }}
                             >
                               编辑
@@ -1139,7 +1345,8 @@ export function ArchitectView() {
                         </div>
                       )}
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
                 </>
                 )}

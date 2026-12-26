@@ -8,6 +8,10 @@ import {
   buildStyleAnchor,
   selectDynamicStyleSamples
 } from '@main/domain/style/fewShotBuilder';
+import {
+  findMatchingForeshadowingAction,
+  resolveChapterArcMeta
+} from '@shared/utils/chapterArcMeta';
 import type {
   CharacterDynamicState,
   CharacterRecord,
@@ -480,6 +484,20 @@ export class ContextAssembler {
     const currentVolume = chapterRecord
       ? volumes.find((v) => v.id === chapterRecord.volumeId)
       : volumes[volumes.length - 1];
+    const chapterArcMeta = chapterRecord
+      ? resolveChapterArcMeta(chapterRecord, currentVolume)
+      : null;
+
+    if (!prevChapterTailProse && input.chapterIndex > 1) {
+      const prevChapter = this.repo.getChapterByIndex(input.chapterIndex - 1);
+      if (prevChapter) {
+        const prevVol = volumes.find((v) => v.id === prevChapter.volumeId);
+        const prevHook = resolveChapterArcMeta(prevChapter, prevVol).chapterHook;
+        if (prevHook) {
+          prevChapterTailProse = `（上一章暂无正文，参考预设章末钩子：${prevHook}）`;
+        }
+      }
+    }
 
     const p1ForeshadowLines: string[] = [];
     if (currentVolume?.arcGoal.trim()) {
@@ -509,6 +527,7 @@ export class ContextAssembler {
       }
     }
 
+    const plannedActions = chapterArcMeta?.foreshadowingActions ?? [];
     const activeForeshadowing = this.repo
       .listForeshadowing()
       .filter(
@@ -517,6 +536,8 @@ export class ContextAssembler {
           (f.status === 'open' || f.status === 'hinted')
       )
       .sort((a, b) => {
+        const aPlanned = findMatchingForeshadowingAction(a.title, plannedActions) ? 10 : 0;
+        const bPlanned = findMatchingForeshadowingAction(b.title, plannedActions) ? 10 : 0;
         const aLinked = parseStringArraySafe(a.relatedCharacterIdsJson).some((id) =>
           featuredIdsSet.has(id)
         )
@@ -527,8 +548,8 @@ export class ContextAssembler {
         )
           ? 2
           : 0;
-        const aPriority = importanceWeight(a.importance) + aLinked;
-        const bPriority = importanceWeight(b.importance) + bLinked;
+        const aPriority = importanceWeight(a.importance) + aLinked + aPlanned;
+        const bPriority = importanceWeight(b.importance) + bLinked + bPlanned;
         if (bPriority !== aPriority) {
           return bPriority - aPriority;
         }
@@ -543,7 +564,11 @@ export class ContextAssembler {
     const includedForeshadowingIds: string[] = [];
     for (const fs of activeForeshadowing) {
       const gap = input.chapterIndex - fs.lastReferencedChapter;
-      const line = `- [${fs.importance}/${fs.status}] 《${fs.title}》（第${fs.plantedChapterIndex}章埋下，已${gap}章未提及）：${fs.description}`;
+      const plannedMatch = findMatchingForeshadowingAction(fs.title, plannedActions);
+      const plannedTag = plannedMatch
+        ? `[本章计划:${plannedMatch.action}] `
+        : '';
+      const line = `- ${plannedTag}[${fs.importance}/${fs.status}] 《${fs.title}》（第${fs.plantedChapterIndex}章埋下，已${gap}章未提及）：${fs.description}${plannedMatch?.note ? `（计划说明：${plannedMatch.note}）` : ''}`;
       const lineTokens = estimateTokenCount(line);
 
       if (usedTotal + lineTokens <= totalBudget) {

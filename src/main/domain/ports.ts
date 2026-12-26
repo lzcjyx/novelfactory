@@ -292,6 +292,9 @@ export interface BookRepositoryPort {
         ChapterRecord,
         | 'title'
         | 'outlineBrief'
+        | 'chapterHook'
+        | 'featuredCharactersJson'
+        | 'foreshadowingActionsJson'
         | 'beatsJson'
         | 'activeVersionId'
         | 'status'

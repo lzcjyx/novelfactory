@@ -665,6 +665,9 @@ export const UpdateChapterOutlineInputSchema = z.object({
   chapterId: z.string().min(1),
   title: z.string().trim().min(1).optional(),
   outlineBrief: z.string().optional(),
+  chapterHook: z.string().max(1000).optional(),
+  featuredCharactersJson: z.string().max(10_000).optional(),
+  foreshadowingActionsJson: z.string().max(20_000).optional(),
   beatsJson: z.string().optional()
 });
 

@@ -220,12 +220,21 @@ export interface VolumeRecord {
   budgetLimitUsd: number | null;
 }
 
+export interface ChapterForeshadowingAction {
+  action: 'plant' | 'hint' | 'resolve';
+  title: string;
+  note?: string;
+}
+
 export interface ChapterRecord {
   id: string;
   volumeId: string;
   chapterIndex: number;
   title: string;
   outlineBrief: string;
+  chapterHook?: string;
+  featuredCharactersJson?: string;
+  foreshadowingActionsJson?: string;
   beatsJson: string;
   activeVersionId: string | null;
   status: ChapterStatus;
@@ -1230,6 +1239,9 @@ export type NovelFactoryApi = {
     chapterId: string;
     title?: string;
     outlineBrief?: string;
+    chapterHook?: string;
+    featuredCharactersJson?: string;
+    foreshadowingActionsJson?: string;
     beatsJson?: string;
   }) => Promise<ChapterRecord>;
 

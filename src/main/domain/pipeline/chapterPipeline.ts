@@ -9,6 +9,7 @@ import type {
 } from '@main/domain/ports';
 import { ContextAssembler } from '@main/domain/memory/contextAssembler';
 import { CharacterStateService } from '@main/domain/state/characterStateService';
+import { resolveChapterArcMeta } from '@shared/utils/chapterArcMeta';
 import type {
   PipelineStreamEvent,
   SceneBeat
@@ -325,6 +326,19 @@ export class ChapterPipeline {
       input.repo.updateChapterStatus(chapter.id, 'generating');
       chapter = input.repo.getChapter(chapter.id) ?? chapter;
 
+      const currentArcMeta = resolveChapterArcMeta(chapter, input.volume);
+      const prevChapter =
+        chapter.chapterIndex > 1
+          ? input.repo.getChapterByIndex(chapter.chapterIndex - 1)
+          : null;
+      const prevVolume =
+        prevChapter && prevChapter.volumeId !== input.volume.id
+          ? input.repo.getVolume(prevChapter.volumeId)
+          : input.volume;
+      const prevChapterHook = prevChapter
+        ? resolveChapterArcMeta(prevChapter, prevVolume).chapterHook
+        : '';
+
       const preContext = await assembler.assemble({
         bookId: input.book.id,
         chapterIndex: chapter.chapterIndex,
@@ -332,7 +346,7 @@ export class ChapterPipeline {
         chapterOutlineBrief: chapter.outlineBrief,
         featuredCharacterIds: findMentionedCharacterIds(
           allCharacters,
-          `${chapter.title}\n${chapter.outlineBrief}`
+          `${chapter.title}\n${chapter.outlineBrief}\n${currentArcMeta.featuredCharacterNames.join(' ')}`
         ),
         totalInputBudgetTokens: Math.min(8_000, inputBudgetTokens),
         maxRagHits: 0,
@@ -342,6 +356,8 @@ export class ChapterPipeline {
       const beatOut = await this.beatPlanner.plan({
         book: input.book,
         chapter,
+        chapterArcMeta: currentArcMeta,
+        prevChapterHook,
         prevChapterTailProse: preContext.promptVariables.prev_chapter_tail_prose,
         featuredCharacterSnapshots:
           preContext.promptVariables.p1_character_cards_and_snapshots,

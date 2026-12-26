@@ -485,6 +485,9 @@ export function registerIpcHandlers(services: IpcServices): void {
     return ctx.gateService.updateChapterOutline(ctx.repo, input.chapterId, {
       title: input.title,
       outlineBrief: input.outlineBrief,
+      chapterHook: input.chapterHook,
+      featuredCharactersJson: input.featuredCharactersJson,
+      foreshadowingActionsJson: input.foreshadowingActionsJson,
       beatsJson: input.beatsJson
     });
   });

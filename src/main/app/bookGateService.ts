@@ -6,6 +6,9 @@ import {
 } from '@main/domain/prompts';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
 import {
+  buildLongRangePlanningContext
+} from '@main/domain/pipeline/planningContext';
+import {
   RollingReplanner,
   type GenerateReplanOutput,
   type ResolveReplanDecision,
@@ -20,9 +23,9 @@ import {
   MasterOutlineSchema,
   VolumeChapterArcsSchema,
   WorldRulesSchema,
-  type ArchitectBlueprint,
-  type WorldRules
+  type ArchitectBlueprint
 } from '@shared/contracts/pipeline';
+import { recommendVolumeCount } from '@shared/utils/volumeSizing';
 import type {
   ApprovalStatus,
   BookRecord,
@@ -42,29 +45,6 @@ export interface GenerateVolumeChaptersOptions {
   startChapterIndex?: number;
   transitionHook?: string;
   abortSignal?: AbortSignal;
-}
-
-function formatWorldRulesSummary(worldRulesJson: string): string {
-  try {
-    const parsed = JSON.parse(worldRulesJson) as Partial<WorldRules>;
-    const lines: string[] = [];
-    if (parsed.era_and_geography) {
-      lines.push(`时代与地理：${parsed.era_and_geography}`);
-    }
-    if (Array.isArray(parsed.power_or_tech_system) && parsed.power_or_tech_system.length > 0) {
-      lines.push(
-        `力量/科技阶梯：${parsed.power_or_tech_system
-          .map((t) => `${t.tier_order}.${t.name}（上限：${t.capability_boundary}）`)
-          .join(' -> ')}`
-      );
-    }
-    if (Array.isArray(parsed.hard_taboos) && parsed.hard_taboos.length > 0) {
-      lines.push(`世界铁律：${parsed.hard_taboos.join('；')}`);
-    }
-    return lines.join('\n') || worldRulesJson;
-  } catch {
-    return worldRulesJson;
-  }
 }
 
 export class BookGateService {
@@ -96,13 +76,7 @@ export class BookGateService {
 
     const estimatedVolumes =
       options.estimatedVolumes ??
-      Math.max(
-        1,
-        Math.min(
-          20,
-          Math.ceil(book.targetTotalWords / Math.max(book.targetChapterWords * 40, 60_000))
-        )
-      );
+      recommendVolumeCount(book.targetTotalWords, book.targetChapterWords);
 
     const prompt = buildArchitectBlueprintPrompt({
       bookTitle: book.title,
@@ -396,14 +370,6 @@ export class BookGateService {
       throw new PipelineStateError(`Volume "${volumeId}" not found in book "${bookId}".`);
     }
 
-    const allVolumes = repo.listVolumes(bookId);
-    const previousSummaries = allVolumes
-      .filter(
-        (v) => v.volumeIndex < volume.volumeIndex && v.summaryText.trim().length > 0
-      )
-      .map((v) => `第${v.volumeIndex}卷《${v.title}》：${v.summaryText.trim()}`)
-      .join('\n\n');
-
     const allChapters = repo.listChaptersByBook(bookId);
     const startChapterIndex =
       options.startChapterIndex ??
@@ -411,55 +377,33 @@ export class BookGateService {
         ? Math.max(...allChapters.map((c) => c.chapterIndex)) + 1
         : 1);
 
-    const characters = repo.listCharacters();
-    const charNameById = new Map(characters.map((c) => [c.id, c.name]));
-    const latestSnapshots = this.stateService.getAllCharacterStatesBeforeChapter(
+    const planningCtx = buildLongRangePlanningContext({
       repo,
-      startChapterIndex
-    );
-    const snapshotText = Array.from(latestSnapshots.values())
-      .map((snap) => {
-        const name = charNameById.get(snap.characterId) ?? snap.characterId;
-        return `- ${name}：地点=${snap.location || '未知'}，境界=${snap.powerRealm || '未知'}，状态=${snap.physicalMentalStatus || '正常'}，存活=${snap.isAlive ? '是' : '否'}`;
-      })
-      .join('\n');
-
-    const openForeshadowing = repo
-      .listForeshadowing()
-      .filter((f) => f.status === 'open' || f.status === 'hinted')
-      .map(
-        (f) =>
-          `- [${f.importance}/${f.status}] 《${f.title}》（第${f.plantedChapterIndex}章埋下）：${f.description}`
-      )
-      .join('\n');
-
-    let transitionHook = options.transitionHook ?? '';
-    if (!transitionHook) {
-      try {
-        const outlineObj = JSON.parse(volume.outlineJson) as {
-          transition_hook?: unknown;
-        };
-        if (typeof outlineObj.transition_hook === 'string') {
-          transitionHook = outlineObj.transition_hook;
-        }
-      } catch {
-        // Ignore non-JSON outline text
-      }
-    }
+      stateService: this.stateService,
+      book,
+      volume,
+      anchorChapterIndex: Math.max(0, startChapterIndex - 1),
+      includeTailProse: true
+    });
 
     const prompt = buildVolumeChapterArcsPrompt({
       genrePreset: book.genrePreset,
-      worldRulesCompact: formatWorldRulesSummary(book.worldRulesJson),
-      previousVolumesSummary: previousSummaries,
+      worldRulesCompact: planningCtx.worldRulesCompact,
+      masterOutlineCompact: planningCtx.masterOutlineCompact,
+      previousVolumesSummary: planningCtx.previousVolumesSummary,
+      arcSummariesBlock: planningCtx.arcSummariesBlock,
+      recentSummariesAndTimeline: planningCtx.recentSummariesAndTimeline,
+      previousChapterAnchor: planningCtx.previousChapterAnchor,
+      unlockedLoreBlock: planningCtx.unlockedLoreBlock,
       volumeIndex: volume.volumeIndex,
       volumeTitle: volume.title,
       startChapterIndex,
       chapterCount: options.chapterCount,
       targetChapterWords: book.targetChapterWords,
       volumeArcGoal: volume.arcGoal,
-      transitionHook,
-      activeCharacterSnapshots: snapshotText,
-      openForeshadowingList: openForeshadowing
+      transitionHook: options.transitionHook || planningCtx.transitionHook,
+      activeCharacterSnapshots: planningCtx.activeCharacterSnapshots,
+      openForeshadowingList: planningCtx.foreshadowingLedgerBlock
     });
 
     const response = await this.llm.generateStructuredJsonForRole('architect', {
@@ -495,7 +439,10 @@ export class BookGateService {
           savedChapters.push(
             repo.updateChapter(existing.id, {
               title: item.title,
-              outlineBrief: item.outline_brief
+              outlineBrief: item.outline_brief,
+              chapterHook: item.chapter_hook ?? '',
+              featuredCharactersJson: JSON.stringify(item.featured_character_names ?? []),
+              foreshadowingActionsJson: JSON.stringify(item.foreshadowing_actions ?? [])
             })
           );
         } else {
@@ -506,6 +453,9 @@ export class BookGateService {
               chapterIndex: targetIndex,
               title: item.title,
               outlineBrief: item.outline_brief,
+              chapterHook: item.chapter_hook ?? '',
+              featuredCharactersJson: JSON.stringify(item.featured_character_names ?? []),
+              foreshadowingActionsJson: JSON.stringify(item.foreshadowing_actions ?? []),
               beatsJson: '[]',
               activeVersionId: null,
               status: 'planned',
@@ -658,6 +608,9 @@ export class BookGateService {
     patch: {
       title?: string;
       outlineBrief?: string;
+      chapterHook?: string;
+      featuredCharactersJson?: string;
+      foreshadowingActionsJson?: string;
       beatsJson?: string;
     }
   ): ChapterRecord {
@@ -671,10 +624,65 @@ export class BookGateService {
         throw new PipelineStateError('beatsJson must be a JSON array.');
       }
     }
-    return repo.updateChapter(chapterId, {
-      ...(patch.title !== undefined ? { title: patch.title } : {}),
-      ...(patch.outlineBrief !== undefined ? { outlineBrief: patch.outlineBrief } : {}),
-      ...(patch.beatsJson !== undefined ? { beatsJson: patch.beatsJson } : {})
+    if (patch.featuredCharactersJson !== undefined) {
+      const parsed = JSON.parse(patch.featuredCharactersJson);
+      if (!Array.isArray(parsed)) {
+        throw new PipelineStateError('featuredCharactersJson must be a JSON array.');
+      }
+    }
+    if (patch.foreshadowingActionsJson !== undefined) {
+      const parsed = JSON.parse(patch.foreshadowingActionsJson);
+      if (!Array.isArray(parsed)) {
+        throw new PipelineStateError('foreshadowingActionsJson must be a JSON array.');
+      }
+    }
+    return repo.transaction(() => {
+      const updated = repo.updateChapter(chapterId, {
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.outlineBrief !== undefined ? { outlineBrief: patch.outlineBrief } : {}),
+        ...(patch.chapterHook !== undefined ? { chapterHook: patch.chapterHook } : {}),
+        ...(patch.featuredCharactersJson !== undefined
+          ? { featuredCharactersJson: patch.featuredCharactersJson }
+          : {}),
+        ...(patch.foreshadowingActionsJson !== undefined
+          ? { foreshadowingActionsJson: patch.foreshadowingActionsJson }
+          : {}),
+        ...(patch.beatsJson !== undefined ? { beatsJson: patch.beatsJson } : {})
+      });
+      const vol = repo.getVolume(updated.volumeId);
+      if (vol) {
+        try {
+          const parsedVol = JSON.parse(vol.outlineJson);
+          if (parsedVol && typeof parsedVol === 'object' && Array.isArray(parsedVol.chapters)) {
+            const list = parsedVol.chapters as Array<Record<string, unknown>>;
+            let touched = false;
+            const nextList = list.map((entry) => {
+              if (entry.chapter_index !== updated.chapterIndex) return entry;
+              touched = true;
+              return {
+                ...entry,
+                title: updated.title,
+                outline_brief: updated.outlineBrief,
+                ...(patch.chapterHook !== undefined ? { chapter_hook: updated.chapterHook } : {}),
+                ...(patch.featuredCharactersJson !== undefined
+                  ? { featured_character_names: JSON.parse(updated.featuredCharactersJson ?? '[]') }
+                  : {}),
+                ...(patch.foreshadowingActionsJson !== undefined
+                  ? { foreshadowing_actions: JSON.parse(updated.foreshadowingActionsJson ?? '[]') }
+                  : {})
+              };
+            });
+            if (touched) {
+              repo.updateVolume(vol.id, {
+                outlineJson: JSON.stringify({ ...parsedVol, chapters: nextList })
+              });
+            }
+          }
+        } catch {
+          // ignore non-JSON volume outline text
+        }
+      }
+      return updated;
     });
   }
 

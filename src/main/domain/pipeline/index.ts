@@ -41,6 +41,13 @@ export {
   type StateExtractorOutput
 } from './stateExtractor';
 export {
+  buildLongRangePlanningContext,
+  extractTransitionHookFromOutline,
+  formatWorldRulesWithFactions,
+  type LongRangePlanningContext,
+  type LongRangePlanningContextInput
+} from './planningContext';
+export {
   RollingReplanner,
   type GenerateReplanOptions,
   type GenerateReplanOutput,

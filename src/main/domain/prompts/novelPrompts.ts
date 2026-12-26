@@ -154,10 +154,18 @@ const P2_SYSTEM = `你是一位擅长掌控连载节奏与伏笔布局的资深�
 
 const P2_USER = `【全书体裁与总纲硬规则】
 - 体裁预设：{{genre_preset}}
+{{master_outline_compact}}
 {{world_rules_compact}}
 
 【前情历史摘要（若有）】
 {{previous_volumes_summary}}
+
+【本卷已沉淀阶段摘要与近期剧情】
+{{arc_summaries_block}}
+{{recent_summaries_and_timeline}}
+
+【上一章衔接锚点（尾钩子/尾段原文）】
+{{previous_chapter_anchor}}
 
 【当前待拆解卷信息】
 - 卷号：第 {{volume_index}} 卷《{{volume_title}}》
@@ -165,11 +173,14 @@ const P2_USER = `【全书体裁与总纲硬规则】
 - 本卷核心目标：{{volume_arc_goal}}
 - 下一卷过渡钩子：{{transition_hook}}
 
-【当前已出场角色最新快照】
+【当前已出场角色最新快照与核心人设】
 {{active_character_snapshots}}
 
 【当前未回收伏笔清单（请择机推进或回收）】
 {{open_foreshadowing_list}}
+
+【已解锁世界书设定（节选）】
+{{unlocked_lore_block}}
 
 请输出本卷逐章细纲规划，严格遵循如下 JSON 结构：
 {
@@ -190,7 +201,12 @@ const P2_USER = `【全书体裁与总纲硬规则】
 export interface VolumeChapterArcsPromptVars {
   genrePreset: GenrePresetId;
   worldRulesCompact: string;
+  masterOutlineCompact?: string;
   previousVolumesSummary: string;
+  arcSummariesBlock?: string;
+  recentSummariesAndTimeline?: string;
+  previousChapterAnchor?: string;
+  unlockedLoreBlock?: string;
   volumeIndex: number;
   volumeTitle: string;
   startChapterIndex: number;
@@ -215,9 +231,15 @@ export function buildVolumeChapterArcsPrompt(
     systemPrompt: P2_SYSTEM,
     userPrompt: renderPromptTemplate(P2_USER, {
       genre_preset: formatGenreLabel(vars.genrePreset),
+      master_outline_compact: vars.masterOutlineCompact?.trim() || '（暂无额外全书主线摘要）',
       world_rules_compact: vars.worldRulesCompact || '（暂无额外硬规则）',
       previous_volumes_summary:
         vars.previousVolumesSummary || '（本卷为首卷，无前情历史摘要）',
+      arc_summaries_block: vars.arcSummariesBlock?.trim() || '（本卷暂无阶段块摘要）',
+      recent_summaries_and_timeline:
+        vars.recentSummariesAndTimeline?.trim() || '（本卷暂无近期已写章节摘要）',
+      previous_chapter_anchor:
+        vars.previousChapterAnchor?.trim() || '（当前为开篇首章，无前章衔接锚点）',
       volume_index: vars.volumeIndex,
       volume_title: vars.volumeTitle,
       start_chapter_index: vars.startChapterIndex,
@@ -228,7 +250,8 @@ export function buildVolumeChapterArcsPrompt(
       transition_hook: vars.transitionHook || '（暂无预设过渡钩子）',
       active_character_snapshots:
         vars.activeCharacterSnapshots || '（暂无角色快照）',
-      open_foreshadowing_list: vars.openForeshadowingList || '（暂无未回收伏笔）'
+      open_foreshadowing_list: vars.openForeshadowingList || '（暂无未回收伏笔）',
+      unlocked_lore_block: vars.unlockedLoreBlock?.trim() || '（暂无已解锁世界书词条）'
     })
   };
 }
@@ -252,9 +275,11 @@ const P3_USER = `【体裁与节奏要点】
 
 【上一章末尾状态与尾段原文（第 {{prev_chapter_index}} 章）】
 {{prev_chapter_tail_prose}}
+{{prev_chapter_hook_block}}
 
 【本章细纲（第 {{chapter_index}} 章：《{{chapter_title}}》）】
 {{chapter_outline_brief}}
+{{chapter_arc_meta_block}}
 目标字数：{{target_chapter_words}} 字（建议拆解 {{recommended_beat_count}} 个节拍，单节拍约 {{recommended_beat_words}} 字；全部节拍 target_words 之和必须落在 {{min_plan_total_words}}–{{max_plan_total_words}} 字之间）
 
 【本章涉及角色最新快照与未知秘密边界】
@@ -284,9 +309,17 @@ export interface BeatPlannerPromptVars {
   genrePreset: GenrePresetId;
   prevChapterIndex: number;
   prevChapterTailProse: string;
+  prevChapterHook?: string;
   chapterIndex: number;
   chapterTitle: string;
   chapterOutlineBrief: string;
+  plannedChapterHook?: string;
+  featuredCharacterNames?: readonly string[];
+  foreshadowingActions?: ReadonlyArray<{
+    action: 'plant' | 'hint' | 'resolve';
+    title: string;
+    note?: string;
+  }>;
   targetChapterWords: number;
   featuredCharacterSnapshots: string;
   triggeredLoreCompact: string;
@@ -309,6 +342,34 @@ export function buildBeatPlannerPrompt(
     Math.round((minPlanTotalWords * 1.03) / recommendedBeatCount / 50) * 50
   );
 
+  const prevHookBlock = vars.prevChapterHook?.trim()
+    ? `【上一章预设钩子参考】：${vars.prevChapterHook.trim()}`
+    : '';
+
+  const arcMetaLines: string[] = [];
+  if (vars.featuredCharacterNames && vars.featuredCharacterNames.length > 0) {
+    arcMetaLines.push(
+      `- 本章指定出场角色（请优先排入节拍）：${vars.featuredCharacterNames.join('、')}`
+    );
+  }
+  if (vars.plannedChapterHook?.trim()) {
+    arcMetaLines.push(
+      `- 本章计划章末钩子（请作为最后节拍落点）：${vars.plannedChapterHook.trim()}`
+    );
+  }
+  if (vars.foreshadowingActions && vars.foreshadowingActions.length > 0) {
+    const actionLabel: Record<'plant' | 'hint' | 'resolve', string> = {
+      plant: '埋设',
+      hint: '推进',
+      resolve: '回收'
+    };
+    const items = vars.foreshadowingActions.map(
+      (a) =>
+        `[${actionLabel[a.action]}] 《${a.title}》${a.note ? `（${a.note}）` : ''}`
+    );
+    arcMetaLines.push(`- 本章计划伏笔动作（请分配进具体节拍）：${items.join('；')}`);
+  }
+
   return {
     promptId: 'chapter_beat_planner',
     systemPrompt: P3_SYSTEM,
@@ -317,9 +378,11 @@ export function buildBeatPlannerPrompt(
       prev_chapter_index: vars.prevChapterIndex,
       prev_chapter_tail_prose:
         vars.prevChapterTailProse || '（本书开篇首章，无前章尾段）',
+      prev_chapter_hook_block: prevHookBlock,
       chapter_index: vars.chapterIndex,
       chapter_title: vars.chapterTitle,
       chapter_outline_brief: vars.chapterOutlineBrief,
+      chapter_arc_meta_block: arcMetaLines.join('\n'),
       target_chapter_words: vars.targetChapterWords,
       recommended_beat_count: recommendedBeatCount,
       recommended_beat_count_range: `${minBeats}-${maxBeats}`,

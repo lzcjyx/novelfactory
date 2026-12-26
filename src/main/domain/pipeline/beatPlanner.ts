@@ -11,10 +11,13 @@ import type {
   TokenUsage
 } from '@shared/types/domain';
 import { buildBeatPlannerPrompt } from '@main/domain/prompts';
+import type { ResolvedChapterArcMeta } from '@shared/utils/chapterArcMeta';
 
 export interface BeatPlannerInput {
   book: BookRecord;
   chapter: ChapterRecord;
+  chapterArcMeta?: ResolvedChapterArcMeta;
+  prevChapterHook?: string;
   prevChapterTailProse: string;
   featuredCharacterSnapshots: string;
   triggeredLoreCompact: string;
@@ -101,9 +104,13 @@ export class BeatPlanner {
       genrePreset: input.book.genrePreset,
       prevChapterIndex: Math.max(0, input.chapter.chapterIndex - 1),
       prevChapterTailProse: input.prevChapterTailProse,
+      prevChapterHook: input.prevChapterHook,
       chapterIndex: input.chapter.chapterIndex,
       chapterTitle: input.chapter.title,
       chapterOutlineBrief: input.chapter.outlineBrief,
+      plannedChapterHook: input.chapterArcMeta?.chapterHook,
+      featuredCharacterNames: input.chapterArcMeta?.featuredCharacterNames,
+      foreshadowingActions: input.chapterArcMeta?.foreshadowingActions,
       targetChapterWords: input.book.targetChapterWords,
       featuredCharacterSnapshots: input.featuredCharacterSnapshots,
       triggeredLoreCompact: input.triggeredLoreCompact
