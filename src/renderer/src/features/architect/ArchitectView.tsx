@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
+  ArrowRight,
   CheckCircle2,
   Compass,
   Lock,
@@ -7,7 +9,8 @@ import {
   Save,
   ShieldCheck,
   Sparkles,
-  Wand2
+  Wand2,
+  X
 } from 'lucide-react';
 import {
   DEFAULT_BANNED_AI_PHRASES,
@@ -15,7 +18,12 @@ import {
   GENRE_PRESETS,
   LONG_CHAPTER_WORD_THRESHOLD
 } from '@shared/presets/genres';
-import type { GenrePresetId, PovMode } from '@shared/types/domain';
+import type {
+  GenrePresetId,
+  PovMode,
+  PreviewVolumeChapterDraft,
+  VolumePacingStyle
+} from '@shared/types/domain';
 import type { MasterOutline, WorldRules } from '@shared/contracts/pipeline';
 import { ApprovalBadge, Badge, ChapterStatusBadge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
@@ -28,6 +36,8 @@ import {
   resolveChapterArcMeta
 } from '@shared/utils/chapterArcMeta';
 import {
+  computeVolumeLifecycleGuidance,
+  computeVolumeWaveGuidance,
   estimateAvgChaptersPerVolume,
   parseVolumeEstimatedChapters,
   recommendVolumeCount
@@ -78,6 +88,7 @@ export function ArchitectView() {
   const pushToast = useAppStore((s) => s.pushToast);
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const setCodexSubTab = useAppStore((s) => s.setCodexSubTab);
   const focusReplanSignal = useAppStore((s) => s.focusReplanSignal);
   const clearFocusReplan = useAppStore((s) => s.clearFocusReplan);
   const restoreRevision = useAppStore((s) => s.restoreRevision);
@@ -110,6 +121,12 @@ export function ArchitectView() {
   const [newVolGoal, setNewVolGoal] = useState('');
   const [newVolBudget, setNewVolBudget] = useState('');
   const [genChapterCount, setGenChapterCount] = useState(5);
+  const [genPacingStyle, setGenPacingStyle] = useState<VolumePacingStyle>('balanced');
+  const [genBatchFocus, setGenBatchFocus] = useState('');
+  const [previewDrafts, setPreviewDrafts] = useState<PreviewVolumeChapterDraft[] | null>(null);
+  const [previewSelected, setPreviewSelected] = useState<Record<number, boolean>>({});
+  const batchFocusInputRef = useRef<HTMLInputElement | null>(null);
+  const newVolTitleInputRef = useRef<HTMLInputElement | null>(null);
 
   const [newChTitle, setNewChTitle] = useState('');
   const [newChBrief, setNewChBrief] = useState('');
@@ -207,6 +224,44 @@ export function ArchitectView() {
       plannedPct: Math.min(100, Math.round((plannedCount / denominator) * 100))
     };
   }, [activeVolume, volumeChapters]);
+
+  const activeWaveGuidance = useMemo(() => {
+    if (!activeVolume) return null;
+    const est =
+      volumeProgress.estimatedCount ??
+      Math.max(
+        volumeProgress.plannedCount + genChapterCount,
+        avgChaptersPerVolume
+      );
+    return computeVolumeWaveGuidance({
+      existingVolumeChaptersCount: volumeProgress.plannedCount,
+      batchCount: genChapterCount,
+      estimatedVolumeChapters: est,
+      pacingStyle: genPacingStyle
+    });
+  }, [
+    activeVolume,
+    volumeProgress.estimatedCount,
+    volumeProgress.plannedCount,
+    genChapterCount,
+    avgChaptersPerVolume,
+    genPacingStyle
+  ]);
+
+  const lifecycleGuidance = useMemo(() => {
+    if (!activeVolume || !bookState) return null;
+    return computeVolumeLifecycleGuidance({
+      volume: activeVolume,
+      volumeChapters,
+      allVolumes: bookState.volumes,
+      estimatedVolumeChapters: volumeProgress.estimatedCount
+    });
+  }, [activeVolume, bookState, volumeChapters, volumeProgress.estimatedCount]);
+
+  useEffect(() => {
+    setPreviewDrafts(null);
+    setPreviewSelected({});
+  }, [activeBookId, activeVolume?.id]);
 
   useEffect(() => {
     if (focusReplanSignal === 0) return;
@@ -392,16 +447,83 @@ export function ArchitectView() {
 
   const handleGenerateVolumeChapters = () => {
     if (!activeVolume) return;
+    const isAlreadyApproved = activeVolume.outlineStatus === 'approved';
     return runAction('genChapters', async () => {
       const res = await getApi().generateVolumeChapters({
         bookId: book.id,
         volumeId: activeVolume.id,
-        chapterCount: genChapterCount
+        chapterCount: genChapterCount,
+        pacingStyle: genPacingStyle,
+        batchFocus: genBatchFocus.trim() || undefined,
+        previewOnly: isAlreadyApproved
       });
+      if (isAlreadyApproved && res.previewChapters) {
+        const nextSel: Record<number, boolean> = {};
+        for (const item of res.previewChapters) {
+          nextSel[item.chapterIndex] = true;
+        }
+        setPreviewDrafts(res.previewChapters);
+        setPreviewSelected(nextSel);
+        pushToast(
+          'info',
+          `已生成 ${res.previewChapters.length} 章增量细纲预览，确认后并入并维持本卷「已批准」`
+        );
+        return;
+      }
+      setGenBatchFocus('');
       await refreshActiveBook();
       pushToast('ok', `已为第${res.volume.volumeIndex}卷生成 ${res.chapters.length} 章细纲`);
     });
   };
+
+  const handleCommitPreviewChapters = () => {
+    if (!activeVolume || !previewDrafts) return;
+    const selected = previewDrafts.filter((d) => previewSelected[d.chapterIndex] !== false);
+    if (selected.length === 0) {
+      pushToast('warn', '请至少勾选一章要并入的新细纲');
+      return;
+    }
+    return runAction('commitPreviewChapters', async () => {
+      const res = await getApi().commitVolumeChapters({
+        bookId: book.id,
+        volumeId: activeVolume.id,
+        chapters: selected.map((d) => ({
+          chapterIndex: d.chapterIndex,
+          title: d.title,
+          outlineBrief: d.outlineBrief,
+          chapterHook: d.chapterHook,
+          featuredCharacterNames: d.featuredCharacterNames,
+          foreshadowingActions: d.foreshadowingActions
+        })),
+        keepApproved: true
+      });
+      setPreviewDrafts(null);
+      setPreviewSelected({});
+      setGenBatchFocus('');
+      await refreshActiveBook();
+      pushToast(
+        'ok',
+        `已并入 ${res.chapters.length} 章新细纲，第${res.volume.volumeIndex}卷维持「${res.volume.outlineStatus === 'approved' ? '已批准' : res.volume.outlineStatus}」`
+      );
+    });
+  };
+
+  const handleQuickExportArchive = () =>
+    runAction('quickArchive', async () => {
+      const safeTitle = book.title.replace(/[\\/:*?"<>|]+/g, '_');
+      const pick = await getApi().selectArchiveSavePath({
+        title: '导出卷末 .anfbook 整书冷备',
+        defaultPath: `${safeTitle}-v${activeVolume?.volumeIndex ?? 1}.anfbook`
+      });
+      if (pick.canceled || !pick.path) return;
+      const res = await getApi().exportBookArchive({
+        bookId: book.id,
+        outputPath: pick.path,
+        includeBackups: true,
+        includeCharacterCards: true
+      });
+      pushToast('ok', `已导出冷备归档（含 ${res.manifest.files.length} 个校验文件）`);
+    });
 
   const handleApproveVolume = (volumeId: string) =>
     runAction('approveVolume', async () => {
@@ -949,6 +1071,7 @@ export function ArchitectView() {
                 手动新建卷
               </div>
               <input
+                ref={newVolTitleInputRef}
                 className="nf-input w-full px-2.5 py-1.5 text-xs"
                 placeholder="卷标题（如：灰烬初燃）"
                 value={newVolTitle}
@@ -1100,34 +1223,257 @@ export function ArchitectView() {
                   </div>
                 </div>
 
+                {/* Lifecycle guidance cards (mid-volume low buffer / volume completed closure) */}
+                {lifecycleGuidance?.kind === 'mid_volume_low_buffer' && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                    style={{
+                      borderColor: 'color-mix(in srgb, var(--mark-warm) 35%, transparent)',
+                      background: 'var(--status-warn-soft)'
+                    }}
+                    data-testid="volume-lifecycle-mid-card"
+                  >
+                    <span style={{ color: 'var(--text-primary)' }}>
+                      本卷剩余未写细纲仅 <strong>{lifecycleGuidance.unwrittenPlannedCount}</strong> 章（距预计卷末还差 {lifecycleGuidance.remainingToEstimate} 章），建议提前续拆避免断档。
+                    </span>
+                    <button
+                      type="button"
+                      className="nf-btn-secondary inline-flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px]"
+                      data-testid="lifecycle-expand-volume-btn"
+                      onClick={() => {
+                        setGenChapterCount(lifecycleGuidance.recommendedBatchCount);
+                        batchFocusInputRef.current?.focus();
+                      }}
+                    >
+                      <Wand2 size={11.5} />
+                      续拆后续 {lifecycleGuidance.recommendedBatchCount} 章
+                    </button>
+                  </div>
+                )}
+
+                {lifecycleGuidance?.kind === 'volume_completed_checklist' && (
+                  <div
+                    className="space-y-2 rounded-md border px-3 py-2.5 text-xs"
+                    style={{
+                      borderColor: 'color-mix(in srgb, var(--status-ok) 35%, transparent)',
+                      background: 'var(--status-ok-soft)'
+                    }}
+                    data-testid="volume-lifecycle-completed-card"
+                  >
+                    <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                      第{lifecycleGuidance.volumeIndex}卷已全部定稿并生成卷摘要，建议完成卷末闭环：
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="lifecycle-goto-audit-btn"
+                        className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                        onClick={() => {
+                          setCodexSubTab('audit');
+                          setActiveView('codex');
+                        }}
+                      >
+                        <ShieldCheck size={11.5} />
+                        1. 运行一致性审计
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        data-testid="lifecycle-export-archive-btn"
+                        className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                        onClick={() => void handleQuickExportArchive()}
+                      >
+                        <Archive size={11.5} />
+                        2. 导出 .anfbook 冷备
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="lifecycle-next-volume-btn"
+                        className="nf-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                        onClick={() => {
+                          if (lifecycleGuidance.nextVolumeId) {
+                            selectVolume(lifecycleGuidance.nextVolumeId);
+                          } else {
+                            newVolTitleInputRef.current?.focus();
+                          }
+                        }}
+                      >
+                        <ArrowRight size={11.5} />
+                        {lifecycleGuidance.nextVolumeIndex
+                          ? `3. 切至第${lifecycleGuidance.nextVolumeIndex}卷拆细纲`
+                          : '3. 新建下一卷'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* AI Generate or Manual Add Chapter */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="number"
                       min={1}
                       max={50}
+                      data-testid="gen-chapter-count-input"
                       className="nf-input font-mono-data w-14 px-2 py-1 text-xs"
                       value={genChapterCount}
                       onChange={(e) => setGenChapterCount(Number(e.target.value) || 5)}
                     />
+                    <select
+                      data-testid="gen-pacing-style-select"
+                      aria-label="本批节奏倾向"
+                      className="nf-input px-2 py-1 text-xs"
+                      value={genPacingStyle}
+                      onChange={(e) => setGenPacingStyle(e.target.value as VolumePacingStyle)}
+                    >
+                      <option value="balanced">均衡波浪</option>
+                      <option value="accelerate">加快冲突</option>
+                      <option value="breathe">放缓铺垫</option>
+                    </select>
+                    <input
+                      ref={batchFocusInputRef}
+                      className="nf-input min-w-[10rem] flex-1 px-2.5 py-1 text-xs"
+                      data-testid="gen-batch-focus-input"
+                      placeholder="本批走向偏好（可选，如：突出势力试探并回收赤蜡线）"
+                      value={genBatchFocus}
+                      onChange={(e) => setGenBatchFocus(e.target.value)}
+                    />
                     <button
                       type="button"
                       disabled={busyAction !== null || !masterApproved}
+                      data-testid="gen-volume-chapters-btn"
                       onClick={() => void handleGenerateVolumeChapters()}
-                      className="nf-btn-secondary inline-flex items-center gap-1.5 px-3 py-1 text-xs"
-                      title={masterApproved ? '调用 architect 模型拆解批章细纲' : '请先批准全书总纲'}
+                      className="nf-btn-secondary inline-flex shrink-0 items-center gap-1.5 px-3 py-1 text-xs"
+                      title={
+                        !masterApproved
+                          ? '请先批准全书总纲'
+                          : activeVolume.outlineStatus === 'approved'
+                            ? '先生成差异预览，确认后并入并维持已批准状态'
+                            : '调用 architect 模型拆解批章细纲'
+                      }
                     >
                       <Wand2 size={12.5} />
-                      {busyAction === 'genChapters' ? '拆解中…' : 'AI 生成批章细纲'}
+                      {busyAction === 'genChapters'
+                        ? '拆解中…'
+                        : activeVolume.outlineStatus === 'approved'
+                          ? '生成增量预览'
+                          : 'AI 生成批章细纲'}
                     </button>
                   </div>
-                  {!masterApproved && (
-                    <span className="text-[11px]" style={{ color: 'var(--status-warn)' }}>
-                      需先批准全书总纲才能拆解或批准本卷
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                    {activeWaveGuidance && (
+                      <span
+                        className="font-mono-data"
+                        style={{ color: 'var(--text-muted)' }}
+                        data-testid="gen-wave-guidance-hint"
+                      >
+                        本批将位于卷内 {activeWaveGuidance.startPct}%–{activeWaveGuidance.endPct}% · {activeWaveGuidance.stageLabel}
+                      </span>
+                    )}
+                    {!masterApproved && (
+                      <span style={{ color: 'var(--status-warn)' }}>
+                        需先批准全书总纲才能拆解或批准本卷
+                      </span>
+                    )}
+                  </div>
                 </div>
+
+                {/* Incremental diff preview for already-approved volumes */}
+                {previewDrafts && previewDrafts.length > 0 && (
+                  <div
+                    className="space-y-2.5 rounded-lg border p-3.5"
+                    style={{
+                      borderColor: 'color-mix(in srgb, var(--status-info) 40%, transparent)',
+                      background: 'var(--bg-rail)'
+                    }}
+                    data-testid="incremental-chapters-preview"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold">
+                        <span>已批准卷增量细纲预览</span>
+                        <Badge tone="info">确认后维持「已批准」</Badge>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => {
+                            setPreviewDrafts(null);
+                            setPreviewSelected({});
+                          }}
+                          className="nf-btn-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+                        >
+                          <X size={11} />
+                          放弃预览
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          data-testid="commit-preview-chapters-btn"
+                          onClick={() => void handleCommitPreviewChapters()}
+                          className="nf-btn-ok inline-flex items-center gap-1 px-3 py-1 text-[11px]"
+                        >
+                          <CheckCircle2 size={11.5} />
+                          {busyAction === 'commitPreviewChapters'
+                            ? '并入中…'
+                            : `确认并入 (${previewDrafts.filter((d) => previewSelected[d.chapterIndex] !== false).length})`}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      {previewDrafts.map((item) => {
+                        const checked = previewSelected[item.chapterIndex] !== false;
+                        return (
+                          <label
+                            key={item.chapterIndex}
+                            className="flex cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 text-xs"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              background: 'var(--bg-surface)'
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              className="nf-checkbox mt-0.5"
+                              checked={checked}
+                              onChange={(e) =>
+                                setPreviewSelected((prev) => ({
+                                  ...prev,
+                                  [item.chapterIndex]: e.target.checked
+                                }))
+                              }
+                            />
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className="font-mono-data font-semibold"
+                                  style={{ color: 'var(--mark-warm)' }}
+                                >
+                                  第{item.chapterIndex}章
+                                </span>
+                                <span className="font-medium">{item.title}</span>
+                                <Badge tone={item.mode === 'new' ? 'ok' : 'warn'}>
+                                  {item.mode === 'new' ? '新增' : '覆盖未定稿'}
+                                </Badge>
+                              </div>
+                              <p
+                                className="leading-relaxed"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                {item.outlineBrief}
+                              </p>
+                              {item.chapterHook && (
+                                <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                  钩子：{item.chapterHook}
+                                </p>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2">
                   <div

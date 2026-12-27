@@ -45,6 +45,7 @@ export const IPC_CHANNELS = {
   ARCHITECT_APPROVE_MASTER_OUTLINE: 'architect:approveMasterOutline',
   ARCHITECT_CREATE_VOLUME: 'architect:createVolume',
   ARCHITECT_GENERATE_VOLUME_CHAPTERS: 'architect:generateVolumeChapters',
+  ARCHITECT_COMMIT_VOLUME_CHAPTERS: 'architect:commitVolumeChapters',
   ARCHITECT_UPDATE_VOLUME: 'architect:updateVolume',
   ARCHITECT_APPROVE_VOLUME: 'architect:approveVolume',
   ARCHITECT_CREATE_CHAPTER: 'architect:createChapter',

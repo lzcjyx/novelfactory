@@ -25,11 +25,18 @@ import {
   WorldRulesSchema,
   type ArchitectBlueprint
 } from '@shared/contracts/pipeline';
-import { recommendVolumeCount } from '@shared/utils/volumeSizing';
+import {
+  computeVolumeWaveGuidance,
+  parseVolumeEstimatedChapters,
+  recommendVolumeCount
+} from '@shared/utils/volumeSizing';
 import type {
   ApprovalStatus,
   BookRecord,
+  ChapterForeshadowingAction,
   ChapterRecord,
+  PreviewVolumeChapterDraft,
+  VolumePacingStyle,
   VolumeRecord
 } from '@shared/types/domain';
 import { PipelineGateError, PipelineStateError } from './pipelineErrors';
@@ -44,7 +51,19 @@ export interface GenerateVolumeChaptersOptions {
   chapterCount: number;
   startChapterIndex?: number;
   transitionHook?: string;
+  pacingStyle?: VolumePacingStyle;
+  batchFocus?: string;
+  previewOnly?: boolean;
   abortSignal?: AbortSignal;
+}
+
+export interface CommitVolumeChapterInput {
+  chapterIndex: number;
+  title: string;
+  outlineBrief: string;
+  chapterHook?: string;
+  featuredCharacterNames?: string[];
+  foreshadowingActions?: ChapterForeshadowingAction[];
 }
 
 export class BookGateService {
@@ -353,6 +372,7 @@ export class BookGateService {
   ): Promise<{
     volume: VolumeRecord;
     chapters: ChapterRecord[];
+    previewChapters?: PreviewVolumeChapterDraft[];
     costUsd: number;
   }> {
     const book = repo.getBook(bookId);
@@ -371,11 +391,29 @@ export class BookGateService {
     }
 
     const allChapters = repo.listChaptersByBook(bookId);
+    const existingVolumeChapters = allChapters.filter((c) => c.volumeId === volume.id);
     const startChapterIndex =
       options.startChapterIndex ??
       (allChapters.length > 0
         ? Math.max(...allChapters.map((c) => c.chapterIndex)) + 1
         : 1);
+
+    const estimatedVolChapters =
+      parseVolumeEstimatedChapters(volume.outlineJson) ??
+      Math.max(
+        existingVolumeChapters.length + options.chapterCount,
+        Math.round(
+          book.targetTotalWords /
+            Math.max(recommendVolumeCount(book.targetTotalWords, book.targetChapterWords), 1) /
+            Math.max(book.targetChapterWords, 300)
+        )
+      );
+    const waveGuidance = computeVolumeWaveGuidance({
+      existingVolumeChaptersCount: existingVolumeChapters.length,
+      batchCount: options.chapterCount,
+      estimatedVolumeChapters: estimatedVolChapters,
+      pacingStyle: options.pacingStyle
+    });
 
     const planningCtx = buildLongRangePlanningContext({
       repo,
@@ -402,6 +440,8 @@ export class BookGateService {
       targetChapterWords: book.targetChapterWords,
       volumeArcGoal: volume.arcGoal,
       transitionHook: options.transitionHook || planningCtx.transitionHook,
+      volumePacingWave: waveGuidance.summaryLine,
+      batchFocus: options.batchFocus,
       activeCharacterSnapshots: planningCtx.activeCharacterSnapshots,
       openForeshadowingList: planningCtx.foreshadowingLedgerBlock
     });
@@ -419,11 +459,83 @@ export class BookGateService {
       }
     });
 
-    const committed = repo.transaction(() => {
+    const drafts: PreviewVolumeChapterDraft[] = response.data.chapters.map((item, i) => {
+      const targetIndex = startChapterIndex + i;
+      const existing = repo.getChapterByIndex(targetIndex);
+      if (existing) {
+        if (existing.volumeId !== volume.id) {
+          throw new PipelineStateError(
+            `Chapter index ${targetIndex} already belongs to another volume.`
+          );
+        }
+        if (existing.status === 'finalized') {
+          throw new PipelineStateError(
+            `Chapter ${targetIndex} is already finalized and cannot be overwritten by arc generation.`
+          );
+        }
+      }
+      return {
+        chapterIndex: targetIndex,
+        title: item.title,
+        outlineBrief: item.outline_brief,
+        chapterHook: item.chapter_hook ?? '',
+        featuredCharacterNames: item.featured_character_names ?? [],
+        foreshadowingActions: item.foreshadowing_actions ?? [],
+        mode: existing ? 'overwrite' : 'new',
+        ...(existing ? { existingChapterId: existing.id } : {})
+      };
+    });
+
+    if (options.previewOnly) {
+      return {
+        volume,
+        chapters: [],
+        previewChapters: drafts,
+        costUsd: response.costUsd
+      };
+    }
+
+    const committed = this.commitVolumeChapters(repo, bookId, volumeId, {
+      chapters: drafts,
+      keepApproved: false
+    });
+
+    return {
+      ...committed,
+      costUsd: response.costUsd
+    };
+  }
+
+  commitVolumeChapters(
+    repo: BookRepositoryPort,
+    bookId: string,
+    volumeId: string,
+    input: {
+      chapters: readonly CommitVolumeChapterInput[];
+      keepApproved?: boolean;
+    }
+  ): {
+    volume: VolumeRecord;
+    chapters: ChapterRecord[];
+  } {
+    const book = repo.getBook(bookId);
+    if (!book) {
+      throw new PipelineStateError(`Book "${bookId}" not found.`);
+    }
+    if (book.masterOutlineStatus !== 'approved') {
+      throw new PipelineGateError(
+        '全书总纲尚未获得人工批准，禁止并入卷纲细纲。'
+      );
+    }
+    const volume = repo.getVolume(volumeId);
+    if (!volume || volume.bookId !== bookId) {
+      throw new PipelineStateError(`Volume "${volumeId}" not found in book "${bookId}".`);
+    }
+
+    return repo.transaction(() => {
       const savedChapters: ChapterRecord[] = [];
-      for (let i = 0; i < response.data.chapters.length; i += 1) {
-        const item = response.data.chapters[i]!;
-        const targetIndex = startChapterIndex + i;
+      for (const item of input.chapters) {
+        const targetIndex = item.chapterIndex;
         const existing = repo.getChapterByIndex(targetIndex);
         if (existing) {
           if (existing.volumeId !== volume.id) {
@@ -439,10 +551,10 @@ export class BookGateService {
           savedChapters.push(
             repo.updateChapter(existing.id, {
               title: item.title,
-              outlineBrief: item.outline_brief,
-              chapterHook: item.chapter_hook ?? '',
-              featuredCharactersJson: JSON.stringify(item.featured_character_names ?? []),
-              foreshadowingActionsJson: JSON.stringify(item.foreshadowing_actions ?? [])
+              outlineBrief: item.outlineBrief,
+              chapterHook: item.chapterHook ?? '',
+              featuredCharactersJson: JSON.stringify(item.featuredCharacterNames ?? []),
+              foreshadowingActionsJson: JSON.stringify(item.foreshadowingActions ?? [])
             })
           );
         } else {
@@ -452,10 +564,10 @@ export class BookGateService {
               volumeId: volume.id,
               chapterIndex: targetIndex,
               title: item.title,
-              outlineBrief: item.outline_brief,
-              chapterHook: item.chapter_hook ?? '',
-              featuredCharactersJson: JSON.stringify(item.featured_character_names ?? []),
-              foreshadowingActionsJson: JSON.stringify(item.foreshadowing_actions ?? []),
+              outlineBrief: item.outlineBrief,
+              chapterHook: item.chapterHook ?? '',
+              featuredCharactersJson: JSON.stringify(item.featuredCharacterNames ?? []),
+              foreshadowingActionsJson: JSON.stringify(item.foreshadowingActions ?? []),
               beatsJson: '[]',
               activeVersionId: null,
               status: 'planned',
@@ -466,7 +578,6 @@ export class BookGateService {
         }
       }
 
-      // Merge generated chapter arcs into volume.outlineJson while preserving volume plan fields (e.g. transition_hook)
       let baseOutline: Record<string, unknown> = {};
       try {
         const parsed = JSON.parse(volume.outlineJson);
@@ -488,21 +599,31 @@ export class BookGateService {
           }
         }
       }
-      for (let i = 0; i < response.data.chapters.length; i += 1) {
-        const item = response.data.chapters[i]!;
-        const targetIndex = startChapterIndex + i;
-        mergedByIndex.set(targetIndex, { ...item, chapter_index: targetIndex });
+      for (const item of input.chapters) {
+        mergedByIndex.set(item.chapterIndex, {
+          chapter_index: item.chapterIndex,
+          title: item.title,
+          outline_brief: item.outlineBrief,
+          chapter_hook: item.chapterHook ?? '',
+          featured_character_names: item.featuredCharacterNames ?? [],
+          foreshadowing_actions: item.foreshadowingActions ?? []
+        });
       }
       const mergedChapters = Array.from(mergedByIndex.entries())
         .sort((a, b) => a[0] - b[0])
         .map(([, val]) => val);
+
+      const nextStatus: ApprovalStatus =
+        input.keepApproved && volume.outlineStatus === 'approved'
+          ? 'approved'
+          : 'draft';
 
       const updatedVolume = repo.updateVolume(volume.id, {
         outlineJson: JSON.stringify({
           ...baseOutline,
           chapters: mergedChapters
         }),
-        outlineStatus: 'draft'
+        outlineStatus: nextStatus
       });
 
       return {
@@ -510,11 +631,6 @@ export class BookGateService {
         chapters: savedChapters
       };
     });
-
-    return {
-      ...committed,
-      costUsd: response.costUsd
-    };
   }
 
   updateVolume(
@@ -546,12 +662,21 @@ export class BookGateService {
       // Enforce the exact same approval gate checks as approveVolume()
       this.assertVolumeCanApprove(repo, bookId, volume);
     }
+    const arcGoalChanged =
+      patch.arcGoal !== undefined && patch.arcGoal.trim() !== volume.arcGoal.trim();
+    const resolvedOutlineStatus: ApprovalStatus | undefined =
+      patch.outlineStatus !== undefined
+        ? patch.outlineStatus
+        : arcGoalChanged && volume.outlineStatus === 'approved'
+          ? 'draft'
+          : undefined;
+
     return repo.updateVolume(volumeId, {
       ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.arcGoal !== undefined ? { arcGoal: patch.arcGoal } : {}),
       ...(patch.outlineJson !== undefined ? { outlineJson: patch.outlineJson } : {}),
-      ...(patch.outlineStatus !== undefined
-        ? { outlineStatus: patch.outlineStatus }
+      ...(resolvedOutlineStatus !== undefined
+        ? { outlineStatus: resolvedOutlineStatus }
         : {}),
       ...(patch.budgetLimitUsd !== undefined
         ? { budgetLimitUsd: patch.budgetLimitUsd }

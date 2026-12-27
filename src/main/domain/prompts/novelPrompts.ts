@@ -172,6 +172,9 @@ const P2_USER = `【全书体裁与总纲硬规则】
 - 起始章号：第 {{start_chapter_index}} 章，规划章节数：{{chapter_count}} 章（每章约 {{target_chapter_words}} 字）
 - 本卷核心目标：{{volume_arc_goal}}
 - 下一卷过渡钩子：{{transition_hook}}
+- 本批卷内节奏位置与波形约束：
+{{volume_pacing_wave}}
+- 作者本批走向偏好：{{batch_focus}}
 
 【当前已出场角色最新快照与核心人设】
 {{active_character_snapshots}}
@@ -214,6 +217,8 @@ export interface VolumeChapterArcsPromptVars {
   targetChapterWords: number;
   volumeArcGoal: string;
   transitionHook: string;
+  volumePacingWave?: string;
+  batchFocus?: string;
   activeCharacterSnapshots: string;
   openForeshadowingList: string;
 }
@@ -248,6 +253,8 @@ export function buildVolumeChapterArcsPrompt(
       outline_brief_guidance: outlineBriefGuidance,
       volume_arc_goal: vars.volumeArcGoal,
       transition_hook: vars.transitionHook || '（暂无预设过渡钩子）',
+      volume_pacing_wave: vars.volumePacingWave?.trim() || '按均衡波浪节奏自然推进（铺垫—试探—升级—阶段释放/反转—新钩子）。',
+      batch_focus: vars.batchFocus?.trim() || '（无额外指定，遵循本卷目标与节奏位置推进）',
       active_character_snapshots:
         vars.activeCharacterSnapshots || '（暂无角色快照）',
       open_foreshadowing_list: vars.openForeshadowingList || '（暂无未回收伏笔）',
@@ -991,7 +998,10 @@ const P8_SYSTEM = `你是长篇小说的连载统筹编辑与动态大纲重规�
 1. 忠于已定稿事实：绝不能推翻或修改已经定稿的前序剧情；如果某个角色已经死亡、重伤、离开某地或失去某道具，后续细纲必须顺势修正。
 2. 最小必要修订：如果某一章现有细纲与最新状态完全契合、毫无冲突且节奏合理，不要为了改而改，直接跳过该章（不要出现在 revisions 中）。
 3. 尊重作者引导：若提供了“作者补充重规划指示”，在不违背世界硬规则的前提下优先体现。
-4. 仅允许修订【待评估未写章节清单】中列出的 chapter_index；绝不可杜撰新章号。
+4. 仅允许基于【待评估未写章节清单】中列出的 chapter_index 输出建议；\`operation\` 字段说明：
+   - \`"update"\`（默认）：修订该章细纲；
+   - \`"insert_after"\`：仅在确实需要缓冲/过渡章时使用，在该章之后插入 1 个新未写章（后续未写章节号会自动顺延）；
+   - \`"split"\`：仅在单章事件明显过密时使用，将该章拆为两章（\`title\`/\`outline_brief\` 为前半章，\`secondary_title\`/\`secondary_outline_brief\` 为后半章，后续未写章节号自动顺延）。
 5. 若所有待评估章节都无需修改，revisions 返回空数组 []，并在 rationale 中说明原因。
 6. 严格以合法 JSON 对象输出，不要输出 Markdown 围栏之外的解释文字。`;
 
@@ -1032,14 +1042,20 @@ const P8_USER = `【体裁与世界观硬规则】
   "revisions": [
     {
       "chapter_index": 4,
-      "title": "修订后的章名（无需改名则保留原名）",
+      "operation": "update | insert_after | split",
+      "title": "修订后的章名 / 插入的新章名 / 拆分前半章名",
       "outline_brief": "{{outline_brief_guidance}}",
-      "change_reason": "明确指出因前文哪项状态/伏笔/剧情变化而修订",
+      "change_reason": "明确指出因前文哪项状态/伏笔/剧情变化而修订或扩拆",
       "featured_character_names": ["出场角色1", "出场角色2"],
       "chapter_hook": "章末悬念或自然过渡点",
       "foreshadowing_actions": [
         { "action": "plant | hint | resolve", "title": "伏笔标题", "note": "本章处理方式" }
-      ]
+      ],
+      "secondary_title": "仅 operation=split 时必填：拆分后的后半章名",
+      "secondary_outline_brief": "仅 operation=split 时必填：拆分后的后半章细纲",
+      "secondary_chapter_hook": "可选：拆分后半章末钩子",
+      "secondary_featured_character_names": ["可选：后半章出场角色"],
+      "secondary_foreshadowing_actions": []
     }
   ]
 }`;

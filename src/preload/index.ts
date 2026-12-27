@@ -82,6 +82,8 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_CREATE_VOLUME, input),
   generateVolumeChapters: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_GENERATE_VOLUME_CHAPTERS, input),
+  commitVolumeChapters: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_COMMIT_VOLUME_CHAPTERS, input),
   updateVolume: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.ARCHITECT_UPDATE_VOLUME, input),
   approveVolume: (input) =>

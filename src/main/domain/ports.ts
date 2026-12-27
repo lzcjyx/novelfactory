@@ -304,6 +304,11 @@ export interface BookRepositoryPort {
     >
   ): ChapterRecord;
   updateChapterStatus(chapterId: string, status: ChapterStatus): void;
+  shiftChapterIndicesAfter?(
+    bookId: string,
+    afterChapterIndex: number,
+    delta: number
+  ): Array<{ id: string; volumeId: string; oldIndex: number; newIndex: number }>;
   setActiveChapterVersion(chapterId: string, versionId: string): void;
 
   createChapterVersion(

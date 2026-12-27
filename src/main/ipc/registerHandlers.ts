@@ -20,6 +20,7 @@ import {
   ChapterIdInputSchema,
   CharacterIdInputSchema,
   CheckLoreCandidateSimilaritiesInputSchema,
+  CommitVolumeChaptersInputSchema,
   CreateBookInputSchema,
   CreateChapterInputSchema,
   CreateVolumeInputSchema,
@@ -454,10 +455,30 @@ export function registerIpcHandlers(services: IpcServices): void {
       {
         chapterCount: input.chapterCount,
         startChapterIndex: input.startChapterIndex,
-        transitionHook: input.transitionHook
+        transitionHook: input.transitionHook,
+        pacingStyle: input.pacingStyle,
+        batchFocus: input.batchFocus,
+        previewOnly: input.previewOnly
       }
     );
-    return { volume: res.volume, chapters: res.chapters };
+    return {
+      volume: res.volume,
+      chapters: res.chapters,
+      ...(res.previewChapters ? { previewChapters: res.previewChapters } : {})
+    };
+  });
+  handleSafe(IPC_CHANNELS.ARCHITECT_COMMIT_VOLUME_CHAPTERS, (payload) => {
+    const input = CommitVolumeChaptersInputSchema.parse(payload);
+    const ctx = requireWorkspace().ensureOpened(input.bookId);
+    return ctx.gateService.commitVolumeChapters(
+      ctx.repo,
+      input.bookId,
+      input.volumeId,
+      {
+        chapters: input.chapters,
+        keepApproved: input.keepApproved
+      }
+    );
   });
   handleSafe(IPC_CHANNELS.ARCHITECT_UPDATE_VOLUME, (payload) => {
     const input = UpdateVolumeInputSchema.parse(payload);

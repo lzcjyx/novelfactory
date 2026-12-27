@@ -73,10 +73,31 @@ export function RollingReplanPanel({
 
   const isItemBlocked = (item: ReplanProposalItem): boolean => {
     const live = chapterById.get(item.chapterId);
-    return !live || live.status !== 'planned' || Boolean(live.activeVersionId);
+    if (!live || live.status !== 'planned' || Boolean(live.activeVersionId)) {
+      return true;
+    }
+    const op = item.operation ?? 'update';
+    if (op === 'insert_after' || op === 'split') {
+      return chapters.some(
+        (c) =>
+          c.chapterIndex > live.chapterIndex &&
+          (c.status !== 'planned' || Boolean(c.activeVersionId))
+      );
+    }
+    return false;
+  };
+
+  const countShiftAffected = (item: ReplanProposalItem): number => {
+    const live = chapterById.get(item.chapterId);
+    if (!live) return 0;
+    return chapters.filter((c) => c.chapterIndex > live.chapterIndex).length;
   };
 
   const hasItemDrift = (item: ReplanProposalItem): boolean => {
+    const op = item.operation ?? 'update';
+    if (op === 'insert_after') {
+      return false;
+    }
     const live = chapterById.get(item.chapterId);
     if (!live || live.status !== 'planned' || Boolean(live.activeVersionId)) {
       return false;
@@ -395,16 +416,20 @@ export function RollingReplanPanel({
                     <div className="space-y-2.5">
                       {items.map((item) => {
                         const itemKey = `${proposal.id}-${item.chapterId}`;
+                        const op = item.operation ?? 'update';
                         const isEditing = editingKey === itemKey;
-                        const renamed = item.originalTitle !== item.proposedTitle;
+                        const renamed = op === 'update' && item.originalTitle !== item.proposedTitle;
                         const blocked = item.decision === 'pending' && isItemBlocked(item);
                         const drifted = item.decision === 'pending' && hasItemDrift(item);
+                        const shiftCount =
+                          op === 'insert_after' || op === 'split' ? countShiftAffected(item) : 0;
                         const confirmingOverwrite = confirmOverwriteKey === itemKey;
                         return (
                           <div
-                            key={item.chapterId}
+                            key={`${item.chapterId}-${op}-${item.chapterIndex}`}
                             className="space-y-2 border-t pt-2.5"
                             style={{ borderColor: 'var(--border-subtle)' }}
+                            data-testid={`replan-item-${op}-${item.chapterIndex}`}
                           >
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="space-y-0.5">
@@ -413,8 +438,16 @@ export function RollingReplanPanel({
                                     className="font-mono-data font-semibold"
                                     style={{ color: 'var(--mark-warm)' }}
                                   >
-                                    第{item.chapterIndex}章
+                                    {op === 'insert_after'
+                                      ? `第${item.chapterIndex}章后`
+                                      : `第${item.chapterIndex}章`}
                                   </span>
+                                  {op === 'insert_after' && (
+                                    <Badge tone="info">插入过渡章</Badge>
+                                  )}
+                                  {op === 'split' && (
+                                    <Badge tone="info">拆分为 2 章</Badge>
+                                  )}
                                   {renamed ? (
                                     <span>
                                       <span
@@ -428,6 +461,10 @@ export function RollingReplanPanel({
                                       </span>
                                       <span className="font-medium">{item.proposedTitle}</span>
                                     </span>
+                                  ) : op === 'split' ? (
+                                    <span className="font-medium">
+                                      {item.proposedTitle} + {item.secondaryTitle ?? '后半章'}
+                                    </span>
                                   ) : (
                                     <span className="font-medium">{item.proposedTitle}</span>
                                   )}
@@ -438,11 +475,21 @@ export function RollingReplanPanel({
                                     <Badge tone="neutral">已忽略</Badge>
                                   )}
                                   {blocked && (
-                                    <Badge tone="danger">章节已进入写作，仅可忽略</Badge>
+                                    <Badge tone="danger">
+                                      {op === 'update'
+                                        ? '章节已进入写作，仅可忽略'
+                                        : '后续存在已写章节，禁止顺延'}
+                                    </Badge>
                                   )}
                                   {drifted && (
                                     <Badge tone="warn">细纲已手改</Badge>
                                   )}
+                                  {!blocked &&
+                                    item.decision === 'pending' &&
+                                    (op === 'insert_after' || op === 'split') &&
+                                    shiftCount > 0 && (
+                                      <Badge tone="warn">将顺延后续 {shiftCount} 章</Badge>
+                                    )}
                                 </div>
                                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                                   修订依据：{item.changeReason}
@@ -602,6 +649,46 @@ export function RollingReplanPanel({
                                     <Check size={11} />
                                     {drifted ? '保存并覆盖采纳' : '保存并采纳'}
                                   </button>
+                                </div>
+                              </div>
+                            ) : op === 'insert_after' ? (
+                              <div
+                                className="space-y-1 rounded-md border px-3 py-2 text-xs"
+                                style={{
+                                  borderColor: 'color-mix(in srgb, var(--status-info) 35%, transparent)',
+                                  background: 'var(--bg-rail)'
+                                }}
+                              >
+                                <div className="font-medium">
+                                  拟插入第 {item.chapterIndex + 1} 章《{item.proposedTitle}》
+                                </div>
+                                <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                  {item.proposedOutlineBrief}
+                                </p>
+                              </div>
+                            ) : op === 'split' ? (
+                              <div className="grid gap-2 md:grid-cols-2">
+                                <div
+                                  className="space-y-1 rounded-md border px-3 py-2 text-xs"
+                                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
+                                >
+                                  <div className="font-medium">
+                                    前半 · 第 {item.chapterIndex} 章《{item.proposedTitle}》
+                                  </div>
+                                  <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                    {item.proposedOutlineBrief}
+                                  </p>
+                                </div>
+                                <div
+                                  className="space-y-1 rounded-md border px-3 py-2 text-xs"
+                                  style={{ borderColor: 'color-mix(in srgb, var(--status-info) 35%, transparent)', background: 'var(--bg-rail)' }}
+                                >
+                                  <div className="font-medium">
+                                    后半 · 第 {item.chapterIndex + 1} 章《{item.secondaryTitle ?? '新拆分章'}》
+                                  </div>
+                                  <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                    {item.secondaryOutlineBrief}
+                                  </p>
                                 </div>
                               </div>
                             ) : (

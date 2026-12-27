@@ -438,9 +438,14 @@ export interface ReplanProposalForeshadowingAction {
   note: string;
 }
 
+export type VolumePacingStyle = 'balanced' | 'accelerate' | 'breathe';
+
+export type ReplanOperationType = 'update' | 'insert_after' | 'split';
+
 export interface ReplanProposalItem {
   chapterId: string;
   chapterIndex: number;
+  operation?: ReplanOperationType;
   originalTitle: string;
   proposedTitle: string;
   originalOutlineBrief: string;
@@ -449,6 +454,12 @@ export interface ReplanProposalItem {
   featuredCharacterNames: string[];
   chapterHook: string;
   foreshadowingActions: ReplanProposalForeshadowingAction[];
+  secondaryTitle?: string;
+  secondaryOutlineBrief?: string;
+  secondaryChapterHook?: string;
+  secondaryFeaturedCharacterNames?: string[];
+  secondaryForeshadowingActions?: ReplanProposalForeshadowingAction[];
+  insertedChapterId?: string;
   decision: ReplanItemDecision;
 }
 
@@ -1034,6 +1045,17 @@ export interface StorageInfo {
   globalDbPath: string;
 }
 
+export interface PreviewVolumeChapterDraft {
+  chapterIndex: number;
+  title: string;
+  outlineBrief: string;
+  chapterHook: string;
+  featuredCharacterNames: string[];
+  foreshadowingActions: ChapterForeshadowingAction[];
+  mode: 'new' | 'overwrite';
+  existingChapterId?: string;
+}
+
 export type NovelFactoryApi = {
   healthPing: (payload: { clientTime: number }) => Promise<{
     ok: true;
@@ -1213,6 +1235,26 @@ export type NovelFactoryApi = {
     chapterCount: number;
     startChapterIndex?: number;
     transitionHook?: string;
+    pacingStyle?: VolumePacingStyle;
+    batchFocus?: string;
+    previewOnly?: boolean;
+  }) => Promise<{
+    volume: VolumeRecord;
+    chapters: ChapterRecord[];
+    previewChapters?: PreviewVolumeChapterDraft[];
+  }>;
+  commitVolumeChapters: (input: {
+    bookId: string;
+    volumeId: string;
+    chapters: Array<{
+      chapterIndex: number;
+      title: string;
+      outlineBrief: string;
+      chapterHook?: string;
+      featuredCharacterNames?: string[];
+      foreshadowingActions?: ChapterForeshadowingAction[];
+    }>;
+    keepApproved?: boolean;
   }) => Promise<{ volume: VolumeRecord; chapters: ChapterRecord[] }>;
   updateVolume: (input: {
     bookId: string;

@@ -655,6 +655,48 @@ export class BookRepository implements BookRepositoryPort {
     }
   }
 
+  /**
+   * Shifts all chapters in `bookId` with `chapter_index > afterChapterIndex` by `delta`
+   * inside a single transaction, ordering updates so UNIQUE(chapter_index) never collides.
+   */
+  shiftChapterIndicesAfter(
+    bookId: string,
+    afterChapterIndex: number,
+    delta: number
+  ): Array<{ id: string; volumeId: string; oldIndex: number; newIndex: number }> {
+    const safeDelta = Math.trunc(delta);
+    if (safeDelta === 0) {
+      return [];
+    }
+    return this.transaction(() => {
+      const rows = this.db
+        .prepare<[string, number], { id: string; volume_id: string; chapter_index: number }>(
+          `SELECT c.id, c.volume_id, c.chapter_index
+           FROM chapters c
+           INNER JOIN volumes v ON v.id = c.volume_id
+           WHERE v.book_id = ? AND c.chapter_index > ?
+           ORDER BY c.chapter_index ${safeDelta > 0 ? 'DESC' : 'ASC'}`
+        )
+        .all(bookId, afterChapterIndex);
+      const now = this.clock.nowMs();
+      const stmt = this.db.prepare<[number, number, string]>(
+        'UPDATE chapters SET chapter_index = ?, updated_at = ? WHERE id = ?'
+      );
+      const moved: Array<{ id: string; volumeId: string; oldIndex: number; newIndex: number }> = [];
+      for (const row of rows) {
+        const nextIndex = row.chapter_index + safeDelta;
+        stmt.run(nextIndex, now, row.id);
+        moved.push({
+          id: row.id,
+          volumeId: row.volume_id,
+          oldIndex: row.chapter_index,
+          newIndex: nextIndex
+        });
+      }
+      return moved;
+    });
+  }
+
   setActiveChapterVersion(chapterId: string, versionId: string): void {
     this.transaction(() => {
       const version = this.getChapterVersion(versionId);

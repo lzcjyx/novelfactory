@@ -3,12 +3,17 @@ import { createPortal } from 'react-dom';
 import {
   ChevronDown,
   ChevronRight,
+  Compass,
   History,
   RotateCcw,
   Trash2
 } from 'lucide-react';
 import type { SceneBeat } from '@shared/contracts/pipeline';
 import type { ChapterRecord, RollbackReport } from '@shared/types/domain';
+import {
+  computeVolumeLifecycleGuidance,
+  parseVolumeEstimatedChapters
+} from '@shared/utils/volumeSizing';
 import { ApprovalBadge, ChapterStatusBadge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
@@ -25,6 +30,8 @@ function parseBeats(beatsJson: string): SceneBeat[] {
 
 export function ChapterTreePane() {
   const pushToast = useAppStore((s) => s.pushToast);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const selectVolume = useWorkspaceStore((s) => s.selectVolume);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
   const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? []);
@@ -59,6 +66,24 @@ export function ChapterTreePane() {
     }
     return map;
   }, [allChapters]);
+
+  const activeLowBufferGuidance = useMemo(() => {
+    const activeCh = allChapters.find((c) => c.id === selectedChapterId);
+    const activeVol =
+      (activeCh ? volumes.find((v) => v.id === activeCh.volumeId) : null) ??
+      volumes[volumes.length - 1] ??
+      null;
+    if (!activeVol) return null;
+    const volChapters = chaptersByVolume.get(activeVol.id) ?? [];
+    const est = parseVolumeEstimatedChapters(activeVol.outlineJson);
+    const g = computeVolumeLifecycleGuidance({
+      volume: activeVol,
+      volumeChapters: volChapters,
+      allVolumes: volumes,
+      estimatedVolumeChapters: est
+    });
+    return g?.kind === 'mid_volume_low_buffer' ? g : null;
+  }, [allChapters, selectedChapterId, volumes, chaptersByVolume]);
 
   if (!bookId) {
     return null;
@@ -258,6 +283,28 @@ export function ChapterTreePane() {
         )}
       </div>
 
+      {activeLowBufferGuidance && (
+        <div
+          className="border-t px-2.5 py-2"
+          style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+          data-testid="studio-low-buffer-banner"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              selectVolume(activeLowBufferGuidance.volumeId);
+              setActiveView('architect');
+            }}
+            className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[10.5px] transition-colors hover:bg-[var(--bg-surface-hover)]"
+            style={{ color: 'var(--mark-warm)' }}
+          >
+            <Compass size={11.5} className="shrink-0" />
+            <span className="truncate">
+              第{activeLowBufferGuidance.volumeIndex}卷余 {activeLowBufferGuidance.unwrittenPlannedCount} 章 · 续拆细纲
+            </span>
+          </button>
+        </div>
+      )}
       <div
         className="border-t px-3 py-1.5 text-[10px]"
         style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}

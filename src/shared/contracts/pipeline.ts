@@ -413,14 +413,22 @@ export type StateExtraction = z.infer<typeof StateExtractionSchema>;
 // Prompt 8: Rolling Outline Replanner
 // =============================================================================
 
+export const ReplanOperationTypeSchema = z.enum(['update', 'insert_after', 'split']);
+
 export const ReplanChapterRevisionSchema = z.object({
   chapter_index: z.number().int().min(1),
+  operation: ReplanOperationTypeSchema.default('update'),
   title: z.string().trim().min(1),
   outline_brief: z.string().trim().min(1),
   change_reason: z.string().trim().min(1),
   featured_character_names: z.array(z.string().min(1)).default([]),
   chapter_hook: z.string().default(''),
-  foreshadowing_actions: z.array(ChapterForeshadowingActionSchema).default([])
+  foreshadowing_actions: z.array(ChapterForeshadowingActionSchema).default([]),
+  secondary_title: z.string().trim().optional(),
+  secondary_outline_brief: z.string().trim().optional(),
+  secondary_chapter_hook: z.string().optional(),
+  secondary_featured_character_names: z.array(z.string().min(1)).optional(),
+  secondary_foreshadowing_actions: z.array(ChapterForeshadowingActionSchema).optional()
 });
 
 export const RollingReplanResultSchema = z.object({
@@ -637,12 +645,33 @@ export const ApproveMasterOutlineInputSchema = z.object({
   bookId: z.string().min(1)
 });
 
+export const VolumePacingStyleSchema = z.enum(['balanced', 'accelerate', 'breathe']);
+
 export const GenerateVolumeChaptersInputSchema = z.object({
   bookId: z.string().min(1),
   volumeId: z.string().min(1),
   chapterCount: z.number().int().min(1).max(100),
   startChapterIndex: z.number().int().min(1).optional(),
-  transitionHook: z.string().optional()
+  transitionHook: z.string().optional(),
+  pacingStyle: VolumePacingStyleSchema.optional(),
+  batchFocus: z.string().trim().max(500).optional(),
+  previewOnly: z.boolean().optional()
+});
+
+export const CommitVolumeChapterItemSchema = z.object({
+  chapterIndex: z.number().int().min(1),
+  title: z.string().trim().min(1).max(200),
+  outlineBrief: z.string().trim().min(1).max(4000),
+  chapterHook: z.string().max(1000).default(''),
+  featuredCharacterNames: z.array(z.string().min(1)).default([]),
+  foreshadowingActions: z.array(ChapterForeshadowingActionSchema).default([])
+});
+
+export const CommitVolumeChaptersInputSchema = z.object({
+  bookId: z.string().min(1),
+  volumeId: z.string().min(1),
+  chapters: z.array(CommitVolumeChapterItemSchema).min(1).max(100),
+  keepApproved: z.boolean().optional()
 });
 
 export const UpdateVolumeInputSchema = z.object({
