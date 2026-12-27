@@ -412,6 +412,32 @@ function extractGeminiTextParts(response: GenerateContentResponse): {
   };
 }
 
+/**
+ * Evaluates whether explicit Gemini `cachedContents` would beat automatic implicit
+ * prefix caching for a batch run.
+ * Implicit caching activates automatically on byte-identical `systemInstruction`
+ * prefixes with zero storage cost or orphan-TTL risk; explicit caching only breaks
+ * even when the shared prefix is large (>= 4,096 tokens) across >= 15 sequential calls.
+ */
+export function evaluateGeminiExplicitCacheEligibility(params: {
+  estimatedPrefixTokens: number;
+  plannedCallsInBatch: number;
+}): {
+  recommended: 'implicit' | 'explicit_candidate';
+  reason: string;
+} {
+  if (params.estimatedPrefixTokens >= 4096 && params.plannedCallsInBatch >= 15) {
+    return {
+      recommended: 'explicit_candidate',
+      reason: `共享前缀约 ${params.estimatedPrefixTokens}t 且连跑 ${params.plannedCallsInBatch} 轮，具备显式 cachedContents 评估价值；当前默认使用零存储费的隐式前缀缓存。`
+    };
+  }
+  return {
+    recommended: 'implicit',
+    reason: '当前前缀规模或批跑轮次更适合零存储费的隐式前缀缓存。'
+  };
+}
+
 export class GeminiAdapter implements AiProviderAdapterPort {
   private readonly clientFactory: GeminiClientFactory;
   private readonly pricingLookup: PricingLookupPort;

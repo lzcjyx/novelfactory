@@ -9,6 +9,8 @@ import type {
 interface ParsedCriticDims {
   totalScore: number | null;
   passed: boolean | null;
+  betaReaderScore: number | null;
+  betaReaderDropOffRisk: 'low' | 'medium' | 'high' | null;
   dimensions: {
     world: number;
     character: number;
@@ -19,12 +21,22 @@ interface ParsedCriticDims {
 
 function parseCriticReportSafe(raw: string | null | undefined): ParsedCriticDims {
   if (!raw) {
-    return { totalScore: null, passed: null, dimensions: null };
+    return {
+      totalScore: null,
+      passed: null,
+      betaReaderScore: null,
+      betaReaderDropOffRisk: null,
+      dimensions: null
+    };
   }
   try {
     const parsed = JSON.parse(raw) as {
       total_score?: unknown;
       passed?: unknown;
+      betaReaderReport?: {
+        total_score?: unknown;
+        drop_off_risk?: unknown;
+      } | null;
       dimension_scores?: {
         world_consistency?: unknown;
         character_ooc_and_info_gap?: unknown;
@@ -37,6 +49,18 @@ function parseCriticReportSafe(raw: string | null | undefined): ParsedCriticDims
         ? parsed.total_score
         : null;
     const passed = typeof parsed.passed === 'boolean' ? parsed.passed : null;
+    const br = parsed.betaReaderReport;
+    const betaReaderScore =
+      br && typeof br.total_score === 'number' && Number.isFinite(br.total_score)
+        ? br.total_score
+        : null;
+    const betaReaderDropOffRisk =
+      br &&
+      (br.drop_off_risk === 'low' ||
+        br.drop_off_risk === 'medium' ||
+        br.drop_off_risk === 'high')
+        ? br.drop_off_risk
+        : null;
     const d = parsed.dimension_scores;
     const dimensions =
       d &&
@@ -51,9 +75,15 @@ function parseCriticReportSafe(raw: string | null | undefined): ParsedCriticDims
             style: d.prose_style_and_pov
           }
         : null;
-    return { totalScore, passed, dimensions };
+    return { totalScore, passed, betaReaderScore, betaReaderDropOffRisk, dimensions };
   } catch {
-    return { totalScore: null, passed: null, dimensions: null };
+    return {
+      totalScore: null,
+      passed: null,
+      betaReaderScore: null,
+      betaReaderDropOffRisk: null,
+      dimensions: null
+    };
   }
 }
 
@@ -91,6 +121,8 @@ export function analyzeVolumePacing(params: {
   let totalWrittenChapters = 0;
   let scoreSum = 0;
   let scoreCount = 0;
+  let betaScoreSum = 0;
+  let betaScoreCount = 0;
   let minCriticScore: number | null = null;
   let maxCriticScore: number | null = null;
 
@@ -120,6 +152,10 @@ export function analyzeVolumePacing(params: {
           ? critic.totalScore
           : Math.max(maxCriticScore, critic.totalScore);
     }
+    if (critic.betaReaderScore !== null) {
+      betaScoreSum += critic.betaReaderScore;
+      betaScoreCount += 1;
+    }
 
     const wordRatio = Number((wordCount / safeTarget).toFixed(3));
     return {
@@ -131,6 +167,8 @@ export function analyzeVolumePacing(params: {
       wordRatio,
       criticScore: critic.totalScore,
       criticPassed: critic.passed,
+      betaReaderScore: critic.betaReaderScore,
+      betaReaderDropOffRisk: critic.betaReaderDropOffRisk,
       dimensions: critic.dimensions,
       foreshadowingPlanted: plantedByChapter.get(ch.chapterIndex) ?? 0,
       foreshadowingResolved: resolvedByChapter.get(ch.chapterIndex) ?? 0,
@@ -166,6 +204,8 @@ export function analyzeVolumePacing(params: {
     totalWords,
     avgWords: totalWrittenChapters > 0 ? Math.round(totalWords / totalWrittenChapters) : 0,
     avgCriticScore: scoreCount > 0 ? Number((scoreSum / scoreCount).toFixed(1)) : null,
+    avgBetaReaderScore:
+      betaScoreCount > 0 ? Number((betaScoreSum / betaScoreCount).toFixed(1)) : null,
     minCriticScore,
     maxCriticScore,
     overdueForeshadowingCount,

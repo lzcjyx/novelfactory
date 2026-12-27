@@ -33,12 +33,20 @@ export const ThinkingOptionsSchema = z.object({
   budgetTokens: z.number().int().min(0).optional()
 });
 
+export const SamplingOptionsSchema = z.object({
+  repeatPenalty: z.number().min(0).max(3).optional(),
+  minP: z.number().min(0).max(1).optional(),
+  logitBias: z.record(z.string(), z.number().min(-100).max(100)).optional()
+});
+
 export const ModelBindingSchema = z.object({
   providerId: z.string().min(1),
   model: z.string().min(1),
   temperature: z.number().min(0).max(2).optional(),
   maxOutputTokens: z.number().int().positive().max(1_000_000).optional(),
-  thinking: ThinkingOptionsSchema.optional()
+  thinking: ThinkingOptionsSchema.optional(),
+  cacheControl: z.boolean().optional(),
+  samplingOptions: SamplingOptionsSchema.optional()
 });
 
 export interface RoleRoutePresetEntry {
@@ -149,6 +157,20 @@ export const DEFAULT_AI_RUNTIME_SETTINGS = {
   interStageDelayMs: 0
 } as const;
 
+export const BetaReaderSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  platformTaste: z.enum(['standard', 'qidian', 'fanqie', 'jinjiang']).default('standard'),
+  blockingThreshold: z.number().int().min(1).max(100).nullable().default(null),
+  role: z.enum(['extractor', 'planner', 'critic']).default('extractor')
+});
+
+export const DEFAULT_BETA_READER_SETTINGS = {
+  enabled: false,
+  platformTaste: 'standard' as const,
+  blockingThreshold: null,
+  role: 'extractor' as const
+};
+
 export const AiRuntimeSettingsSchema = z.object({
   sessionLimitCooldownMs: z
     .number()
@@ -161,7 +183,8 @@ export const AiRuntimeSettingsSchema = z.object({
     .int()
     .min(0)
     .max(60_000)
-    .default(DEFAULT_AI_RUNTIME_SETTINGS.interStageDelayMs)
+    .default(DEFAULT_AI_RUNTIME_SETTINGS.interStageDelayMs),
+  betaReader: BetaReaderSettingsSchema.optional()
 });
 
 export type AiRuntimeSettings = z.infer<typeof AiRuntimeSettingsSchema>;
@@ -190,6 +213,7 @@ export function resolveAiRuntimeSettings(raw: unknown): AiRuntimeSettings {
     raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const rawCooldown = parseFiniteSettingNumber(obj['sessionLimitCooldownMs']);
   const rawStageDelay = parseFiniteSettingNumber(obj['interStageDelayMs']);
+  const parsedBeta = BetaReaderSettingsSchema.safeParse(obj['betaReader']);
   return {
     sessionLimitCooldownMs:
       rawCooldown !== undefined
@@ -198,7 +222,8 @@ export function resolveAiRuntimeSettings(raw: unknown): AiRuntimeSettings {
     interStageDelayMs:
       rawStageDelay !== undefined
         ? Math.max(0, Math.min(60_000, Math.round(rawStageDelay)))
-        : DEFAULT_AI_RUNTIME_SETTINGS.interStageDelayMs
+        : DEFAULT_AI_RUNTIME_SETTINGS.interStageDelayMs,
+    ...(parsedBeta.success ? { betaReader: parsedBeta.data } : {})
   };
 }
 
@@ -234,6 +259,14 @@ export function isLikelyEmbeddingModel(modelId: string): boolean {
   return (
     EMBEDDING_MODEL_PATTERN.test(modelId) && !RERANK_MODEL_PATTERN.test(modelId)
   );
+}
+
+export function isLikelyRerankModel(modelId: string): boolean {
+  return RERANK_MODEL_PATTERN.test(modelId);
+}
+
+export function isOpenRouterClaudeModel(modelId: string): boolean {
+  return /^(?:anthropic\/)?claude/i.test(modelId.trim());
 }
 
 export interface DefaultPricingEntry {
@@ -293,6 +326,24 @@ export const DEFAULT_MODEL_PRICING: readonly DefaultPricingEntry[] = [
       inputPerMillionUsd: 0,
       outputPerMillionUsd: 0,
       cachedInputPerMillionUsd: 0
+    }
+  },
+  {
+    providerType: 'openrouter',
+    modelPattern: 'anthropic/claude-sonnet-4',
+    pricing: {
+      inputPerMillionUsd: 3.0,
+      outputPerMillionUsd: 15.0,
+      cachedInputPerMillionUsd: 0.3
+    }
+  },
+  {
+    providerType: 'openrouter',
+    modelPattern: 'anthropic/claude-opus-4',
+    pricing: {
+      inputPerMillionUsd: 15.0,
+      outputPerMillionUsd: 75.0,
+      cachedInputPerMillionUsd: 1.5
     }
   },
   {

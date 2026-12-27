@@ -5,7 +5,8 @@ import type {
   LlmClientPort,
   LoreSimilarityPort,
   MemoryChunkBuilderPort,
-  MemoryRetrieverPort
+  MemoryRetrieverPort,
+  PromptTemplateResolverPort
 } from '@main/domain/ports';
 import {
   abortableSleep,
@@ -22,6 +23,7 @@ import type {
   ResumePipelineAction
 } from '@shared/contracts/pipeline';
 import type {
+  BetaReaderSettings,
   ChapterRecord,
   ChapterVersionRecord,
   ChapterVersionSource,
@@ -41,6 +43,8 @@ export interface PipelineRunnerDeps {
   retriever?: MemoryRetrieverPort | null;
   chunkBuilder?: MemoryChunkBuilderPort | null;
   loreSimilarity?: LoreSimilarityPort | null;
+  promptResolver?: PromptTemplateResolverPort | null;
+  getBetaReaderSettings?: () => BetaReaderSettings | undefined;
   characterStateService?: CharacterStateService;
   clock?: ClockPort;
   getInterStageDelayMs?: () => number;
@@ -839,17 +843,19 @@ export class PipelineRunner {
   private resolvePipelineOptions(
     options?: ChapterPipelineOptions
   ): ChapterPipelineOptions | undefined {
+    const betaReader = options?.betaReader ?? this.deps.getBetaReaderSettings?.();
     const rawDelay =
       options?.interStageDelayMs !== undefined
         ? options.interStageDelayMs
         : this.deps.getInterStageDelayMs?.() ?? 0;
     const interStageDelayMs = normalizeDelayMs(rawDelay);
-    if (options === undefined && interStageDelayMs === 0) {
+    if (options === undefined && interStageDelayMs === 0 && !betaReader) {
       return undefined;
     }
     return {
       ...options,
-      interStageDelayMs
+      interStageDelayMs,
+      ...(betaReader ? { betaReader } : {})
     };
   }
 
@@ -858,6 +864,7 @@ export class PipelineRunner {
       retriever: this.deps.retriever,
       chunkBuilder: this.deps.chunkBuilder,
       loreSimilarity: this.deps.loreSimilarity,
+      promptResolver: this.deps.promptResolver,
       characterStateService: this.deps.characterStateService,
       clock: this.clock,
       sleep: this.sleepFn

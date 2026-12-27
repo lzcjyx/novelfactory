@@ -46,6 +46,7 @@ import {
   chunkTextForMemory,
   createModelRouterEmbeddingClient,
   HybridRetriever,
+  OpenAICompatRerankerClient,
   segmentChineseForFts
 } from '@main/infra/retrieval';
 import type {
@@ -71,11 +72,18 @@ import type {
   ManuscriptExportResult,
   ModelBinding,
   PipelineRunRecord,
+  PromptLibraryEntryView,
+  PromptPresetId,
+  PromptTemplateHistoryRecord,
+  PromptTemplateKey,
+  PromptTemplateRecord,
   ReextractChapterStateResult,
   ReplanProposalStatus,
+  RerankerBindingStatus,
   RestoreBookBackupResult,
   ReverseBookImportResult,
   StorageInfo,
+  StyleAuditV2Report,
   StyleSampleRecord,
   StyleSampleTag,
   VectorIndexRebuildMode,
@@ -119,6 +127,17 @@ import {
   reviewLoreCandidateImpl
 } from './workspace/loreReviewService';
 import { importBookFromTextImpl } from './workspace/reverseImportService';
+import {
+  addBannedPhraseImpl,
+  applyPromptPresetImpl,
+  auditStyleV2Impl,
+  createPromptResolverImpl,
+  listPromptHistoryImpl,
+  listPromptTemplatesImpl,
+  resetPromptTemplateImpl,
+  rollbackPromptTemplateImpl,
+  savePromptTemplateImpl
+} from './workspace/promptAndStyleService';
 import {
   buildBookSlug,
   getDbTotalChanges,
@@ -1053,7 +1072,7 @@ export class BookWorkspaceManager {
     return {
       globalRepo: this.deps.globalRepo,
       clock: this.clock,
-      appVersion: this.deps.appVersion ?? '0.3.0',
+      appVersion: this.deps.appVersion ?? '0.5.0',
       opened: this.opened,
       locks: {
         restoringBooks: this.restoringBooks,
@@ -1587,10 +1606,148 @@ export class BookWorkspaceManager {
     return this.getEmbeddingBindingStatus();
   }
 
+  getRerankerBindingStatus(): RerankerBindingStatus {
+    const binding =
+      this.deps.globalRepo.getSetting<ModelBinding | null>('reranker_binding');
+    if (!binding?.providerId || !binding?.model) {
+      return { binding: null, enabled: false, providerName: null };
+    }
+    const provider = this.deps.globalRepo.getProviderMeta(binding.providerId);
+    if (!provider || !provider.isEnabled) {
+      return { binding, enabled: false, providerName: provider?.name ?? null };
+    }
+    return { binding, enabled: true, providerName: provider.name };
+  }
+
+  saveRerankerBinding(binding: ModelBinding | null): RerankerBindingStatus {
+    if (binding !== null) {
+      const provider = this.deps.globalRepo.getProviderMeta(binding.providerId);
+      if (!provider) {
+        throw new PipelineStateError(
+          `Reranker provider "${binding.providerId}" does not exist.`
+        );
+      }
+      if (!binding.model.trim()) {
+        throw new PipelineStateError('请填写 Reranker 模型 ID。');
+      }
+    }
+    this.deps.globalRepo.setSetting('reranker_binding', binding);
+    this.refreshAllEmbeddingClients();
+    return this.getRerankerBindingStatus();
+  }
+
+  async auditStyleV2(input: {
+    bookId: string;
+    recentChaptersLimit?: number;
+    platformPreset?: ExportPlatformPreset;
+  }): Promise<StyleAuditV2Report> {
+    const ctx = this.ensureOpened(input.bookId);
+    return auditStyleV2Impl({
+      ctx,
+      bookId: input.bookId,
+      globalRepo: this.deps.globalRepo,
+      modelRouter: this.deps.modelRouter,
+      clock: this.clock,
+      recentChaptersLimit: input.recentChaptersLimit,
+      platformPreset: input.platformPreset
+    });
+  }
+
+  addBannedPhrase(bookId: string, phrase: string): { bannedPhrases: string[] } {
+    const ctx = this.ensureOpened(bookId);
+    return addBannedPhraseImpl(ctx, bookId, phrase);
+  }
+
+  listPromptTemplates(bookId?: string | null): PromptLibraryEntryView[] {
+    const ctx = bookId ? this.ensureOpened(bookId) : null;
+    return listPromptTemplatesImpl(this.deps.globalRepo, ctx);
+  }
+
+  savePromptTemplate(input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    promptKey: PromptTemplateKey;
+    presetId: PromptPresetId;
+    systemTemplate: string;
+    userTemplate: string;
+    note?: string;
+  }): PromptTemplateRecord {
+    const ctx = input.bookId ? this.ensureOpened(input.bookId) : null;
+    return savePromptTemplateImpl({
+      globalRepo: this.deps.globalRepo,
+      ctx,
+      scope: input.scope,
+      promptKey: input.promptKey,
+      presetId: input.presetId,
+      systemTemplate: input.systemTemplate,
+      userTemplate: input.userTemplate,
+      note: input.note
+    });
+  }
+
+  resetPromptTemplate(input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    promptKey: PromptTemplateKey;
+  }): { ok: true } {
+    const ctx = input.bookId ? this.ensureOpened(input.bookId) : null;
+    return resetPromptTemplateImpl({
+      globalRepo: this.deps.globalRepo,
+      ctx,
+      scope: input.scope,
+      promptKey: input.promptKey
+    });
+  }
+
+  applyPromptPreset(input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    presetId: PromptPresetId;
+  }): { appliedCount: number } {
+    const ctx = input.bookId ? this.ensureOpened(input.bookId) : null;
+    return applyPromptPresetImpl({
+      globalRepo: this.deps.globalRepo,
+      ctx,
+      scope: input.scope,
+      presetId: input.presetId
+    });
+  }
+
+  listPromptHistory(input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    promptKey: PromptTemplateKey;
+  }): PromptTemplateHistoryRecord[] {
+    const ctx = input.bookId ? this.ensureOpened(input.bookId) : null;
+    return listPromptHistoryImpl({
+      globalRepo: this.deps.globalRepo,
+      ctx,
+      scope: input.scope,
+      promptKey: input.promptKey
+    });
+  }
+
+  rollbackPromptTemplate(input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    promptKey: PromptTemplateKey;
+    historyId: string;
+  }): PromptTemplateRecord {
+    const ctx = input.bookId ? this.ensureOpened(input.bookId) : null;
+    return rollbackPromptTemplateImpl({
+      globalRepo: this.deps.globalRepo,
+      ctx,
+      scope: input.scope,
+      promptKey: input.promptKey,
+      historyId: input.historyId
+    });
+  }
+
   refreshAllEmbeddingClients(): void {
     for (const ctx of this.opened.values()) {
       if (ctx.db.open) {
         this.refreshEmbeddingClient(ctx.retriever, ctx.bookId);
+        this.refreshRerankerClient(ctx.retriever);
       }
     }
   }
@@ -1617,13 +1774,20 @@ export class BookWorkspaceManager {
   ): OpenedBookContext {
     const retriever = new HybridRetriever(repo);
     this.refreshEmbeddingClient(retriever, bookId);
+    this.refreshRerankerClient(retriever);
     const gateService = new BookGateService(this.deps.modelRouter);
+    const promptResolver = createPromptResolverImpl(this.deps.globalRepo, repo);
     const pipelineRunner = new PipelineRunner({
       llm: this.deps.modelRouter,
       gateService,
       retriever,
       chunkBuilder: retriever,
       loreSimilarity: retriever,
+      promptResolver,
+      getBetaReaderSettings: () =>
+        resolveAiRuntimeSettings(
+          this.deps.globalRepo.getSetting(AI_RUNTIME_SETTINGS_KEY)
+        ).betaReader,
       clock: this.clock,
       getInterStageDelayMs: () =>
         resolveAiRuntimeSettings(
@@ -1689,6 +1853,27 @@ export class BookWorkspaceManager {
       }
     }
     retriever.setEmbeddingClient(null);
+  }
+
+  private refreshRerankerClient(retriever: HybridRetriever): void {
+    const rerankerBinding =
+      this.deps.globalRepo.getSetting<ModelBinding | null>('reranker_binding');
+    if (rerankerBinding?.providerId && rerankerBinding?.model) {
+      try {
+        const provider = this.deps.globalRepo.getDecryptedProvider(
+          rerankerBinding.providerId
+        );
+        if (provider?.isEnabled) {
+          retriever.setRerankerClient(
+            new OpenAICompatRerankerClient(provider, rerankerBinding)
+          );
+          return;
+        }
+      } catch {
+        // Ignore undecryptable credentials so book opening never crashes.
+      }
+    }
+    retriever.setRerankerClient(null);
   }
 
   private readWorkspaceState(ctx: OpenedBookContext): BookWorkspaceState {

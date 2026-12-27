@@ -87,6 +87,7 @@ interface AppState {
   backupsRevision: number;
   restoreRevision: number;
   isStudioEditorDirty: boolean;
+  editorJumpRequest: { chapterId: string; quote: string; nonce: number } | null;
   setActiveView: (view: WorkbenchView) => void;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -107,6 +108,8 @@ interface AppState {
   bumpBackupsRevision: () => void;
   bumpRestoreRevision: () => void;
   setStudioEditorDirty: (dirty: boolean) => void;
+  requestEditorJump: (chapterId: string, quote: string) => void;
+  clearEditorJumpRequest: () => void;
   pushToast: (tone: ToastItem['tone'], message: string) => void;
   dismissToast: (id: string) => void;
   checkIpcHealth: () => Promise<void>;
@@ -138,6 +141,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   backupsRevision: 0,
   restoreRevision: 0,
   isStudioEditorDirty: false,
+  editorJumpRequest: null,
   setActiveView: (activeView) => set({ activeView }),
   setTheme: (theme) => {
     applyThemeToDom(theme);
@@ -152,6 +156,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const next: ThemeMode = get().theme === 'dark' ? 'light' : 'dark';
     get().setTheme(next);
   },
+  requestEditorJump: (chapterId, quote) =>
+    set({ editorJumpRequest: { chapterId, quote, nonce: Date.now() } }),
+  clearEditorJumpRequest: () => set({ editorJumpRequest: null }),
   toggleEditorFont: () => {
     const next: EditorFontFamily = get().editorFont === 'sans' ? 'serif' : 'sans';
     try {

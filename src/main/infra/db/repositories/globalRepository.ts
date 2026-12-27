@@ -18,6 +18,10 @@ import type {
   GenrePresetId,
   ModelBinding,
   ModelPricing,
+  PromptPresetId,
+  PromptTemplateHistoryRecord,
+  PromptTemplateKey,
+  PromptTemplateRecord,
   ProviderProfileMeta,
   ProviderType,
   ThinkingOptions,
@@ -159,6 +163,206 @@ export class GlobalRepository implements GlobalRepositoryPort {
       out[row.key] = JSON.parse(row.value_json);
     }
     return out;
+  }
+
+  listPromptTemplates(): PromptTemplateRecord[] {
+    const rows = this.db
+      .prepare<
+        [],
+        {
+          prompt_key: string;
+          preset_id: string;
+          system_template: string;
+          user_template: string;
+          version_no: number;
+          note: string;
+          updated_at: number;
+        }
+      >('SELECT * FROM prompt_templates ORDER BY prompt_key ASC')
+      .all();
+    return rows.map((row) => ({
+      promptKey: row.prompt_key as PromptTemplateKey,
+      scope: 'global',
+      presetId: row.preset_id as PromptPresetId,
+      systemTemplate: row.system_template,
+      userTemplate: row.user_template,
+      versionNo: row.version_no,
+      note: row.note,
+      updatedAt: row.updated_at
+    }));
+  }
+
+  getPromptTemplate(promptKey: PromptTemplateKey): PromptTemplateRecord | null {
+    const row = this.db
+      .prepare<
+        [string],
+        {
+          prompt_key: string;
+          preset_id: string;
+          system_template: string;
+          user_template: string;
+          version_no: number;
+          note: string;
+          updated_at: number;
+        }
+      >('SELECT * FROM prompt_templates WHERE prompt_key = ?')
+      .get(promptKey);
+    if (!row) return null;
+    return {
+      promptKey: row.prompt_key as PromptTemplateKey,
+      scope: 'global',
+      presetId: row.preset_id as PromptPresetId,
+      systemTemplate: row.system_template,
+      userTemplate: row.user_template,
+      versionNo: row.version_no,
+      note: row.note,
+      updatedAt: row.updated_at
+    };
+  }
+
+  savePromptTemplate(input: {
+    promptKey: PromptTemplateKey;
+    presetId: PromptPresetId;
+    systemTemplate: string;
+    userTemplate: string;
+    note?: string;
+  }): PromptTemplateRecord {
+    return this.transaction(() => {
+      const now = this.clock.nowMs();
+      const maxVerRow = this.db
+        .prepare<[string], { max_ver: number | null }>(
+          'SELECT MAX(version_no) AS max_ver FROM prompt_template_history WHERE prompt_key = ?'
+        )
+        .get(input.promptKey);
+      const nextVersion = (maxVerRow?.max_ver ?? 0) + 1;
+      const note = (input.note ?? '').trim();
+
+      this.db
+        .prepare<
+          [string, string, string, string, number, string, number]
+        >(
+          `INSERT INTO prompt_templates (
+            prompt_key, preset_id, system_template, user_template, version_no, note, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(prompt_key) DO UPDATE SET
+            preset_id = excluded.preset_id,
+            system_template = excluded.system_template,
+            user_template = excluded.user_template,
+            version_no = excluded.version_no,
+            note = excluded.note,
+            updated_at = excluded.updated_at`
+        )
+        .run(
+          input.promptKey,
+          input.presetId,
+          input.systemTemplate,
+          input.userTemplate,
+          nextVersion,
+          note,
+          now
+        );
+
+      this.db
+        .prepare<
+          [string, string, string, number, string, string, string, number]
+        >(
+          `INSERT INTO prompt_template_history (
+            id, prompt_key, preset_id, version_no, system_template, user_template, note, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          randomUUID(),
+          input.promptKey,
+          input.presetId,
+          nextVersion,
+          input.systemTemplate,
+          input.userTemplate,
+          note,
+          now
+        );
+
+      return {
+        promptKey: input.promptKey,
+        scope: 'global',
+        presetId: input.presetId,
+        systemTemplate: input.systemTemplate,
+        userTemplate: input.userTemplate,
+        versionNo: nextVersion,
+        note,
+        updatedAt: now
+      };
+    });
+  }
+
+  deletePromptTemplate(promptKey: PromptTemplateKey): number {
+    return this.db
+      .prepare<[string]>('DELETE FROM prompt_templates WHERE prompt_key = ?')
+      .run(promptKey).changes;
+  }
+
+  listPromptTemplateHistory(
+    promptKey: PromptTemplateKey
+  ): PromptTemplateHistoryRecord[] {
+    const rows = this.db
+      .prepare<
+        [string],
+        {
+          id: string;
+          prompt_key: string;
+          preset_id: string;
+          version_no: number;
+          system_template: string;
+          user_template: string;
+          note: string;
+          created_at: number;
+        }
+      >(
+        'SELECT * FROM prompt_template_history WHERE prompt_key = ? ORDER BY version_no DESC LIMIT 30'
+      )
+      .all(promptKey);
+    return rows.map((row) => ({
+      id: row.id,
+      promptKey: row.prompt_key as PromptTemplateKey,
+      scope: 'global',
+      presetId: row.preset_id as PromptPresetId,
+      versionNo: row.version_no,
+      systemTemplate: row.system_template,
+      userTemplate: row.user_template,
+      note: row.note,
+      createdAt: row.created_at
+    }));
+  }
+
+  getPromptTemplateHistoryById(
+    historyId: string
+  ): PromptTemplateHistoryRecord | null {
+    const row = this.db
+      .prepare<
+        [string],
+        {
+          id: string;
+          prompt_key: string;
+          preset_id: string;
+          version_no: number;
+          system_template: string;
+          user_template: string;
+          note: string;
+          created_at: number;
+        }
+      >('SELECT * FROM prompt_template_history WHERE id = ?')
+      .get(historyId);
+    if (!row) return null;
+    return {
+      id: row.id,
+      promptKey: row.prompt_key as PromptTemplateKey,
+      scope: 'global',
+      presetId: row.preset_id as PromptPresetId,
+      versionNo: row.version_no,
+      systemTemplate: row.system_template,
+      userTemplate: row.user_template,
+      note: row.note,
+      createdAt: row.created_at
+    };
   }
 
   saveProvider(input: SaveProviderInput): ProviderProfileMeta {

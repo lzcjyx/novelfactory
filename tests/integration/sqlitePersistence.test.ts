@@ -65,10 +65,10 @@ describe('Phase 1 SQLite & AI Gateway Integration', () => {
     openDbs.push(db);
 
     const appliedFirst = runSqliteMigrations(db, GLOBAL_MIGRATIONS);
-    expect(appliedFirst).toHaveLength(1);
+    expect(appliedFirst).toHaveLength(GLOBAL_MIGRATIONS.length);
     const appliedSecond = runSqliteMigrations(db, GLOBAL_MIGRATIONS);
     expect(appliedSecond).toHaveLength(0);
-    expect(getSchemaVersion(db)).toBe(1);
+    expect(getSchemaVersion(db)).toBe(GLOBAL_MIGRATIONS.length);
 
     const journalMode = db.pragma('journal_mode', { simple: true });
     const foreignKeys = db.pragma('foreign_keys', { simple: true });

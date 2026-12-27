@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { BookRepositoryPort, ClockPort } from '@main/domain/ports';
 import type {
   ApprovalStatus,
@@ -24,6 +25,10 @@ import type {
   PipelineRunStatus,
   PipelineStage,
   PovMode,
+  PromptPresetId,
+  PromptTemplateHistoryRecord,
+  PromptTemplateKey,
+  PromptTemplateRecord,
   ReplanProposalRecord,
   ReplanProposalStatus,
   RoleTier,
@@ -653,6 +658,12 @@ export class BookRepository implements BookRepositoryPort {
     if (res.changes === 0) {
       throw new Error(`Chapter "${chapterId}" not found`);
     }
+  }
+
+  deleteChapter(chapterId: string): number {
+    return this.db
+      .prepare<[string]>('DELETE FROM chapters WHERE id = ?')
+      .run(chapterId).changes;
   }
 
   /**
@@ -1400,6 +1411,8 @@ export class BookRepository implements BookRepositoryPort {
             rationale, items_json, status, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
+            start_chapter_index = excluded.start_chapter_index,
+            end_chapter_index = excluded.end_chapter_index,
             rationale = excluded.rationale,
             items_json = excluded.items_json,
             status = excluded.status,
@@ -2488,5 +2501,205 @@ export class BookRepository implements BookRepositoryPort {
     return this.db
       .prepare<[string]>('DELETE FROM style_samples WHERE id = ?')
       .run(sampleId).changes;
+  }
+
+  listPromptOverrides(): PromptTemplateRecord[] {
+    const rows = this.db
+      .prepare<
+        [],
+        {
+          prompt_key: string;
+          preset_id: string;
+          system_template: string;
+          user_template: string;
+          version_no: number;
+          note: string;
+          updated_at: number;
+        }
+      >('SELECT * FROM book_prompt_overrides ORDER BY prompt_key ASC')
+      .all();
+    return rows.map((row) => ({
+      promptKey: row.prompt_key as PromptTemplateKey,
+      scope: 'book',
+      presetId: row.preset_id as PromptPresetId,
+      systemTemplate: row.system_template,
+      userTemplate: row.user_template,
+      versionNo: row.version_no,
+      note: row.note,
+      updatedAt: row.updated_at
+    }));
+  }
+
+  getPromptOverride(promptKey: PromptTemplateKey): PromptTemplateRecord | null {
+    const row = this.db
+      .prepare<
+        [string],
+        {
+          prompt_key: string;
+          preset_id: string;
+          system_template: string;
+          user_template: string;
+          version_no: number;
+          note: string;
+          updated_at: number;
+        }
+      >('SELECT * FROM book_prompt_overrides WHERE prompt_key = ?')
+      .get(promptKey);
+    if (!row) return null;
+    return {
+      promptKey: row.prompt_key as PromptTemplateKey,
+      scope: 'book',
+      presetId: row.preset_id as PromptPresetId,
+      systemTemplate: row.system_template,
+      userTemplate: row.user_template,
+      versionNo: row.version_no,
+      note: row.note,
+      updatedAt: row.updated_at
+    };
+  }
+
+  savePromptOverride(input: {
+    promptKey: PromptTemplateKey;
+    presetId: PromptPresetId;
+    systemTemplate: string;
+    userTemplate: string;
+    note?: string;
+  }): PromptTemplateRecord {
+    return this.transaction(() => {
+      const now = this.clock.nowMs();
+      const maxVerRow = this.db
+        .prepare<[string], { max_ver: number | null }>(
+          'SELECT MAX(version_no) AS max_ver FROM book_prompt_history WHERE prompt_key = ?'
+        )
+        .get(input.promptKey);
+      const nextVersion = (maxVerRow?.max_ver ?? 0) + 1;
+      const note = (input.note ?? '').trim();
+
+      this.db
+        .prepare<
+          [string, string, string, string, number, string, number]
+        >(
+          `INSERT INTO book_prompt_overrides (
+            prompt_key, preset_id, system_template, user_template, version_no, note, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(prompt_key) DO UPDATE SET
+            preset_id = excluded.preset_id,
+            system_template = excluded.system_template,
+            user_template = excluded.user_template,
+            version_no = excluded.version_no,
+            note = excluded.note,
+            updated_at = excluded.updated_at`
+        )
+        .run(
+          input.promptKey,
+          input.presetId,
+          input.systemTemplate,
+          input.userTemplate,
+          nextVersion,
+          note,
+          now
+        );
+
+      this.db
+        .prepare<
+          [string, string, string, number, string, string, string, number]
+        >(
+          `INSERT INTO book_prompt_history (
+            id, prompt_key, preset_id, version_no, system_template, user_template, note, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          randomUUID(),
+          input.promptKey,
+          input.presetId,
+          nextVersion,
+          input.systemTemplate,
+          input.userTemplate,
+          note,
+          now
+        );
+
+      return {
+        promptKey: input.promptKey,
+        scope: 'book',
+        presetId: input.presetId,
+        systemTemplate: input.systemTemplate,
+        userTemplate: input.userTemplate,
+        versionNo: nextVersion,
+        note,
+        updatedAt: now
+      };
+    });
+  }
+
+  deletePromptOverride(promptKey: PromptTemplateKey): number {
+    return this.db
+      .prepare<[string]>('DELETE FROM book_prompt_overrides WHERE prompt_key = ?')
+      .run(promptKey).changes;
+  }
+
+  listPromptOverrideHistory(
+    promptKey: PromptTemplateKey
+  ): PromptTemplateHistoryRecord[] {
+    const rows = this.db
+      .prepare<
+        [string],
+        {
+          id: string;
+          prompt_key: string;
+          preset_id: string;
+          version_no: number;
+          system_template: string;
+          user_template: string;
+          note: string;
+          created_at: number;
+        }
+      >(
+        'SELECT * FROM book_prompt_history WHERE prompt_key = ? ORDER BY version_no DESC LIMIT 30'
+      )
+      .all(promptKey);
+    return rows.map((row) => ({
+      id: row.id,
+      promptKey: row.prompt_key as PromptTemplateKey,
+      scope: 'book',
+      presetId: row.preset_id as PromptPresetId,
+      versionNo: row.version_no,
+      systemTemplate: row.system_template,
+      userTemplate: row.user_template,
+      note: row.note,
+      createdAt: row.created_at
+    }));
+  }
+
+  getPromptOverrideHistoryById(
+    historyId: string
+  ): PromptTemplateHistoryRecord | null {
+    const row = this.db
+      .prepare<
+        [string],
+        {
+          id: string;
+          prompt_key: string;
+          preset_id: string;
+          version_no: number;
+          system_template: string;
+          user_template: string;
+          note: string;
+          created_at: number;
+        }
+      >('SELECT * FROM book_prompt_history WHERE id = ?')
+      .get(historyId);
+    if (!row) return null;
+    return {
+      id: row.id,
+      promptKey: row.prompt_key as PromptTemplateKey,
+      scope: 'book',
+      presetId: row.preset_id as PromptPresetId,
+      versionNo: row.version_no,
+      systemTemplate: row.system_template,
+      userTemplate: row.user_template,
+      note: row.note,
+      createdAt: row.created_at
+    };
   }
 }

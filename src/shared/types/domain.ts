@@ -118,12 +118,20 @@ export interface ProviderProfileMeta {
   updatedAt: number;
 }
 
+export interface SamplingOptions {
+  repeatPenalty?: number;
+  minP?: number;
+  logitBias?: Record<string, number>;
+}
+
 export interface ModelBinding {
   providerId: string;
   model: string;
   temperature?: number;
   maxOutputTokens?: number;
   thinking?: ThinkingOptions;
+  cacheControl?: boolean;
+  samplingOptions?: SamplingOptions;
 }
 
 export interface AgentRouteConfig {
@@ -440,7 +448,7 @@ export interface ReplanProposalForeshadowingAction {
 
 export type VolumePacingStyle = 'balanced' | 'accelerate' | 'breathe';
 
-export type ReplanOperationType = 'update' | 'insert_after' | 'split';
+export type ReplanOperationType = 'update' | 'insert_after' | 'split' | 'merge';
 
 export interface ReplanProposalItem {
   chapterId: string;
@@ -459,6 +467,9 @@ export interface ReplanProposalItem {
   secondaryChapterHook?: string;
   secondaryFeaturedCharacterNames?: string[];
   secondaryForeshadowingActions?: ReplanProposalForeshadowingAction[];
+  mergedChapterId?: string;
+  secondaryOriginalTitle?: string;
+  secondaryOriginalOutlineBrief?: string;
   insertedChapterId?: string;
   decision: ReplanItemDecision;
 }
@@ -731,6 +742,8 @@ export interface VolumePacingPoint {
   wordRatio: number;
   criticScore: number | null;
   criticPassed: boolean | null;
+  betaReaderScore?: number | null;
+  betaReaderDropOffRisk?: 'low' | 'medium' | 'high' | null;
   dimensions: {
     world: number;
     character: number;
@@ -750,11 +763,141 @@ export interface VolumePacingReport {
   totalWords: number;
   avgWords: number;
   avgCriticScore: number | null;
+  avgBetaReaderScore?: number | null;
   minCriticScore: number | null;
   maxCriticScore: number | null;
   overdueForeshadowingCount: number;
   longestUnresolvedGap: number;
   points: VolumePacingPoint[];
+}
+
+export type PromptTemplateKey =
+  | 'architect_world_and_master_outline'
+  | 'architect_volume_and_chapter_arcs'
+  | 'chapter_beat_planner'
+  | 'prose_scene_writer'
+  | 'consistency_and_style_critic'
+  | 'post_chapter_state_extractor'
+  | 'beta_reader_review';
+
+export type PromptPresetId =
+  | 'baseline'
+  | 'qidian_heavy'
+  | 'fanqie_fast'
+  | 'jinjiang_emotion';
+
+export interface PromptTemplateRecord {
+  promptKey: PromptTemplateKey;
+  scope: 'builtin' | 'global' | 'book';
+  presetId: PromptPresetId;
+  systemTemplate: string;
+  userTemplate: string;
+  versionNo: number;
+  note: string;
+  updatedAt: number;
+}
+
+export interface PromptTemplateHistoryRecord {
+  id: string;
+  promptKey: PromptTemplateKey;
+  scope: 'global' | 'book';
+  presetId: PromptPresetId;
+  versionNo: number;
+  systemTemplate: string;
+  userTemplate: string;
+  note: string;
+  createdAt: number;
+}
+
+export interface PromptLibraryEntryView {
+  promptKey: PromptTemplateKey;
+  title: string;
+  role: AgentRole | 'beta_reader';
+  description: string;
+  variables: string[];
+  stableSystemVariables: string[];
+  active: PromptTemplateRecord;
+  builtin: PromptTemplateRecord;
+  hasGlobalOverride: boolean;
+  hasBookOverride: boolean;
+}
+
+export interface CrossChapterMotifHit {
+  phrase: string;
+  chapterCount: number;
+  totalCount: number;
+  sampleChapterIndices: number[];
+  alreadyBanned: boolean;
+  suggestedBan: boolean;
+}
+
+export interface CharacterVoiceMetric {
+  characterId: string;
+  name: string;
+  dialogueLineCount: number;
+  avgSentenceChars: number;
+  exclamationRate: number;
+  questionRate: number;
+  topParticles: string[];
+}
+
+export interface StyleFingerprintReport {
+  analyzedChapterCount: number;
+  totalProseChars: number;
+  sentenceCount: number;
+  avgSentenceLength: number;
+  sentenceLengthStdDev: number;
+  shortSentenceRatio: number;
+  longSentenceRatio: number;
+  dialogueRatio: number;
+  longParagraphCount: number;
+  longParagraphRatio: number;
+  longParagraphThresholdChars: number;
+  platformPreset: ExportPlatformPreset;
+  voiceMetrics: CharacterVoiceMetric[];
+  voiceUniformityWarning: string | null;
+}
+
+export interface StyleAuditV2Report {
+  checkedAt: number;
+  bookId: string;
+  platformPreset: ExportPlatformPreset;
+  scannedChapters: number[];
+  motifs: CrossChapterMotifHit[];
+  fingerprint: StyleFingerprintReport;
+  styleDriftSimilarity: number | null;
+  warnings: string[];
+}
+
+export interface BetaReaderDimensionScores {
+  opening_grip: number;
+  anticipation_tension: number;
+  payoff_density: number;
+  hook_strength: number;
+}
+
+export interface BetaReaderReport {
+  total_score: number;
+  platform_taste: ExportPlatformPreset;
+  is_golden_three: boolean;
+  drop_off_risk: 'low' | 'medium' | 'high';
+  dimension_scores: BetaReaderDimensionScores;
+  reader_verdict: string;
+  suggestions: string[];
+  blocked?: boolean;
+}
+
+export interface BetaReaderSettings {
+  enabled: boolean;
+  platformTaste: ExportPlatformPreset;
+  blockingThreshold: number | null;
+  role: 'extractor' | 'planner' | 'critic';
+}
+
+export interface RerankerBindingStatus {
+  binding: ModelBinding | null;
+  enabled: boolean;
+  providerName: string | null;
 }
 
 export type ExportPlatformPreset = 'standard' | 'qidian' | 'fanqie' | 'jinjiang';
@@ -839,6 +982,7 @@ export interface EmbeddingBindingStatus {
 export interface AiRuntimeSettings {
   sessionLimitCooldownMs: number;
   interStageDelayMs: number;
+  betaReader?: BetaReaderSettings;
 }
 
 export interface ManuscriptExportResult {
@@ -1550,6 +1694,50 @@ export type NovelFactoryApi = {
     volumeId: string;
     passThreshold?: number;
   }) => Promise<VolumePacingReport>;
+  auditStyleV2: (input: {
+    bookId: string;
+    recentChaptersLimit?: number;
+    platformPreset?: ExportPlatformPreset;
+  }) => Promise<StyleAuditV2Report>;
+  addBannedPhrase: (input: {
+    bookId: string;
+    phrase: string;
+  }) => Promise<{ bannedPhrases: string[] }>;
+
+  // Prompt Library
+  listPromptTemplates: (input?: {
+    bookId?: string | null;
+  }) => Promise<PromptLibraryEntryView[]>;
+  savePromptTemplate: (input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    promptKey: PromptTemplateKey;
+    presetId: PromptPresetId;
+    systemTemplate: string;
+    userTemplate: string;
+    note?: string;
+  }) => Promise<PromptTemplateRecord>;
+  resetPromptTemplate: (input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    promptKey: PromptTemplateKey;
+  }) => Promise<{ ok: true }>;
+  applyPromptPreset: (input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    presetId: PromptPresetId;
+  }) => Promise<{ appliedCount: number }>;
+  listPromptHistory: (input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    promptKey: PromptTemplateKey;
+  }) => Promise<PromptTemplateHistoryRecord[]>;
+  rollbackPromptTemplate: (input: {
+    scope: 'global' | 'book';
+    bookId?: string | null;
+    promptKey: PromptTemplateKey;
+    historyId: string;
+  }) => Promise<PromptTemplateRecord>;
 
   // Batch pipeline runner
   startPipeline: (input: {
@@ -1620,6 +1808,10 @@ export type NovelFactoryApi = {
   saveEmbeddingBinding: (input: {
     binding: ModelBinding | null;
   }) => Promise<EmbeddingBindingStatus>;
+  getRerankerBinding: () => Promise<RerankerBindingStatus>;
+  saveRerankerBinding: (input: {
+    binding: ModelBinding | null;
+  }) => Promise<RerankerBindingStatus>;
   getRuntimeSettings: () => Promise<AiRuntimeSettings>;
   saveRuntimeSettings: (input: AiRuntimeSettings) => Promise<AiRuntimeSettings>;
   testConnection: (input: {

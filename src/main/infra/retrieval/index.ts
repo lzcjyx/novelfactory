@@ -19,3 +19,7 @@ export {
   HybridRetriever,
   type IndexMemoryInput
 } from './hybridRetriever';
+export {
+  OpenAICompatRerankerClient,
+  type RerankerFetchFn
+} from './rerankerClient';

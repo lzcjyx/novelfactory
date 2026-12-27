@@ -8,7 +8,8 @@ import type {
   MemoryRetrievalHit,
   MemoryRetrievalQuery,
   MemoryRetrievalResult,
-  MemoryRetrieverPort
+  MemoryRetrieverPort,
+  RerankerClientPort
 } from '@main/domain/ports';
 import { isAbortError } from '@main/infra/ai/errors';
 import type { ModelRouter } from '@main/infra/ai/modelRouter';
@@ -63,20 +64,33 @@ export class HybridRetriever
   implements MemoryRetrieverPort, MemoryChunkBuilderPort, LoreSimilarityPort
 {
   private embeddingClient: EmbeddingClientPort | null;
+  private rerankerClient: RerankerClientPort | null;
 
   constructor(
     private readonly repo: BookRepositoryPort,
-    options: { embeddingClient?: EmbeddingClientPort | null } = {}
+    options: {
+      embeddingClient?: EmbeddingClientPort | null;
+      rerankerClient?: RerankerClientPort | null;
+    } = {}
   ) {
     this.embeddingClient = options.embeddingClient ?? null;
+    this.rerankerClient = options.rerankerClient ?? null;
   }
 
   setEmbeddingClient(client: EmbeddingClientPort | null): void {
     this.embeddingClient = client;
   }
 
+  setRerankerClient(client: RerankerClientPort | null): void {
+    this.rerankerClient = client;
+  }
+
   hasEmbeddingClient(): boolean {
     return this.embeddingClient !== null;
+  }
+
+  hasRerankerClient(): boolean {
+    return this.rerankerClient !== null;
   }
 
   inspectVectorIndexStatus(
@@ -753,7 +767,7 @@ export class HybridRetriever
         );
         const queryVector = vectors[0];
         if (queryVector && queryVector.length > 0) {
-          return this.runModeAHybrid({
+          const modeARes = this.runModeAHybrid({
             eligibleChunks,
             eligibleMap,
             filteredFtsHits,
@@ -761,8 +775,9 @@ export class HybridRetriever
             queryModel: this.embeddingClient.model,
             entityTerms,
             foreshadowingHints: query.foreshadowingHints ?? [],
-            topK
+            topK: this.rerankerClient ? Math.max(topK, 20) : topK
           });
+          return this.maybeRerank(modeARes, query.queryText, topK, query.abortSignal);
         }
       } catch (err) {
         if (isAbortError(err, query.abortSignal)) {
@@ -772,14 +787,78 @@ export class HybridRetriever
       }
     }
 
-    return this.runModeBFallback({
+    const modeBRes = this.runModeBFallback({
       eligibleChunks,
       eligibleMap,
       filteredFtsHits,
       entityTerms,
       foreshadowingHints: query.foreshadowingHints ?? [],
-      topK
+      topK: this.rerankerClient ? Math.max(topK, 20) : topK
     });
+    return this.maybeRerank(modeBRes, query.queryText, topK, query.abortSignal);
+  }
+
+  private async maybeRerank(
+    result: MemoryRetrievalResult,
+    queryText: string,
+    topK: number,
+    abortSignal?: AbortSignal
+  ): Promise<MemoryRetrievalResult> {
+    if (
+      !this.rerankerClient ||
+      !queryText.trim() ||
+      result.hits.length <= 1
+    ) {
+      return {
+        ...result,
+        hits: result.hits.slice(0, topK)
+      };
+    }
+
+    const candidates = result.hits.slice(0, 20);
+    try {
+      const reranked = await this.rerankerClient.rerank(
+        queryText,
+        candidates.map((hit) => hit.chunk.chunkText),
+        topK,
+        abortSignal
+      );
+      if (reranked.length === 0) {
+        return {
+          ...result,
+          hits: candidates.slice(0, topK)
+        };
+      }
+      const nextHits: MemoryRetrievalHit[] = [];
+      for (const item of reranked) {
+        const hit = candidates[item.index];
+        if (!hit) continue;
+        nextHits.push({
+          ...hit,
+          score: Number(item.relevanceScore.toFixed(6)),
+          reasons: [
+            ...hit.reasons,
+            `rerank(${this.rerankerClient.model}:${item.relevanceScore.toFixed(3)})`
+          ]
+        });
+      }
+      return {
+        ...result,
+        hits: nextHits.length > 0 ? nextHits : candidates.slice(0, topK)
+      };
+    } catch (err) {
+      if (isAbortError(err, abortSignal)) {
+        throw err;
+      }
+      // Gracefully degrade to RRF ordering without failing chapter generation.
+      return {
+        ...result,
+        hits: candidates.slice(0, topK),
+        notice: result.notice
+          ? `${result.notice}（Reranker 暂不可用，已回退 RRF 排序）`
+          : 'Reranker 暂不可用，已回退 RRF 排序'
+      };
+    }
   }
 
   private runModeAHybrid(params: {

@@ -106,6 +106,8 @@ export function ProseEditorPane() {
   const toggleEditorFont = useAppStore((s) => s.toggleEditorFont);
   const setEditorFontSize = useAppStore((s) => s.setEditorFontSize);
   const setStudioEditorDirty = useAppStore((s) => s.setStudioEditorDirty);
+  const editorJumpRequest = useAppStore((s) => s.editorJumpRequest);
+  const clearEditorJumpRequest = useAppStore((s) => s.clearEditorJumpRequest);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const triggerFocusReplan = useAppStore((s) => s.triggerFocusReplan);
 
@@ -209,6 +211,44 @@ export function ProseEditorPane() {
       textareaRef.current.scrollTop = textareaRef.current.scrollHeight;
     }
   }, [isStreaming, streamingBuffer]);
+
+  useEffect(() => {
+    if (!editorJumpRequest || !activeChapter) return;
+    if (editorJumpRequest.chapterId !== activeChapter.id) return;
+    const textarea = textareaRef.current;
+    const rawQuote = editorJumpRequest.quote.trim();
+    clearEditorJumpRequest();
+    if (!textarea || !rawQuote) return;
+    const text = draft;
+    let start = text.indexOf(rawQuote);
+    let len = rawQuote.length;
+    if (start < 0) {
+      const stripped = rawQuote.replace(/^[“「『"']|[”」』"']$/g, '').trim();
+      if (stripped.length >= 2) {
+        start = text.indexOf(stripped);
+        len = stripped.length;
+      }
+    }
+    if (start < 0) {
+      const norm = (s: string) =>
+        s
+          .replace(/[“”「」『』]/g, '"')
+          .replace(/[‘’]/g, "'");
+      const nText = norm(text);
+      const nQuote = norm(rawQuote);
+      start = nText.indexOf(nQuote);
+      len = nQuote.length;
+    }
+    if (start < 0) {
+      pushToast('warn', `未在正文中精确找到引文：“${rawQuote.slice(0, 24)}”`);
+      return;
+    }
+    textarea.focus();
+    textarea.setSelectionRange(start, start + len);
+    const linesBefore = text.slice(0, start).split('\n').length;
+    const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight) || 28;
+    textarea.scrollTop = Math.max(0, (linesBefore - 4) * lineHeight);
+  }, [editorJumpRequest, activeChapter, draft, clearEditorJumpRequest, pushToast]);
 
   const isStreamingRepairWait = Boolean(
     isStreaming && streamingProgress?.isRepairPass && !streamingBuffer

@@ -42,6 +42,24 @@ export interface ResolveReplanOutput {
   updatedChapters: ChapterRecord[];
 }
 
+function computeProposalIndexRange(
+  items: readonly ReplanProposalItem[]
+): { startChapterIndex: number; endChapterIndex: number } {
+  let start = items[0]!.chapterIndex;
+  let end = items[0]!.chapterIndex;
+  for (const item of items) {
+    if (item.chapterIndex < start) {
+      start = item.chapterIndex;
+    }
+    const itemEnd =
+      item.operation === 'merge' ? item.chapterIndex + 1 : item.chapterIndex;
+    if (itemEnd > end) {
+      end = itemEnd;
+    }
+  }
+  return { startChapterIndex: start, endChapterIndex: end };
+}
+
 function parseProposalItems(raw: string): ReplanProposalItem[] {
   const parsed = JSON.parse(raw);
   if (!Array.isArray(parsed)) {
@@ -178,7 +196,7 @@ export class RollingReplanner {
     });
 
     const targetByIndex = new Map(targetChapters.map((ch) => [ch.chapterIndex, ch]));
-    const seenIndices = new Set<number>();
+    const claimedIndices = new Set<number>();
     const skippedChapterIndices: number[] = [];
     const items: ReplanProposalItem[] = [];
 
@@ -188,16 +206,24 @@ export class RollingReplanner {
         skippedChapterIndices.push(rev.chapter_index);
         continue;
       }
-      if (seenIndices.has(rev.chapter_index)) {
+      if (claimedIndices.has(rev.chapter_index)) {
+        skippedChapterIndices.push(rev.chapter_index);
         continue;
       }
-      seenIndices.add(rev.chapter_index);
 
       const operation = rev.operation ?? 'update';
       const nextTitle = rev.title.trim();
       const nextBrief = rev.outline_brief.trim();
+      let mergeTarget: ChapterRecord | undefined;
+
       if (operation === 'split') {
         if (!rev.secondary_title?.trim() || !rev.secondary_outline_brief?.trim()) {
+          skippedChapterIndices.push(rev.chapter_index);
+          continue;
+        }
+      } else if (operation === 'merge') {
+        mergeTarget = targetByIndex.get(rev.chapter_index + 1);
+        if (!mergeTarget || claimedIndices.has(rev.chapter_index + 1)) {
           skippedChapterIndices.push(rev.chapter_index);
           continue;
         }
@@ -207,6 +233,11 @@ export class RollingReplanner {
         nextBrief === target.outlineBrief.trim()
       ) {
         continue;
+      }
+
+      claimedIndices.add(rev.chapter_index);
+      if (mergeTarget) {
+        claimedIndices.add(mergeTarget.chapterIndex);
       }
 
       items.push({
@@ -230,6 +261,13 @@ export class RollingReplanner {
               secondaryForeshadowingActions: rev.secondary_foreshadowing_actions ?? []
             }
           : {}),
+        ...(operation === 'merge' && mergeTarget
+          ? {
+              mergedChapterId: mergeTarget.id,
+              secondaryOriginalTitle: mergeTarget.title,
+              secondaryOriginalOutlineBrief: mergeTarget.outlineBrief
+            }
+          : {}),
         decision: 'pending'
       });
     }
@@ -244,12 +282,13 @@ export class RollingReplanner {
     }
 
     items.sort((a, b) => a.chapterIndex - b.chapterIndex);
+    const range = computeProposalIndexRange(items);
     const proposal = repo.upsertReplanProposal({
       id: randomUUID(),
       volumeId: volume.id,
       triggerChapterIndex,
-      startChapterIndex: items[0]!.chapterIndex,
-      endChapterIndex: items[items.length - 1]!.chapterIndex,
+      startChapterIndex: range.startChapterIndex,
+      endChapterIndex: range.endChapterIndex,
       rationale: response.data.rationale.trim(),
       itemsJson: JSON.stringify(items),
       status: 'pending'
@@ -326,22 +365,40 @@ export class RollingReplanner {
         }
       };
 
-      const shiftVolumeOutlinesAndOtherProposals = (
-        afterChapterIndex: number,
-        insertedEntry: Record<string, unknown>
-      ): void => {
+      const shiftVolumeOutlinesAndOtherProposals = (params: {
+        afterChapterIndex: number;
+        delta: 1 | -1;
+        insertedEntry?: Record<string, unknown>;
+        removedChapterIndex?: number;
+      }): void => {
+        const { afterChapterIndex, delta, insertedEntry, removedChapterIndex } = params;
         const allVols = repo.listVolumes(bookId);
         for (const v of allVols) {
           const { baseOutline, chaptersList } = loadVolumeOutlineChapters(v);
-          let touched = v.id === volume.id;
-          const nextList = chaptersList.map((entry) => {
-            if (typeof entry.chapter_index === 'number' && entry.chapter_index > afterChapterIndex) {
+          let touched =
+            v.id === volume.id &&
+            (Boolean(insertedEntry) || removedChapterIndex !== undefined);
+          const nextList: Array<Record<string, unknown>> = [];
+          for (const entry of chaptersList) {
+            if (
+              removedChapterIndex !== undefined &&
+              v.id === volume.id &&
+              entry.chapter_index === removedChapterIndex
+            ) {
               touched = true;
-              return { ...entry, chapter_index: entry.chapter_index + 1 };
+              continue;
             }
-            return entry;
-          });
-          if (v.id === volume.id) {
+            if (
+              typeof entry.chapter_index === 'number' &&
+              entry.chapter_index > afterChapterIndex
+            ) {
+              touched = true;
+              nextList.push({ ...entry, chapter_index: entry.chapter_index + delta });
+            } else {
+              nextList.push(entry);
+            }
+          }
+          if (v.id === volume.id && insertedEntry) {
             nextList.push(insertedEntry);
           }
           if (touched) {
@@ -358,7 +415,7 @@ export class RollingReplanner {
 
         for (const other of items) {
           if (other.chapterIndex > afterChapterIndex) {
-            other.chapterIndex += 1;
+            other.chapterIndex += delta;
           }
         }
 
@@ -370,16 +427,17 @@ export class RollingReplanner {
           let propChanged = false;
           for (const oi of otherItems) {
             if (oi.chapterIndex > afterChapterIndex) {
-              oi.chapterIndex += 1;
+              oi.chapterIndex += delta;
               propChanged = true;
             }
           }
           if (propChanged) {
             otherItems.sort((a, b) => a.chapterIndex - b.chapterIndex);
+            const otherRange = computeProposalIndexRange(otherItems);
             repo.upsertReplanProposal({
               ...otherProp,
-              startChapterIndex: otherItems[0]!.chapterIndex,
-              endChapterIndex: otherItems[otherItems.length - 1]!.chapterIndex,
+              startChapterIndex: otherRange.startChapterIndex,
+              endChapterIndex: otherRange.endChapterIndex,
               itemsJson: JSON.stringify(otherItems)
             });
           }
@@ -493,13 +551,17 @@ export class RollingReplanner {
           item.decision = 'applied';
           didStructuralShift = true;
 
-          shiftVolumeOutlinesAndOtherProposals(chapter.chapterIndex, {
-            chapter_index: insertedIndex,
-            title: nextTitle,
-            outline_brief: nextBrief,
-            featured_character_names: item.featuredCharacterNames,
-            chapter_hook: item.chapterHook,
-            foreshadowing_actions: item.foreshadowingActions
+          shiftVolumeOutlinesAndOtherProposals({
+            afterChapterIndex: chapter.chapterIndex,
+            delta: 1,
+            insertedEntry: {
+              chapter_index: insertedIndex,
+              title: nextTitle,
+              outline_brief: nextBrief,
+              featured_character_names: item.featuredCharacterNames,
+              chapter_hook: item.chapterHook,
+              foreshadowing_actions: item.foreshadowingActions
+            }
           });
           continue;
         }
@@ -553,13 +615,92 @@ export class RollingReplanner {
             chapter_hook: item.chapterHook,
             foreshadowing_actions: item.foreshadowingActions
           });
-          shiftVolumeOutlinesAndOtherProposals(chapter.chapterIndex, {
-            chapter_index: secondIndex,
-            title: secondTitle,
-            outline_brief: secondBrief,
-            featured_character_names: secondChars,
-            chapter_hook: item.secondaryChapterHook ?? '',
-            foreshadowing_actions: secondActions
+          shiftVolumeOutlinesAndOtherProposals({
+            afterChapterIndex: chapter.chapterIndex,
+            delta: 1,
+            insertedEntry: {
+              chapter_index: secondIndex,
+              title: secondTitle,
+              outline_brief: secondBrief,
+              featured_character_names: secondChars,
+              chapter_hook: item.secondaryChapterHook ?? '',
+              foreshadowing_actions: secondActions
+            }
+          });
+          continue;
+        }
+
+        if (operation === 'merge') {
+          const nextChapter = repo.getChapterByIndex(chapter.chapterIndex + 1);
+          if (!nextChapter || nextChapter.volumeId !== proposal.volumeId) {
+            throw new Error(
+              `第 ${chapter.chapterIndex + 1} 章不存在或不属于当前卷，无法与第 ${chapter.chapterIndex} 章合并。`
+            );
+          }
+          if (item.mergedChapterId && nextChapter.id !== item.mergedChapterId) {
+            throw new Error(
+              `第 ${chapter.chapterIndex + 1} 章在生成提案后已发生变更，无法安全合章，请重新生成滚动重规划提案。`
+            );
+          }
+          if (nextChapter.status !== 'planned' || nextChapter.activeVersionId) {
+            throw new Error(
+              `第 ${nextChapter.chapterIndex} 章已进入写作或定稿阶段（status=${nextChapter.status}），禁止合章。`
+            );
+          }
+          const conflictingApply = orderedDecisions.find(
+            (d) => d.chapterId === nextChapter.id && d.action === 'apply'
+          );
+          if (conflictingApply) {
+            throw new Error(
+              `第 ${chapter.chapterIndex} 章与第 ${nextChapter.chapterIndex} 章存在重叠的修订采纳（合章将移除第 ${nextChapter.chapterIndex} 章），请先忽略其中一项。`
+            );
+          }
+          const hasNextDrift =
+            (item.secondaryOriginalTitle !== undefined &&
+              nextChapter.title.trim() !== item.secondaryOriginalTitle.trim()) ||
+            (item.secondaryOriginalOutlineBrief !== undefined &&
+              nextChapter.outlineBrief.trim() !== item.secondaryOriginalOutlineBrief.trim());
+          if (hasNextDrift && !decision.forceOverwrite) {
+            throw new Error(
+              `待合并的第 ${nextChapter.chapterIndex} 章标题或细纲在生成提案后已被手动修改，为避免覆盖最新修改，请确认差异后选择「覆盖采纳」或「忽略」。`
+            );
+          }
+          assertCanShiftAfter(nextChapter.chapterIndex);
+          if (!repo.deleteChapter) {
+            throw new Error('当前仓储实现不支持删除待合并章节。');
+          }
+
+          const removedIndex = nextChapter.chapterIndex;
+          const updatedMerged = repo.updateChapter(chapter.id, {
+            title: nextTitle,
+            outlineBrief: nextBrief,
+            chapterHook: item.chapterHook ?? '',
+            featuredCharactersJson: JSON.stringify(item.featuredCharacterNames ?? []),
+            foreshadowingActionsJson: JSON.stringify(item.foreshadowingActions ?? []),
+            beatsJson: '[]'
+          });
+          repo.deleteChapter(nextChapter.id);
+          repo.shiftChapterIndicesAfter!(bookId, removedIndex, -1);
+
+          updatedChapters.push(updatedMerged);
+          item.proposedTitle = nextTitle;
+          item.proposedOutlineBrief = nextBrief;
+          item.mergedChapterId = nextChapter.id;
+          item.decision = 'applied';
+          didStructuralShift = true;
+
+          upsertVolumeArcEntry({
+            chapter_index: chapter.chapterIndex,
+            title: nextTitle,
+            outline_brief: nextBrief,
+            featured_character_names: item.featuredCharacterNames,
+            chapter_hook: item.chapterHook,
+            foreshadowing_actions: item.foreshadowingActions
+          });
+          shiftVolumeOutlinesAndOtherProposals({
+            afterChapterIndex: removedIndex,
+            delta: -1,
+            removedChapterIndex: removedIndex
           });
           continue;
         }
@@ -594,10 +735,7 @@ export class RollingReplanner {
       const savedProposal = repo.upsertReplanProposal({
         ...proposal,
         ...(didStructuralShift && sortedItems.length > 0
-          ? {
-              startChapterIndex: sortedItems[0]!.chapterIndex,
-              endChapterIndex: sortedItems[sortedItems.length - 1]!.chapterIndex
-            }
+          ? computeProposalIndexRange(sortedItems)
           : {}),
         itemsJson: JSON.stringify(sortedItems),
         status: nextStatus

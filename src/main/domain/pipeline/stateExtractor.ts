@@ -4,7 +4,8 @@ import type {
   LlmClientPort,
   LoreSimilarityMatch,
   LoreSimilarityPort,
-  MemoryChunkBuilderPort
+  MemoryChunkBuilderPort,
+  PromptTemplateResolverPort
 } from '@main/domain/ports';
 import {
   buildHierarchicalSummarizerPrompt,
@@ -203,6 +204,7 @@ export class StateExtractor {
       characterStateService?: CharacterStateService;
       chunkBuilder?: MemoryChunkBuilderPort | null;
       loreSimilarity?: LoreSimilarityPort | null;
+      promptResolver?: PromptTemplateResolverPort | null;
       sleep?: SleepFn;
     } = {}
   ) {
@@ -250,13 +252,22 @@ export class StateExtractor {
       input.finalProse
     );
 
+    const extractOverride = this.options.promptResolver?.resolve(
+      'post_chapter_state_extractor'
+    );
     const extractPrompt = buildStateExtractorPrompt({
       chapterIndex: input.chapter.chapterIndex,
       characterIdNameMap: charMapText,
       openForeshadowingIdMap: foreshadowMapText,
       preChapterSnapshotsSummary: snapshotSummaryText,
       existingLoreSummary,
-      finalChapterProse: input.finalProse
+      finalChapterProse: input.finalProse,
+      ...(extractOverride
+        ? {
+            systemTemplateOverride: extractOverride.systemTemplate,
+            userTemplateOverride: extractOverride.userTemplate
+          }
+        : {})
     });
 
     // 1. Async LLM extraction (strictly BEFORE opening synchronous SQLite transaction)

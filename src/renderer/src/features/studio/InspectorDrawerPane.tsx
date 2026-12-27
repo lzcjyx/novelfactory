@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Crosshair,
   Eye,
   RotateCw,
   ShieldAlert,
-  ShieldCheck
+  ShieldCheck,
+  Wand2
 } from 'lucide-react';
-import type { CriticReport } from '@shared/contracts/pipeline';
-import type { ContextManifest } from '@shared/types/domain';
+import type { CriticIssue, CriticReport } from '@shared/contracts/pipeline';
+import type { BetaReaderReport, ContextManifest } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
@@ -26,6 +28,7 @@ function safeParseJson<T>(raw: string | null | undefined): T | null {
 
 export function InspectorDrawerPane() {
   const pushToast = useAppStore((s) => s.pushToast);
+  const requestEditorJump = useAppStore((s) => s.requestEditorJump);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
   const pipelineRuns = useWorkspaceStore((s) => s.bookState?.pipelineRuns ?? []);
@@ -46,9 +49,65 @@ export function InspectorDrawerPane() {
   );
 
   const criticReport = useMemo(
-    () => safeParseJson<CriticReport>(activeVersion?.criticReportJson),
+    () =>
+      safeParseJson<CriticReport & { betaReaderReport?: BetaReaderReport | null }>(
+        activeVersion?.criticReportJson
+      ),
     [activeVersion?.criticReportJson]
   );
+
+  const handlePatchSingleIssue = async (issue: CriticIssue) => {
+    if (!bookId || !activeChapter || !activeVersion) return;
+    const content = activeVersion.contentMd;
+    const rawQuote = issue.quote.trim();
+    if (!rawQuote || rawQuote.startsWith('（全章')) {
+      pushToast('warn', '该问题属于全章级意见，请使用底部「定向返修」。');
+      return;
+    }
+    let idx = content.indexOf(rawQuote);
+    let len = rawQuote.length;
+    if (idx < 0) {
+      const stripped = rawQuote.replace(/^[“「『"']|[”」』"']$/g, '').trim();
+      if (stripped.length >= 2) {
+        idx = content.indexOf(stripped);
+        len = stripped.length;
+      }
+    }
+    if (idx < 0) {
+      pushToast('warn', '未能在正文中精准定位该原句，可先点击「定位」或手动选中划词重写。');
+      return;
+    }
+    setIsBusy(true);
+    try {
+      const selectedText = content.slice(idx, idx + len);
+      const res = await getApi().partialRewrite({
+        bookId,
+        chapterId: activeChapter.id,
+        fullContentMd: content,
+        selectedText,
+        selectionStart: idx,
+        selectionEnd: idx + len,
+        mode: 'rewrite',
+        instruction: issue.fix_instruction || issue.explanation
+      });
+      const nextContent =
+        content.slice(0, idx) + res.rewrittenText + content.slice(idx + len);
+      await getApi().saveHumanEdit({
+        bookId,
+        chapterId: activeChapter.id,
+        contentMd: nextContent,
+        source: 'partial_regen',
+        modelUsed: res.modelUsed,
+        tokenUsage: res.usage
+      });
+      await Promise.all([refreshChapterDetail(activeChapter.id), refreshActiveBook()]);
+      pushToast('ok', `已完成单条定点修补并存为新版本（$${res.costUsd.toFixed(4)}）`);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
 
   if (!bookId) {
     return null;
@@ -475,10 +534,92 @@ export function InspectorDrawerPane() {
                     <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                       修复：{issue.fix_instruction}
                     </p>
+                    {issue.quote && !issue.quote.startsWith('（全章') && (
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            activeChapter && requestEditorJump(activeChapter.id, issue.quote)
+                          }
+                          data-testid={`critic-locate-issue-${idx}`}
+                          className="nf-btn-ghost inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px]"
+                        >
+                          <Crosshair size={10.5} />
+                          定位
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handlePatchSingleIssue(issue)}
+                          data-testid={`critic-patch-issue-${idx}`}
+                          className="nf-btn-secondary inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px]"
+                        >
+                          <Wand2 size={10.5} />
+                          单条修补
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))
               )}
             </section>
+
+            {/* Beta Reader Commercial Retention Panel */}
+            {criticReport.betaReaderReport && (
+              <section
+                className="space-y-2.5 border-t pt-4"
+                style={{ borderColor: 'var(--border-subtle)' }}
+                data-testid="beta-reader-report-panel"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h4
+                    className="text-[10.5px] font-medium uppercase tracking-wider"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Beta Reader 追读力
+                  </h4>
+                  <Badge
+                    tone={
+                      criticReport.betaReaderReport.drop_off_risk === 'low'
+                        ? 'ok'
+                        : criticReport.betaReaderReport.drop_off_risk === 'medium'
+                          ? 'warn'
+                          : 'danger'
+                    }
+                    dot
+                  >
+                    {criticReport.betaReaderReport.total_score} 分 · 弃读风险{' '}
+                    {criticReport.betaReaderReport.drop_off_risk}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[10.5px]">
+                  {[
+                    ['开篇抓力', criticReport.betaReaderReport.dimension_scores.opening_grip],
+                    ['期待拉扯', criticReport.betaReaderReport.dimension_scores.anticipation_tension],
+                    ['爽点密度', criticReport.betaReaderReport.dimension_scores.payoff_density],
+                    ['章末钩子', criticReport.betaReaderReport.dimension_scores.hook_strength]
+                  ].map(([label, val]) => (
+                    <div key={String(label)} className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
+                      <span className="font-mono-data">{val}/25</span>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  {criticReport.betaReaderReport.reader_verdict}
+                </p>
+                {criticReport.betaReaderReport.suggestions.length > 0 && (
+                  <ul
+                    className="list-disc space-y-1 pl-4 text-[10.5px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {criticReport.betaReaderReport.suggestions.map((sug, i) => (
+                      <li key={i}>{sug}</li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
 
             {/* Manual Override / Repair Actions */}
             <section

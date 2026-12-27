@@ -19,6 +19,10 @@ import type {
   ModelBinding,
   ModelPricing,
   PipelineRunRecord,
+  PromptPresetId,
+  PromptTemplateHistoryRecord,
+  PromptTemplateKey,
+  PromptTemplateRecord,
   ProviderModelInfo,
   ProviderProfileMeta,
   ProviderType,
@@ -26,6 +30,7 @@ import type {
   ReplanProposalStatus,
   RetrievalMode,
   RollbackReport,
+  SamplingOptions,
   StyleSampleRecord,
   ThinkingOptions,
   TimelineEventRecord,
@@ -100,6 +105,8 @@ export interface LlmBaseRequest {
   temperature?: number;
   maxOutputTokens?: number;
   thinking?: ThinkingOptions;
+  enableCacheControl?: boolean;
+  samplingOptions?: SamplingOptions;
   abortSignal?: AbortSignal;
   metadata?: {
     bookId?: string;
@@ -258,6 +265,23 @@ export interface GlobalRepositoryPort extends UsageRecorderPort, PricingLookupPo
 
   listUsageLogs(limit?: number): UsageLogRecord[];
   getUsageSummary(filter?: { bookId?: string; sinceMs?: number }): UsageSummary;
+
+  listPromptTemplates?(): PromptTemplateRecord[];
+  getPromptTemplate?(promptKey: PromptTemplateKey): PromptTemplateRecord | null;
+  savePromptTemplate?(input: {
+    promptKey: PromptTemplateKey;
+    presetId: PromptPresetId;
+    systemTemplate: string;
+    userTemplate: string;
+    note?: string;
+  }): PromptTemplateRecord;
+  deletePromptTemplate?(promptKey: PromptTemplateKey): number;
+  listPromptTemplateHistory?(
+    promptKey: PromptTemplateKey
+  ): PromptTemplateHistoryRecord[];
+  getPromptTemplateHistoryById?(
+    historyId: string
+  ): PromptTemplateHistoryRecord | null;
 }
 
 export interface BookRepositoryPort {
@@ -304,6 +328,7 @@ export interface BookRepositoryPort {
     >
   ): ChapterRecord;
   updateChapterStatus(chapterId: string, status: ChapterStatus): void;
+  deleteChapter?(chapterId: string): number;
   shiftChapterIndicesAfter?(
     bookId: string,
     afterChapterIndex: number,
@@ -429,6 +454,23 @@ export interface BookRepositoryPort {
     sample: Omit<StyleSampleRecord, 'createdAt' | 'updatedAt'>
   ): StyleSampleRecord;
   deleteStyleSample?(sampleId: string): number;
+
+  listPromptOverrides?(): PromptTemplateRecord[];
+  getPromptOverride?(promptKey: PromptTemplateKey): PromptTemplateRecord | null;
+  savePromptOverride?(input: {
+    promptKey: PromptTemplateKey;
+    presetId: PromptPresetId;
+    systemTemplate: string;
+    userTemplate: string;
+    note?: string;
+  }): PromptTemplateRecord;
+  deletePromptOverride?(promptKey: PromptTemplateKey): number;
+  listPromptOverrideHistory?(
+    promptKey: PromptTemplateKey
+  ): PromptTemplateHistoryRecord[];
+  getPromptOverrideHistoryById?(
+    historyId: string
+  ): PromptTemplateHistoryRecord | null;
 }
 
 export interface LlmClientPort {
@@ -469,6 +511,30 @@ export interface EmbeddingClientPort {
     taskType: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY',
     abortSignal?: AbortSignal
   ): Promise<Float32Array[]>;
+}
+
+export interface RerankResultItem {
+  index: number;
+  relevanceScore: number;
+}
+
+export interface RerankerClientPort {
+  readonly model: string;
+  rerank(
+    query: string,
+    documents: string[],
+    topN: number,
+    abortSignal?: AbortSignal
+  ): Promise<RerankResultItem[]>;
+}
+
+export interface PromptTemplateResolverPort {
+  resolve(promptKey: PromptTemplateKey): {
+    systemTemplate: string;
+    userTemplate: string;
+    presetId: PromptPresetId;
+    scope: 'builtin' | 'global' | 'book';
+  } | null;
 }
 
 export interface MemoryRetrievalQuery {

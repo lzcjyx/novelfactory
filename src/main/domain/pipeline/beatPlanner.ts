@@ -1,4 +1,4 @@
-import type { LlmClientPort } from '@main/domain/ports';
+import type { LlmClientPort, PromptTemplateResolverPort } from '@main/domain/ports';
 import { LONG_CHAPTER_WORD_THRESHOLD } from '@shared/presets/genres';
 import {
   BeatPlanResultSchema,
@@ -97,9 +97,13 @@ export function rebalanceBeatTargetWords(
 }
 
 export class BeatPlanner {
-  constructor(private readonly llm: LlmClientPort) {}
+  constructor(
+    private readonly llm: LlmClientPort,
+    private readonly options: { promptResolver?: PromptTemplateResolverPort | null } = {}
+  ) {}
 
   async plan(input: BeatPlannerInput): Promise<BeatPlannerOutput> {
+    const override = this.options.promptResolver?.resolve('chapter_beat_planner');
     const prompt = buildBeatPlannerPrompt({
       genrePreset: input.book.genrePreset,
       prevChapterIndex: Math.max(0, input.chapter.chapterIndex - 1),
@@ -113,7 +117,13 @@ export class BeatPlanner {
       foreshadowingActions: input.chapterArcMeta?.foreshadowingActions,
       targetChapterWords: input.book.targetChapterWords,
       featuredCharacterSnapshots: input.featuredCharacterSnapshots,
-      triggeredLoreCompact: input.triggeredLoreCompact
+      triggeredLoreCompact: input.triggeredLoreCompact,
+      ...(override
+        ? {
+            systemTemplateOverride: override.systemTemplate,
+            userTemplateOverride: override.userTemplate
+          }
+        : {})
     });
 
     const response = await this.llm.generateStructuredJsonForRole('planner', {

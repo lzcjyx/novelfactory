@@ -3,11 +3,15 @@ export {
   type RenderedPromptPair
 } from './templateRenderer';
 export {
+  BETA_READER_SYSTEM,
+  BETA_READER_USER,
   buildArchitectBlueprintPrompt,
   buildBeatExpansionPrompt,
   buildBeatPlannerPrompt,
+  buildBetaReaderPrompt,
   buildCriticPrompt,
   buildCriticRepairPrompt,
+  buildGoldenThreeDirective,
   buildHierarchicalSummarizerPrompt,
   buildProseWriterPrompt,
   buildReverseImportPrompt,
@@ -20,6 +24,7 @@ export {
   type ArchitectBlueprintPromptVars,
   type BeatExpansionPromptVars,
   type BeatPlannerPromptVars,
+  type BetaReaderPromptVars,
   type CriticPromptVars,
   type CriticRepairPromptVars,
   type HierarchicalSummarizerPromptVars,
@@ -30,3 +35,16 @@ export {
   type TargetedPatchRepairPromptVars,
   type VolumeChapterArcsPromptVars
 } from './novelPrompts';
+export {
+  BUILTIN_PROMPT_DEFINITIONS,
+  PROMPT_KEY_ORDER,
+  PROMPT_PRESET_LIST,
+  PROMPT_PRESETS,
+  buildBuiltinRecord,
+  buildPresetTemplate,
+  buildPromptLibraryViews,
+  extractTemplateVariables,
+  validatePromptTemplate,
+  type BuiltinPromptDefinition,
+  type PromptPresetDefinition
+} from './promptLibrary';

@@ -1,6 +1,6 @@
 {
   "name": "ai-novel-factory",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "private": true,
   "description": "AI小说工厂 (AI Novel Factory) - 本地优先长篇小说创作桌面工作台",
   "author": "AI Novel Factory",
@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "eval": "node tests/eval/bootstrap.mjs",
     "dist:dir": "npm run build && electron-builder --dir",
     "dist:win": "npm run build && electron-builder --win"
   },

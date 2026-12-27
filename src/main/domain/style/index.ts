@@ -11,3 +11,9 @@ export {
   stripQuotedDialogue,
   type StyleGuardInput
 } from './styleGuard';
+export {
+  buildStyleAuditV2Report,
+  computeStyleFingerprint,
+  scanCrossChapterMotifs,
+  type StyleAuditChapterInput
+} from './styleGuardV2';

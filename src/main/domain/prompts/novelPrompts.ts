@@ -50,7 +50,7 @@ export function formatSceneBeats(beats: readonly SceneBeat[]): string {
 // Prompt 1: architect_world_and_master_outline
 // =============================================================================
 
-const P1_SYSTEM = `你是一位拥有二十年长篇商业连载经验的总策划与世界观架构师，精通十万至百万字级长篇小说的宏观结构设计、世界规则自洽性与长线节奏控制。
+export const P1_SYSTEM = `你是一位拥有二十年长篇商业连载经验的总策划与世界观架构师，精通十万至百万字级长篇小说的宏观结构设计、世界规则自洽性与长线节奏控制。
 
 你的任务是根据作者提供的核心创意、体裁预设与篇幅目标，构建一份“绝对严密、绝不自相矛盾、支持多卷长线演进”的世界观硬规则基座与全书分卷总纲。
 
@@ -60,7 +60,7 @@ const P1_SYSTEM = `你是一位拥有二十年长篇商业连载经验的总策�
 3. 阶段性高潮闭环：全书按卷/副本推进，每一卷必须有独立的核心矛盾、阶段性胜利或代价、以及向下一卷自然过渡的引力钩子（不可生硬换地图）。
 4. 严格以合法 JSON 对象输出，不要输出任何 Markdown 围栏之外的多余解释。`;
 
-const P1_USER = `【创作参数】
+export const P1_USER = `【创作参数】
 - 书名意向：{{book_title}}
 - 体裁预设：{{genre_preset}}
 - 叙事视角：{{pov_mode}}
@@ -122,12 +122,15 @@ export interface ArchitectBlueprintPromptVars {
 }
 
 export function buildArchitectBlueprintPrompt(
-  vars: ArchitectBlueprintPromptVars
+  vars: ArchitectBlueprintPromptVars & {
+    systemTemplateOverride?: string;
+    userTemplateOverride?: string;
+  }
 ): RenderedPromptPair {
   return {
     promptId: 'architect_world_and_master_outline',
-    systemPrompt: P1_SYSTEM,
-    userPrompt: renderPromptTemplate(P1_USER, {
+    systemPrompt: vars.systemTemplateOverride ?? P1_SYSTEM,
+    userPrompt: renderPromptTemplate(vars.userTemplateOverride ?? P1_USER, {
       book_title: vars.bookTitle,
       genre_preset: formatGenreLabel(vars.genrePreset),
       pov_mode: formatPovLabel(vars.povMode),
@@ -143,7 +146,7 @@ export function buildArchitectBlueprintPrompt(
 // Prompt 2: architect_volume_and_chapter_arcs
 // =============================================================================
 
-const P2_SYSTEM = `你是一位擅长掌控连载节奏与伏笔布局的资深长篇大纲师。
+export const P2_SYSTEM = `你是一位擅长掌控连载节奏与伏笔布局的资深长篇大纲师。
 你的任务是将当前卷的宏观目标拆解为连续、因果咬合、张弛有度的单章细纲序列，确保故事线如水流般自然推进，绝不出现“突兀转场”或“强行降智”。
 
 设计铁律：
@@ -152,7 +155,7 @@ const P2_SYSTEM = `你是一位擅长掌控连载节奏与伏笔布局的资深�
 3. 伏笔账本意识：主动利用传入的“未回收伏笔清单”，在合理时机给出线索推进（hint）或彻底回收（resolve）。
 4. 仅输出合法 JSON 对象。`;
 
-const P2_USER = `【全书体裁与总纲硬规则】
+export const P2_USER = `【全书体裁与总纲硬规则】
 - 体裁预设：{{genre_preset}}
 {{master_outline_compact}}
 {{world_rules_compact}}
@@ -224,7 +227,10 @@ export interface VolumeChapterArcsPromptVars {
 }
 
 export function buildVolumeChapterArcsPrompt(
-  vars: VolumeChapterArcsPromptVars
+  vars: VolumeChapterArcsPromptVars & {
+    systemTemplateOverride?: string;
+    userTemplateOverride?: string;
+  }
 ): RenderedPromptPair {
   const outlineBriefGuidance =
     vars.targetChapterWords >= 5000
@@ -233,8 +239,8 @@ export function buildVolumeChapterArcsPrompt(
 
   return {
     promptId: 'architect_volume_and_chapter_arcs',
-    systemPrompt: P2_SYSTEM,
-    userPrompt: renderPromptTemplate(P2_USER, {
+    systemPrompt: vars.systemTemplateOverride ?? P2_SYSTEM,
+    userPrompt: renderPromptTemplate(vars.userTemplateOverride ?? P2_USER, {
       genre_preset: formatGenreLabel(vars.genrePreset),
       master_outline_compact: vars.masterOutlineCompact?.trim() || '（暂无额外全书主线摘要）',
       world_rules_compact: vars.worldRulesCompact || '（暂无额外硬规则）',
@@ -267,7 +273,7 @@ export function buildVolumeChapterArcsPrompt(
 // Prompt 3: chapter_beat_planner
 // =============================================================================
 
-const P3_SYSTEM = `你是小说工厂的“分镜导演与逻辑守卫”。你的职责是在写手下笔前，把单章细纲拆解为结构扎实、可直接支撑目标字数的高密度场景节拍（Scene Beats），同时审查前后衔接是否自然。
+export const P3_SYSTEM = `你是小说工厂的“分镜导演与逻辑守卫”。你的职责是在写手下笔前，把单章细纲拆解为结构扎实、可直接支撑目标字数的高密度场景节拍（Scene Beats），同时审查前后衔接是否自然。
 
 重点审查四件事：
 1. 【衔接检查】对比上一章末尾最后 1000-1500 字的状态（地点、时间、人物伤势/情绪），若细纲跳步过大，必须在第 1 个 Beat 设计自然过渡桥段，严禁硬切失忆。
@@ -277,7 +283,7 @@ const P3_SYSTEM = `你是小说工厂的“分镜导演与逻辑守卫”。你�
 
 仅输出合法 JSON 对象。`;
 
-const P3_USER = `【体裁与节奏要点】
+export const P3_USER = `【体裁与节奏要点】
 {{genre_preset}}
 
 【上一章末尾状态与尾段原文（第 {{prev_chapter_index}} 章）】
@@ -333,7 +339,10 @@ export interface BeatPlannerPromptVars {
 }
 
 export function buildBeatPlannerPrompt(
-  vars: BeatPlannerPromptVars
+  vars: BeatPlannerPromptVars & {
+    systemTemplateOverride?: string;
+    userTemplateOverride?: string;
+  }
 ): RenderedPromptPair {
   const safeTarget = Math.max(300, vars.targetChapterWords);
   const recommendedBeatCount =
@@ -377,10 +386,7 @@ export function buildBeatPlannerPrompt(
     arcMetaLines.push(`- 本章计划伏笔动作（请分配进具体节拍）：${items.join('；')}`);
   }
 
-  return {
-    promptId: 'chapter_beat_planner',
-    systemPrompt: P3_SYSTEM,
-    userPrompt: renderPromptTemplate(P3_USER, {
+  const renderedUser = renderPromptTemplate(vars.userTemplateOverride ?? P3_USER, {
       genre_preset: formatGenreLabel(vars.genrePreset),
       prev_chapter_index: vars.prevChapterIndex,
       prev_chapter_tail_prose:
@@ -400,7 +406,15 @@ export function buildBeatPlannerPrompt(
         vars.featuredCharacterSnapshots || '（暂无指定出场角色快照）',
       triggered_lore_compact:
         vars.triggeredLoreCompact || '（暂无触发额外世界书）'
-    })
+    });
+
+  return {
+    promptId: 'chapter_beat_planner',
+    systemPrompt: vars.systemTemplateOverride ?? P3_SYSTEM,
+    userPrompt:
+      vars.chapterIndex <= 3
+        ? `${buildGoldenThreeDirective(vars.chapterIndex)}\n\n${renderedUser}`
+        : renderedUser
   };
 }
 
@@ -408,7 +422,7 @@ export function buildBeatPlannerPrompt(
 // Prompt 4: prose_scene_writer (+ Critic Repair Builder)
 // =============================================================================
 
-const P4_SYSTEM = `你是一位功底深厚的长篇小说执笔作家。现在进入严格的正文创作模式，请沉浸到叙事世界中，写出具有画面感、生活质感、情绪张力与人类作者呼吸感的章节正文。
+export const P4_SYSTEM = `你是一位功底深厚的长篇小说执笔作家。现在进入严格的正文创作模式，请沉浸到叙事世界中，写出具有画面感、生活质感、情绪张力与人类作者呼吸感的章节正文。
 
 【硬性创作纪律】
 1. 视角铁律：严格遵守指定叙事视角（{{pov_mode}}）。若是“第三人称限制视角”，严禁出现视角人物无法感知的他人内心独白或跨空间全知上帝视角吐槽。
@@ -419,7 +433,7 @@ const P4_SYSTEM = `你是一位功底深厚的长篇小说执笔作家。现在�
 5. 句式去模板化：避免连续三段使用相同主语开头，避免滥用“仿佛/宛如/不禁/嘴角勾起/眼神微眯/空气凝固”等廉价修饰。
 6. 严守节拍与字数：自然完整地展开所有场景，严格遵守下方指定的目标字数区间，严禁压缩概括成大纲腔或提前收束。篇幅展开必须依靠真实戏剧内容（多轮带潜台词的人物对话、具体肢体动作与环境交互、战术/线索/情绪的层层博弈、空间光影气味等感官锚点），严禁靠重复抒情、空洞哲理或堆砌形容词注水。直接输出章节正文文本，不要输出“好的”、“以下是正文”等元话语，也不要输出节拍编号或小标题。`;
 
-const P4_USER = `【本章激活的世界书设定】
+export const P4_USER = `【本章激活的世界书设定】
 {{p2_triggered_lore}}
 
 【出场角色人设底色、对白声线与当前章节快照】
@@ -460,25 +474,59 @@ export interface ProseWriterPromptVars {
   humanFeedback?: string;
 }
 
-export function buildProseWriterPrompt(
-  vars: ProseWriterPromptVars
-): RenderedPromptPair {
+function buildProseWriterSystemPrompt(vars: {
+  povMode: PovMode;
+  bannedPhrasesList: string;
+  styleFewShotSamples?: string;
+  p0WorldRules?: string;
+  systemTemplateOverride?: string;
+}): string {
   // Keep book-invariant rules, style samples, and constant world rules in systemPrompt
-  // so every beat and consecutive chapter shares a byte-identical prefix for Prompt Caching.
+  // so initial draft, beat expansion, and targeted patch share a byte-identical prefix.
   const systemParts = [
-    renderPromptTemplate(P4_SYSTEM, {
+    renderPromptTemplate(vars.systemTemplateOverride ?? P4_SYSTEM, {
       pov_mode: formatPovLabel(vars.povMode),
       banned_phrases_list: vars.bannedPhrasesList || '（无）'
     }),
-    vars.styleFewShotSamples.trim()
+    vars.styleFewShotSamples?.trim()
       ? `【文风标杆样章（请学习其句式节奏、用词质感与对话颗粒度，切勿照抄内容）】\n${vars.styleFewShotSamples.trim()}`
       : null,
-    vars.p0WorldRules.trim()
+    vars.p0WorldRules?.trim()
       ? `【世界底层铁律与常驻设定（稳定基准）】\n${vars.p0WorldRules.trim()}`
       : null
   ].filter(Boolean);
+  return systemParts.join('\n\n');
+}
 
-  let userPrompt = renderPromptTemplate(P4_USER, {
+/**
+ * Injected into userPrompt (never systemPrompt) so chapters 1–3 receive stronger
+ * retention/opening-hook guidance without breaking byte-identical Prompt Caching prefixes.
+ */
+export function buildGoldenThreeDirective(chapterIndex: number): string {
+  if (chapterIndex === 1) {
+    return '【黄金三章 · 第1章开篇纪律】前 300 字必须直接落入具象处境、反常细节或紧迫冲突，禁止冗长背景说明与世界观灌水；中段迅速展示主角鲜明性格底色与差异化卖点；章末必须留下强烈生存/悬念钩子。';
+  }
+  if (chapterIndex === 2) {
+    return '【黄金三章 · 第2章压迫升级纪律】严禁平铺松懈过渡，须立刻兑现第 1 章钩子并抬高阻力与代价，强化核心角色间的信息差拉扯与利益冲突，让读者清晰看见破局期望。';
+  }
+  return '【黄金三章 · 第3章留存兑现纪律】必须完成首个阶段性小反转/爽点或关键真相破口，给读者明确的正反馈回报，同时顺势撬动更大的主线冲突悬念，拉高追读欲。';
+}
+
+export function buildProseWriterPrompt(
+  vars: ProseWriterPromptVars & {
+    systemTemplateOverride?: string;
+    userTemplateOverride?: string;
+  }
+): RenderedPromptPair {
+  const systemPrompt = buildProseWriterSystemPrompt({
+    povMode: vars.povMode,
+    bannedPhrasesList: vars.bannedPhrasesList,
+    styleFewShotSamples: vars.styleFewShotSamples,
+    p0WorldRules: vars.p0WorldRules,
+    systemTemplateOverride: vars.systemTemplateOverride
+  });
+
+  let userPrompt = renderPromptTemplate(vars.userTemplateOverride ?? P4_USER, {
     p2_triggered_lore: vars.p2TriggeredLore,
     p1_character_cards_and_snapshots: vars.p1CharacterCardsAndSnapshots,
     p2_rolling_summaries: vars.p2RollingSummaries,
@@ -492,6 +540,10 @@ export function buildProseWriterPrompt(
     chapter_beats_formatted: vars.chapterBeatsFormatted
   });
 
+  if (vars.chapterIndex <= 3) {
+    userPrompt = `${buildGoldenThreeDirective(vars.chapterIndex)}\n\n${userPrompt}`;
+  }
+
   if (vars.dynamicStyleSamples?.trim()) {
     userPrompt = `【本章场景动态文风参考（按当前节拍题材匹配，仅学习节奏与画面颗粒度）】\n${vars.dynamicStyleSamples.trim()}\n\n${userPrompt}`;
   }
@@ -502,7 +554,7 @@ export function buildProseWriterPrompt(
 
   return {
     promptId: 'prose_scene_writer',
-    systemPrompt: systemParts.join('\n\n'),
+    systemPrompt,
     userPrompt
   };
 }
@@ -510,6 +562,9 @@ export function buildProseWriterPrompt(
 export interface BeatExpansionPromptVars {
   povMode: PovMode;
   bannedPhrasesList: string;
+  styleFewShotSamples?: string;
+  p0WorldRules?: string;
+  systemTemplateOverride?: string;
   chapterIndex: number;
   chapterTitle: string;
   beatFormatted: string;
@@ -558,11 +613,12 @@ export function buildBeatExpansionPrompt(
 
   return {
     promptId: 'prose_beat_expand',
-    systemPrompt: renderPromptTemplate(P4_SYSTEM, {
-      pov_mode: formatPovLabel(vars.povMode),
-      banned_phrases_list: vars.bannedPhrasesList || '（无）',
-      min_words: vars.minWords,
-      max_words: vars.maxWords
+    systemPrompt: buildProseWriterSystemPrompt({
+      povMode: vars.povMode,
+      bannedPhrasesList: vars.bannedPhrasesList,
+      styleFewShotSamples: vars.styleFewShotSamples,
+      p0WorldRules: vars.p0WorldRules,
+      systemTemplateOverride: vars.systemTemplateOverride
     }),
     userPrompt: userParts.join('\n\n')
   };
@@ -644,6 +700,9 @@ export function buildCriticRepairPrompt(
 export interface TargetedPatchRepairPromptVars {
   povMode: PovMode;
   bannedPhrasesList: string;
+  styleFewShotSamples?: string;
+  p0WorldRules?: string;
+  systemTemplateOverride?: string;
   chapterIndex: number;
   chapterTitle: string;
   hunkIndex: number;
@@ -706,11 +765,12 @@ export function buildTargetedPatchRepairPrompt(
 
   return {
     promptId: 'prose_scene_writer_targeted_patch',
-    systemPrompt: renderPromptTemplate(P4_SYSTEM, {
-      pov_mode: formatPovLabel(vars.povMode),
-      banned_phrases_list: vars.bannedPhrasesList || '（无）',
-      min_words: vars.minWords,
-      max_words: vars.maxWords
+    systemPrompt: buildProseWriterSystemPrompt({
+      povMode: vars.povMode,
+      bannedPhrasesList: vars.bannedPhrasesList,
+      styleFewShotSamples: vars.styleFewShotSamples,
+      p0WorldRules: vars.p0WorldRules,
+      systemTemplateOverride: vars.systemTemplateOverride
     }),
     userPrompt: userParts.join('\n\n')
   };
@@ -720,7 +780,7 @@ export function buildTargetedPatchRepairPrompt(
 // Prompt 5: consistency_and_style_critic
 // =============================================================================
 
-const P5_SYSTEM = `你是一位冷酷、毒舌、对细节极其敏感的资深出版总编与设定审计员。
+export const P5_SYSTEM = `你是一位冷酷、毒舌、对细节极其敏感的资深出版总编与设定审计员。
 你的职责不是夸奖 AI，而是竭尽全力找出待审章节正文中的逻辑硬伤、吃书错误、人物 OOC（人设崩塌/信息差穿帮）、强行推进问题以及廉价“AI味”套话。
 
 评分维度（满分 100 分）：
@@ -732,7 +792,7 @@ const P5_SYSTEM = `你是一位冷酷、毒舌、对细节极其敏感的资深�
 触发阻塞条件：只要存在任意 \`severity === "critical"\` 的设定硬伤/穿帮，或总分低于下方用户消息给出的通过阈值，passed 必须为 false。
 仅输出合法 JSON 对象。`;
 
-const P5_USER = `【本次质检通过阈值】总分 >= {{pass_threshold}} 分（且无 critical 硬伤）
+export const P5_USER = `【本次质检通过阈值】总分 >= {{pass_threshold}} 分（且无 critical 硬伤）
 
 【参考事实基准】
 1. 叙事视角要求：{{pov_mode}}
@@ -790,11 +850,16 @@ export interface CriticPromptVars {
   draftProse: string;
 }
 
-export function buildCriticPrompt(vars: CriticPromptVars): RenderedPromptPair {
+export function buildCriticPrompt(
+  vars: CriticPromptVars & {
+    systemTemplateOverride?: string;
+    userTemplateOverride?: string;
+  }
+): RenderedPromptPair {
   return {
     promptId: 'consistency_and_style_critic',
-    systemPrompt: P5_SYSTEM,
-    userPrompt: renderPromptTemplate(P5_USER, {
+    systemPrompt: vars.systemTemplateOverride ?? P5_SYSTEM,
+    userPrompt: renderPromptTemplate(vars.userTemplateOverride ?? P5_USER, {
       pass_threshold: vars.passThreshold,
       pov_mode: formatPovLabel(vars.povMode),
       world_and_lore_facts: vars.worldAndLoreFacts || '（暂无额外世界设定）',
@@ -814,7 +879,7 @@ export function buildCriticPrompt(vars: CriticPromptVars): RenderedPromptPair {
 // Prompt 6: post_chapter_state_extractor
 // =============================================================================
 
-const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读下方已通过审校的章节正文，精确提取本章节实际发生的【增量状态变化】。
+export const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读下方已通过审校的章节正文，精确提取本章节实际发生的【增量状态变化】。
 
 严格遵守以下抽取纪律：
 1. 绝对忠实于原文：只抽取正文中明确发生或确认的变动，严禁臆测脑补未写入正文的后续发展。
@@ -827,7 +892,7 @@ const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请阅读�
    - 若本章揭示了【已有正式世界书词条】（带有 \`[id=...]\` 标记）的新规则、新代价、新历史、新别名或关键补充细节，请写入 \`update_lore_candidates\`（引用精确 \`target_lore_id\`，同样进入人工审核区，切勿重复旧内容）。
 7. 仅输出合法 JSON 对象。`;
 
-const P6_USER = `【已知角色ID与姓名映射】
+export const P6_USER = `【已知角色ID与姓名映射】
 {{character_id_name_map}}
 
 【当前活跃伏笔ID与标题映射】
@@ -908,12 +973,15 @@ export interface StateExtractorPromptVars {
 }
 
 export function buildStateExtractorPrompt(
-  vars: StateExtractorPromptVars
+  vars: StateExtractorPromptVars & {
+    systemTemplateOverride?: string;
+    userTemplateOverride?: string;
+  }
 ): RenderedPromptPair {
   return {
     promptId: 'post_chapter_state_extractor',
-    systemPrompt: P6_SYSTEM,
-    userPrompt: renderPromptTemplate(P6_USER, {
+    systemPrompt: vars.systemTemplateOverride ?? P6_SYSTEM,
+    userPrompt: renderPromptTemplate(vars.userTemplateOverride ?? P6_USER, {
       character_id_name_map: vars.characterIdNameMap || '（暂无已注册角色）',
       open_foreshadowing_id_map:
         vars.openForeshadowingIdMap || '（暂无活跃伏笔）',
@@ -1001,7 +1069,8 @@ const P8_SYSTEM = `你是长篇小说的连载统筹编辑与动态大纲重规�
 4. 仅允许基于【待评估未写章节清单】中列出的 chapter_index 输出建议；\`operation\` 字段说明：
    - \`"update"\`（默认）：修订该章细纲；
    - \`"insert_after"\`：仅在确实需要缓冲/过渡章时使用，在该章之后插入 1 个新未写章（后续未写章节号会自动顺延）；
-   - \`"split"\`：仅在单章事件明显过密时使用，将该章拆为两章（\`title\`/\`outline_brief\` 为前半章，\`secondary_title\`/\`secondary_outline_brief\` 为后半章，后续未写章节号自动顺延）。
+   - \`"split"\`：仅在单章事件明显过密时使用，将该章拆为两章（\`title\`/\`outline_brief\` 为前半章，\`secondary_title\`/\`secondary_outline_brief\` 为后半章，后续未写章节号自动顺延）；
+   - \`"merge"\`：仅在相邻两章（该章与紧邻的下一章）事件均过单薄时使用，将第 N 章与第 N+1 章合并为一章（\`title\`/\`outline_brief\` 为合并后的完整单章细纲，系统会删除第 N+1 章并自动前移后续未写章节号）；严禁对最后一条待评估章或与其他修订重叠的章使用 \`merge\`。
 5. 若所有待评估章节都无需修改，revisions 返回空数组 []，并在 rationale 中说明原因。
 6. 严格以合法 JSON 对象输出，不要输出 Markdown 围栏之外的解释文字。`;
 
@@ -1042,7 +1111,7 @@ const P8_USER = `【体裁与世界观硬规则】
   "revisions": [
     {
       "chapter_index": 4,
-      "operation": "update | insert_after | split",
+      "operation": "update | insert_after | split | merge",
       "title": "修订后的章名 / 插入的新章名 / 拆分前半章名",
       "outline_brief": "{{outline_brief_guidance}}",
       "change_reason": "明确指出因前文哪项状态/伏笔/剧情变化而修订或扩拆",
@@ -1261,6 +1330,82 @@ export function buildReverseImportPrompt(
       next_chapter_index: vars.nextChapterIndex,
       upcoming_chapter_count: vars.upcomingChapterCount,
       source_content: vars.sourceContent
+    })
+  };
+}
+
+// =============================================================================
+// Prompt 10: beta_reader_review (Commercial Web-Novel Readability & Hook Judge)
+// =============================================================================
+
+export const BETA_READER_SYSTEM = `你是一位长期浸淫商业长篇网文平台的挑剔资深读者兼追读力测试官（Beta Reader）。
+你不负责抓错别字或细微设定吃书（那是总编审计官的活）；你只站在“真金白银订阅追更的普通读者”角度，冷酷评估这一章到底**好不好看、抓不抓人、会不会让人想立刻点下一章**。
+
+评分维度（满分 100 分，每项 0–25 分）：
+1. opening_grip（开篇承接抓力）：开头 300–500 字是否迅速入戏，有没有拖泥带水的重复铺垫或大纲腔。
+2. anticipation_tension（期待感与悬念拉扯）：冲突和阻力是否让人牵挂后续，人物博弈是否有张力。
+3. payoff_density（爽点或情绪兑现密度）：本章是否给出了足够的情绪波动、反转、信息回报或关系推进，而非流水账。
+4. hook_strength（章末钩子追读欲）：结尾是否让人忍不住想翻下一章，而非软绵绵自然收尾。
+
+drop_off_risk 判断：>=78 为 low，60–77 为 medium，<60 为 high。
+严格以合法 JSON 对象输出，不要输出 Markdown 围栏之外的文字。`;
+
+export const BETA_READER_USER = `【目标平台口味】{{platform_taste_label}}
+【本章信息】第 {{chapter_index}} 章《{{chapter_title}}》{{golden_three_hint}}
+【前情简要参考】{{prev_chapter_summary}}
+
+【待试读章节正文】
+{{draft_prose}}
+
+请按以下 JSON 结构输出追读力试读报告：
+{
+  "total_score": 76,
+  "platform_taste": "{{platform_taste}}",
+  "is_golden_three": {{is_golden_three}},
+  "drop_off_risk": "low | medium | high",
+  "dimension_scores": {
+    "opening_grip": 19,
+    "anticipation_tension": 20,
+    "payoff_density": 18,
+    "hook_strength": 19
+  },
+  "reader_verdict": "以真实读者口吻给出 1–2 句一针见血的试读结论",
+  "suggestions": ["最值得强化追读力的具体改进建议1", "建议2"]
+}`;
+
+const PLATFORM_TASTE_LABELS: Record<'standard' | 'qidian' | 'fanqie' | 'jinjiang', string> = {
+  standard: '通用商业长篇（重节奏平衡与完整叙事质感）',
+  qidian: '起点重度连载（重设定厚重感、博弈深度、代价兑现与长线期待）',
+  fanqie: '番茄快节奏流（重开篇 300 字炸点、情绪直给、短段高频爽感与强钩子）',
+  jinjiang: '晋江人设情感流（重角色魅力反差、潜台词拉扯与细腻情绪回报）'
+};
+
+export interface BetaReaderPromptVars {
+  chapterIndex: number;
+  chapterTitle: string;
+  platformTaste: 'standard' | 'qidian' | 'fanqie' | 'jinjiang';
+  prevChapterSummary: string;
+  draftProse: string;
+  systemTemplateOverride?: string;
+  userTemplateOverride?: string;
+}
+
+export function buildBetaReaderPrompt(vars: BetaReaderPromptVars): RenderedPromptPair {
+  const isGoldenThree = vars.chapterIndex <= 3;
+  return {
+    promptId: 'beta_reader_review',
+    systemPrompt: vars.systemTemplateOverride ?? BETA_READER_SYSTEM,
+    userPrompt: renderPromptTemplate(vars.userTemplateOverride ?? BETA_READER_USER, {
+      platform_taste: vars.platformTaste,
+      platform_taste_label: PLATFORM_TASTE_LABELS[vars.platformTaste],
+      chapter_index: vars.chapterIndex,
+      chapter_title: vars.chapterTitle,
+      is_golden_three: isGoldenThree ? 'true' : 'false',
+      golden_three_hint: isGoldenThree
+        ? '（黄金三章留存关键期：请对开篇压迫感与前三章留存欲从严打分！）'
+        : '',
+      prev_chapter_summary: vars.prevChapterSummary.trim() || '（开篇首章，无前情）',
+      draft_prose: vars.draftProse
     })
   };
 }

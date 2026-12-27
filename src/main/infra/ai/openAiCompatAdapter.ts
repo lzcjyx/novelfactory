@@ -34,7 +34,8 @@ import type {
 } from '@shared/types/domain';
 import {
   DEFAULT_PROVIDER_ENDPOINTS,
-  isLikelyEmbeddingModel
+  isLikelyEmbeddingModel,
+  isOpenRouterClaudeModel
 } from '@shared/contracts/ai';
 import { AiGatewayError, classifyAiError } from './errors';
 import { parseAndValidateStructuredJson } from './jsonRepair';
@@ -198,9 +199,68 @@ function buildThinkingParams(
   return {};
 }
 
+const MIN_CACHE_CONTROL_CHARS = 1024;
+
+function shouldApplyCacheControl(
+  provider: ProviderRuntimeConfig,
+  binding: ModelBinding,
+  request: LlmBaseRequest,
+  systemText: string
+): boolean {
+  if (systemText.length < MIN_CACHE_CONTROL_CHARS) {
+    return false;
+  }
+  if (request.enableCacheControl === false || binding.cacheControl === false) {
+    return false;
+  }
+  if (request.enableCacheControl === true || binding.cacheControl === true) {
+    return true;
+  }
+  return (
+    provider.providerType === 'openrouter' &&
+    isOpenRouterClaudeModel(binding.model)
+  );
+}
+
+function buildSamplingParams(
+  provider: ProviderRuntimeConfig,
+  binding: ModelBinding,
+  request: LlmBaseRequest,
+  omitSampling: boolean
+): Record<string, unknown> {
+  if (omitSampling) {
+    return {};
+  }
+  const opts = request.samplingOptions ?? binding.samplingOptions;
+  if (!opts) {
+    return {};
+  }
+  const params: Record<string, unknown> = {};
+  if (
+    provider.providerType === 'ollama' ||
+    provider.providerType === 'openai_compatible'
+  ) {
+    if (opts.repeatPenalty !== undefined) {
+      params.repeat_penalty = opts.repeatPenalty;
+    }
+    if (opts.minP !== undefined) {
+      params.min_p = opts.minP;
+    }
+  }
+  if (opts.logitBias && Object.keys(opts.logitBias).length > 0) {
+    params.logit_bias = opts.logitBias;
+  }
+  return params;
+}
+
 function buildMessages(
   request: LlmBaseRequest,
-  extraSystemSuffix?: string
+  options: {
+    extraSystemSuffix?: string;
+    cacheControl?: boolean;
+    provider?: ProviderRuntimeConfig;
+    binding?: ModelBinding;
+  } = {}
 ): ChatCompletionMessageParam[] {
   const messages: ChatCompletionMessageParam[] = [];
   const systemParts: string[] = [];
@@ -224,15 +284,45 @@ function buildMessages(
     messages.push({ role: 'user', content: request.userPrompt });
   }
 
-  if (extraSystemSuffix?.trim()) {
-    systemParts.push(extraSystemSuffix.trim());
-  }
+  const stableSystemText = systemParts.join('\n\n');
+  const suffixText = options.extraSystemSuffix?.trim() ?? '';
+  const useCacheControl =
+    options.cacheControl ??
+    (options.provider && options.binding
+      ? shouldApplyCacheControl(
+          options.provider,
+          options.binding,
+          request,
+          stableSystemText
+        )
+      : false);
 
-  if (systemParts.length > 0) {
-    messages.unshift({
-      role: 'system',
-      content: systemParts.join('\n\n')
-    });
+  if (stableSystemText || suffixText) {
+    if (useCacheControl && stableSystemText) {
+      const contentParts: Array<Record<string, unknown>> = [
+        {
+          type: 'text',
+          text: stableSystemText,
+          cache_control: { type: 'ephemeral' }
+        }
+      ];
+      if (suffixText) {
+        contentParts.push({
+          type: 'text',
+          text: suffixText
+        });
+      }
+      messages.unshift({
+        role: 'system',
+        content: contentParts
+      } as unknown as ChatCompletionMessageParam);
+    } else {
+      const combined = [stableSystemText, suffixText].filter(Boolean).join('\n\n');
+      messages.unshift({
+        role: 'system',
+        content: combined
+      });
+    }
   }
 
   return messages;
@@ -243,7 +333,11 @@ function extractOpenAiUsage(
     prompt_tokens?: number;
     completion_tokens?: number;
     total_tokens?: number;
-    prompt_tokens_details?: { cached_tokens?: number | null } | null;
+    cache_read_input_tokens?: number | null;
+    prompt_tokens_details?: {
+      cached_tokens?: number | null;
+      cache_write_tokens?: number | null;
+    } | null;
     completion_tokens_details?: { reasoning_tokens?: number | null } | null;
   } | null
 ): TokenUsage {
@@ -261,7 +355,10 @@ function extractOpenAiUsage(
   const completionTokens = usage.completion_tokens ?? 0;
   const reasoningTokens =
     usage.completion_tokens_details?.reasoning_tokens ?? 0;
-  const cachedTokens = usage.prompt_tokens_details?.cached_tokens ?? 0;
+  const cachedTokens =
+    usage.prompt_tokens_details?.cached_tokens ??
+    usage.cache_read_input_tokens ??
+    0;
   const totalTokens = usage.total_tokens ?? promptTokens + completionTokens;
 
   return {
@@ -294,7 +391,7 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
     binding: ModelBinding,
     request: LlmBaseRequest
   ): Promise<LlmTextResponse> {
-    const messages = buildMessages(request);
+    const messages = buildMessages(request, { provider, binding });
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
@@ -303,6 +400,12 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
       binding.model,
       request.thinking ?? binding.thinking
     );
+    const samplingParams = buildSamplingParams(
+      provider,
+      binding,
+      request,
+      omitSampling
+    );
 
     const body = {
       model: binding.model,
@@ -310,6 +413,7 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
       stream: false as const,
       ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
       ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...samplingParams,
       ...thinkingParams
     } as ChatCompletionCreateParamsNonStreaming;
 
@@ -361,7 +465,7 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
     binding: ModelBinding,
     request: LlmBaseRequest
   ): AsyncIterable<LlmStreamEvent> {
-    const messages = buildMessages(request);
+    const messages = buildMessages(request, { provider, binding });
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
@@ -369,6 +473,12 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
       provider,
       binding.model,
       request.thinking ?? binding.thinking
+    );
+    const samplingParams = buildSamplingParams(
+      provider,
+      binding,
+      request,
+      omitSampling
     );
 
     const body = {
@@ -378,6 +488,7 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
       stream_options: { include_usage: true },
       ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
       ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...samplingParams,
       ...thinkingParams
     } as ChatCompletionCreateParamsStreaming;
 
@@ -481,7 +592,11 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
       JSON.stringify(jsonSchema)
     ].join('\n');
 
-    const messages = buildMessages(request, schemaHint);
+    const messages = buildMessages(request, {
+      extraSystemSuffix: schemaHint,
+      provider,
+      binding
+    });
     const omitSampling = isDeepSeekReasoner(provider, binding.model);
     const temperature = request.temperature ?? binding.temperature;
     const maxTokens = request.maxOutputTokens ?? binding.maxOutputTokens;
@@ -489,6 +604,12 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
       provider,
       binding.model,
       request.thinking ?? binding.thinking
+    );
+    const samplingParams = buildSamplingParams(
+      provider,
+      binding,
+      request,
+      omitSampling
     );
 
     const body = {
@@ -498,6 +619,7 @@ export class OpenAICompatAdapter implements AiProviderAdapterPort {
       response_format: { type: 'json_object' as const },
       ...(!omitSampling && temperature !== undefined ? { temperature } : {}),
       ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...samplingParams,
       ...thinkingParams
     } as ChatCompletionCreateParamsNonStreaming;
 

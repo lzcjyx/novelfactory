@@ -1,4 +1,4 @@
-import type { LlmClientPort } from '@main/domain/ports';
+import type { LlmClientPort, PromptTemplateResolverPort } from '@main/domain/ports';
 import type { AssembledPromptVariables } from '@main/domain/memory/contextAssembler';
 import {
   buildBeatExpansionPrompt,
@@ -7,10 +7,16 @@ import {
   buildTargetedPatchRepairPrompt,
   formatSceneBeats
 } from '@main/domain/prompts';
+import { selectDynamicStyleSamples } from '@main/domain/style/fewShotBuilder';
 import { analyzeStyle, countProseWords } from '@main/domain/style/styleGuard';
 import { LONG_CHAPTER_WORD_THRESHOLD } from '@shared/presets/genres';
 import type { CriticIssue, SceneBeat } from '@shared/contracts/pipeline';
-import type { BookRecord, ChapterRecord, TokenUsage } from '@shared/types/domain';
+import type {
+  BookRecord,
+  ChapterRecord,
+  StyleSampleRecord,
+  TokenUsage
+} from '@shared/types/domain';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import { abortableSleep, normalizeDelayMs, type SleepFn } from './abortableSleep';
 import {
@@ -44,6 +50,8 @@ export interface SceneWriterInput {
   povCharacterName?: string;
   nonPovCharacterNames?: readonly string[];
   customBannedPhrases?: readonly string[];
+  styleSamples?: readonly StyleSampleRecord[];
+  dynamicStyleMaxTokens?: number;
   wordToleranceRatio?: number;
   segmented?: boolean;
   segmentedThresholdWords?: number;
@@ -292,12 +300,17 @@ function splitProseIntoBalancedChunks(
 
 export class SceneWriter {
   private readonly sleepFn: SleepFn;
+  private readonly promptResolver?: PromptTemplateResolverPort | null;
 
   constructor(
     private readonly llm: LlmClientPort,
-    options: { sleep?: SleepFn } = {}
+    options: {
+      sleep?: SleepFn;
+      promptResolver?: PromptTemplateResolverPort | null;
+    } = {}
   ) {
     this.sleepFn = options.sleep ?? abortableSleep;
+    this.promptResolver = options.promptResolver;
   }
 
   async writeChapter(input: SceneWriterInput): Promise<SceneWriterOutput> {
@@ -323,6 +336,7 @@ export class SceneWriter {
     );
     const beatsFormatted = formatSceneBeats(input.beats);
 
+    const writerOverride = this.promptResolver?.resolve('prose_scene_writer');
     const prompt = buildProseWriterPrompt({
       povMode: input.book.povMode,
       bannedPhrasesList: input.promptVariables.banned_phrases_list,
@@ -341,7 +355,13 @@ export class SceneWriter {
       chapterIndex: input.chapter.chapterIndex,
       chapterTitle: input.chapter.title,
       chapterBeatsFormatted: beatsFormatted,
-      humanFeedback: input.humanFeedback
+      humanFeedback: input.humanFeedback,
+      ...(writerOverride
+        ? {
+            systemTemplateOverride: writerOverride.systemTemplate,
+            userTemplateOverride: writerOverride.userTemplate
+          }
+        : {})
     });
 
     const streamed = await this.consumeStream({
@@ -469,9 +489,13 @@ export class SceneWriter {
         const hunk = plan.hunks[i]!;
         const minHunkWords = Math.max(1, Math.floor(hunk.targetWords * 0.7));
         const maxHunkWords = Math.ceil(hunk.targetWords * 1.3) + 60;
+        const writerOverride = this.promptResolver?.resolve('prose_scene_writer');
         const prompt = buildTargetedPatchRepairPrompt({
           povMode: input.book.povMode,
           bannedPhrasesList: input.promptVariables.banned_phrases_list,
+          styleFewShotSamples: input.promptVariables.style_few_shot_samples,
+          p0WorldRules: input.promptVariables.p0_world_rules,
+          ...(writerOverride ? { systemTemplateOverride: writerOverride.systemTemplate } : {}),
           chapterIndex: input.chapter.chapterIndex,
           chapterTitle: input.chapter.title,
           hunkIndex: hunk.hunkIndex,
@@ -485,7 +509,7 @@ export class SceneWriter {
           issues: hunk.issues,
           overallRepairPrompt: input.overallRepairPrompt,
           localRuleWarnings: input.localRuleWarnings,
-          worldRulesAndLore,
+          worldRulesAndLore: input.promptVariables.p2_triggered_lore,
           characterSnapshots: input.promptVariables.p1_character_cards_and_snapshots,
           humanFeedback: input.humanFeedback
         });
@@ -773,12 +797,6 @@ export class SceneWriter {
     let lastProviderId = 'unknown';
     const allWarnings: string[] = [];
     const emittedKeys = new Set<string>();
-    const worldRulesAndLore = [
-      input.promptVariables.p0_world_rules,
-      input.promptVariables.p2_triggered_lore
-    ]
-      .filter(Boolean)
-      .join('\n\n');
 
     const totalPlannedWords = input.beats.reduce(
       (acc, b) => acc + b.target_words,
@@ -851,13 +869,41 @@ export class SceneWriter {
           ? `${roadmapBlock}${antiRepeatNote}${paceTightenNote}\n\n【接力约束】本章尚有后续节拍（第 ${i + 2} 至 ${input.beats.length} 节拍），请在本节拍自然收束但不要提前写完章末高潮。`
           : `${roadmapBlock}${antiRepeatNote}${paceTightenNote}\n\n【接力约束】本节拍为本章最终节拍，请完成章节收束并自然留下章末钩子。`;
 
+      let beatDynamicStyleSamples = input.promptVariables.dynamic_style_samples;
+      if (input.styleSamples !== undefined) {
+        const budgetCap =
+          input.dynamicStyleMaxTokens !== undefined
+            ? Math.max(0, Math.floor(input.dynamicStyleMaxTokens))
+            : 900;
+        if (input.styleSamples.length === 0 || budgetCap < 120) {
+          beatDynamicStyleSamples = undefined;
+        } else {
+          const beatSeedText = [beat.goal_and_conflict, beat.scene_location]
+            .filter(Boolean)
+            .join('\n');
+          const beatDynamicSelection = selectDynamicStyleSamples({
+            samples: input.styleSamples,
+            seedText: beatSeedText,
+            maxCount: 2,
+            maxTokens: budgetCap
+          });
+          beatDynamicStyleSamples =
+            beatDynamicSelection.tokenCount > 0 &&
+            beatDynamicSelection.tokenCount <= budgetCap &&
+            beatDynamicSelection.formattedBlock
+              ? beatDynamicSelection.formattedBlock
+              : undefined;
+        }
+      }
+
+      const writerOverride = this.promptResolver?.resolve('prose_scene_writer');
       const prompt = buildProseWriterPrompt({
         povMode: input.book.povMode,
         bannedPhrasesList: input.promptVariables.banned_phrases_list,
         minWords: beatRange.minWords,
         maxWords: beatRange.maxWords,
         styleFewShotSamples: input.promptVariables.style_few_shot_samples,
-        dynamicStyleSamples: input.promptVariables.dynamic_style_samples,
+        dynamicStyleSamples: beatDynamicStyleSamples,
         p0WorldRules: input.promptVariables.p0_world_rules,
         p2TriggeredLore: input.promptVariables.p2_triggered_lore,
         p1CharacterCardsAndSnapshots:
@@ -869,7 +915,13 @@ export class SceneWriter {
         chapterIndex: input.chapter.chapterIndex,
         chapterTitle: input.chapter.title,
         chapterBeatsFormatted: `${formatSceneBeats([beat])}${remainingNote}`,
-        humanFeedback: input.humanFeedback
+        humanFeedback: input.humanFeedback,
+        ...(writerOverride
+          ? {
+              systemTemplateOverride: writerOverride.systemTemplate,
+              userTemplateOverride: writerOverride.userTemplate
+            }
+          : {})
       });
 
       if (i > 0) {
@@ -1040,7 +1092,6 @@ export class SceneWriter {
             maxWords: beatRange.maxWords,
             prevContextTail: relayTail,
             chapterRoadmap: formatChapterRoadmap(input.beats, i),
-            worldRulesAndLore,
             input,
             beatIndex: beat.beat_index,
             emittedKeys
@@ -1139,7 +1190,6 @@ export class SceneWriter {
           prevContextTail,
           nextContextHead,
           chapterRoadmap: formatChapterRoadmap(input.beats, target.idx),
-          worldRulesAndLore,
           input,
           beatIndex: target.beat.beat_index,
           emittedKeys
@@ -1189,7 +1239,6 @@ export class SceneWriter {
     prevContextTail?: string;
     nextContextHead?: string;
     chapterRoadmap?: string;
-    worldRulesAndLore: string;
     input: Pick<
       SceneWriterInput,
       | 'book'
@@ -1206,9 +1255,13 @@ export class SceneWriter {
     beatIndex?: number;
     emittedKeys?: Set<string>;
   }): Promise<Omit<SceneWriterOutput, 'wordCount' | 'segmented'>> {
+    const writerOverride = this.promptResolver?.resolve('prose_scene_writer');
     const prompt = buildBeatExpansionPrompt({
       povMode: params.input.book.povMode,
       bannedPhrasesList: params.input.promptVariables.banned_phrases_list,
+      styleFewShotSamples: params.input.promptVariables.style_few_shot_samples,
+      p0WorldRules: params.input.promptVariables.p0_world_rules,
+      ...(writerOverride ? { systemTemplateOverride: writerOverride.systemTemplate } : {}),
       chapterIndex: params.input.chapter.chapterIndex,
       chapterTitle: params.input.chapter.title,
       beatFormatted: params.beatFormatted,
@@ -1219,7 +1272,7 @@ export class SceneWriter {
       prevContextTail: params.prevContextTail,
       nextContextHead: params.nextContextHead,
       chapterRoadmap: params.chapterRoadmap,
-      worldRulesAndLore: params.worldRulesAndLore,
+      worldRulesAndLore: params.input.promptVariables.p2_triggered_lore,
       characterSnapshots:
         params.input.promptVariables.p1_character_cards_and_snapshots,
       humanFeedback: params.input.humanFeedback
@@ -1259,12 +1312,6 @@ export class SceneWriter {
       Math.max(2, Math.ceil(params.targetChapterWords / 1800))
     );
     const chunks = splitProseIntoBalancedChunks(params.prose, desiredChunkCount);
-    const worldRulesAndLore = [
-      params.input.promptVariables.p0_world_rules,
-      params.input.promptVariables.p2_triggered_lore
-    ]
-      .filter(Boolean)
-      .join('\n\n');
 
     let totalUsage = emptyUsage();
     let totalCostUsd = 0;
@@ -1315,7 +1362,6 @@ export class SceneWriter {
         maxWords: Math.ceil(desiredWords * 1.2),
         prevContextTail,
         nextContextHead,
-        worldRulesAndLore,
         input: params.input,
         emittedKeys
       });

@@ -6,10 +6,11 @@ import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 
-type MetricMode = 'total' | 'world' | 'character' | 'pacing' | 'style';
+type MetricMode = 'total' | 'beta' | 'world' | 'character' | 'pacing' | 'style';
 
 const METRIC_META: Record<MetricMode, { label: string; max: number; color: string }> = {
   total: { label: '总分', max: 100, color: 'var(--status-ok)' },
+  beta: { label: '追读力', max: 100, color: 'var(--accent)' },
   world: { label: '世界一致', max: 30, color: 'var(--status-info)' },
   character: { label: '人设声线', max: 25, color: 'var(--mark-warm)' },
   pacing: { label: '衔接节奏', max: 25, color: 'var(--status-ok)' },
@@ -112,7 +113,13 @@ export function VolumePacingPanel({
   const scorePoints = pts
     .map((p, idx) => {
       const value =
-        metric === 'total' ? p.criticScore : (p.dimensions ? p.dimensions[metric] : null);
+        metric === 'total'
+          ? p.criticScore
+          : metric === 'beta'
+            ? (p.betaReaderScore ?? null)
+            : p.dimensions
+              ? p.dimensions[metric]
+              : null;
       if (value === null) return null;
       return {
         p,
@@ -163,7 +170,7 @@ export function VolumePacingPanel({
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
         >
           <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-            平均质检分
+            平均质检 / 追读力
           </div>
           <div
             className="font-mono-data mt-0.5 text-[16px] font-semibold"
@@ -177,6 +184,11 @@ export function VolumePacingPanel({
             }}
           >
             {report.avgCriticScore !== null ? report.avgCriticScore.toFixed(1) : '—'}
+            <span className="ml-1 text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+              / {report.avgBetaReaderScore !== null && report.avgBetaReaderScore !== undefined
+                ? report.avgBetaReaderScore.toFixed(1)
+                : '—'}
+            </span>
           </div>
         </div>
         <div

@@ -303,5 +303,36 @@ export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
         ALTER TABLE chapters ADD COLUMN foreshadowing_actions_json TEXT NOT NULL DEFAULT '[]';
       `);
     }
+  },
+  {
+    version: 7,
+    name: '007_add_book_prompt_overrides',
+    up(db) {
+      db.exec(`
+        CREATE TABLE book_prompt_overrides (
+          prompt_key TEXT PRIMARY KEY,
+          preset_id TEXT NOT NULL DEFAULT 'baseline',
+          system_template TEXT NOT NULL,
+          user_template TEXT NOT NULL,
+          version_no INTEGER NOT NULL DEFAULT 1,
+          note TEXT NOT NULL DEFAULT '',
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE book_prompt_history (
+          id TEXT PRIMARY KEY,
+          prompt_key TEXT NOT NULL,
+          preset_id TEXT NOT NULL,
+          version_no INTEGER NOT NULL,
+          system_template TEXT NOT NULL,
+          user_template TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_book_prompt_history_key_ver
+          ON book_prompt_history(prompt_key, version_no DESC);
+      `);
+    }
   }
 ];

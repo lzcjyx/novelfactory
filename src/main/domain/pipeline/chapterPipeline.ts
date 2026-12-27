@@ -5,7 +5,8 @@ import type {
   LlmClientPort,
   LoreSimilarityPort,
   MemoryChunkBuilderPort,
-  MemoryRetrieverPort
+  MemoryRetrieverPort,
+  PromptTemplateResolverPort
 } from '@main/domain/ports';
 import { ContextAssembler } from '@main/domain/memory/contextAssembler';
 import { CharacterStateService } from '@main/domain/state/characterStateService';
@@ -15,6 +16,7 @@ import type {
   SceneBeat
 } from '@shared/contracts/pipeline';
 import type {
+  BetaReaderSettings,
   BookRecord,
   ChapterRecord,
   ChapterVersionRecord,
@@ -26,6 +28,7 @@ import type {
 } from '@shared/types/domain';
 import { abortableSleep, normalizeDelayMs, type SleepFn } from './abortableSleep';
 import { BeatPlanner } from './beatPlanner';
+import { BetaReader } from './betaReader';
 import { CriticGate, type EvaluatedCriticReport } from './criticGate';
 import { SceneWriter } from './sceneWriter';
 import { StateExtractor, type StateExtractorOutput } from './stateExtractor';
@@ -42,6 +45,7 @@ export interface ChapterPipelineOptions {
   arcChunkSize?: number;
   enableVolumeSummary?: boolean;
   interStageDelayMs?: number;
+  betaReader?: BetaReaderSettings;
 }
 
 export interface ChapterPipelineCheckpoint {
@@ -178,6 +182,7 @@ export class ChapterPipeline {
   private readonly beatPlanner: BeatPlanner;
   private readonly sceneWriter: SceneWriter;
   private readonly criticGate: CriticGate;
+  private readonly betaReader: BetaReader;
   private readonly stateExtractor: StateExtractor;
   private readonly stateService: CharacterStateService;
   private readonly retriever?: MemoryRetrieverPort | null;
@@ -190,6 +195,7 @@ export class ChapterPipeline {
       retriever?: MemoryRetrieverPort | null;
       chunkBuilder?: MemoryChunkBuilderPort | null;
       loreSimilarity?: LoreSimilarityPort | null;
+      promptResolver?: PromptTemplateResolverPort | null;
       characterStateService?: CharacterStateService;
       clock?: ClockPort;
       sleep?: SleepFn;
@@ -199,13 +205,18 @@ export class ChapterPipeline {
     this.retriever = deps.retriever;
     this.clock = deps.clock ?? { nowMs: () => Date.now() };
     this.sleepFn = deps.sleep ?? abortableSleep;
-    this.beatPlanner = new BeatPlanner(llm);
-    this.sceneWriter = new SceneWriter(llm, { sleep: this.sleepFn });
-    this.criticGate = new CriticGate(llm);
+    this.beatPlanner = new BeatPlanner(llm, { promptResolver: deps.promptResolver });
+    this.sceneWriter = new SceneWriter(llm, {
+      sleep: this.sleepFn,
+      promptResolver: deps.promptResolver
+    });
+    this.criticGate = new CriticGate(llm, { promptResolver: deps.promptResolver });
+    this.betaReader = new BetaReader(llm, { promptResolver: deps.promptResolver });
     this.stateExtractor = new StateExtractor(llm, {
       characterStateService: this.stateService,
       chunkBuilder: deps.chunkBuilder,
       loreSimilarity: deps.loreSimilarity,
+      promptResolver: deps.promptResolver,
       sleep: this.sleepFn
     });
   }
@@ -445,6 +456,32 @@ export class ChapterPipeline {
         });
       }
 
+      const droppedDynamicStyle = assembled.manifest.droppedItems.some(
+        (item) => item.id === 'p2:dynamic_style_samples'
+      );
+      const dynamicStyleItemTokens =
+        assembled.manifest.items.find((item) => item.id === 'p2:dynamic_style_samples')
+          ?.tokenCount ?? 0;
+      const remainingBudgetForDynamic = droppedDynamicStyle
+        ? 0
+        : Math.max(
+            0,
+            assembled.manifest.totalBudgetTokens -
+              (assembled.manifest.totalUsedTokens - dynamicStyleItemTokens)
+          );
+      const dynamicStyleMaxTokens = droppedDynamicStyle
+        ? 0
+        : Math.min(
+            900,
+            Math.min(
+              remainingBudgetForDynamic,
+              Math.max(
+                dynamicStyleItemTokens,
+                Math.max(200, Math.floor(remainingBudgetForDynamic * 0.18))
+              )
+            )
+          );
+
       const writeOut = await this.sceneWriter.writeChapter({
         book: input.book,
         chapter,
@@ -453,6 +490,8 @@ export class ChapterPipeline {
         povCharacterName,
         nonPovCharacterNames,
         customBannedPhrases,
+        styleSamples: input.repo.listStyleSamples?.() ?? [],
+        dynamicStyleMaxTokens,
         wordToleranceRatio,
         segmentedThresholdWords: input.options?.segmentedThresholdWords,
         autoExpandUnderLength: input.options?.autoExpandUnderLength,
@@ -628,6 +667,66 @@ export class ChapterPipeline {
         });
 
         if (criticOut.report.passed) {
+          const betaCfg = input.options?.betaReader;
+          if (betaCfg?.enabled) {
+            await waitInterStageCooldown();
+            try {
+              const betaOut = await this.betaReader.evaluate({
+                book: input.book,
+                chapter,
+                draftProse: activeVersion.contentMd,
+                prevChapterSummary: prevTailSummary,
+                platformTaste: betaCfg.platformTaste,
+                blockingThreshold: betaCfg.blockingThreshold,
+                role: betaCfg.role,
+                runId: input.runId,
+                abortSignal: input.abortSignal
+              });
+              recordCost(betaOut.costUsd);
+              latestCriticReport = {
+                ...criticOut.report,
+                betaReaderReport: betaOut.report
+              };
+              input.repo.updateChapterVersionCriticReport(
+                activeVersion.id,
+                JSON.stringify(latestCriticReport)
+              );
+              activeVersion =
+                input.repo.getChapterVersion(activeVersion.id) ?? activeVersion;
+              if (betaOut.report.blocked) {
+                input.repo.updateChapterStatus(chapter.id, 'critic_paused');
+                chapter = input.repo.getChapter(chapter.id) ?? chapter;
+                checkpoint('critic', retryCount);
+                return {
+                  outcome: 'paused_critic',
+                  chapter,
+                  version: activeVersion,
+                  criticReport: latestCriticReport,
+                  retryCount,
+                  pauseReason: `商业追读力试读未达标（${betaOut.report.total_score}/${betaCfg.blockingThreshold} 分，弃读风险 ${betaOut.report.drop_off_risk}）：${betaOut.report.reader_verdict}`,
+                  spentUsd: chapterSpentUsd
+                };
+              }
+            } catch (err) {
+              if (
+                err &&
+                typeof err === 'object' &&
+                ((err as { name?: string }).name === 'AbortError' ||
+                  (err as { code?: string }).code === 'ABORTED')
+              ) {
+                throw err;
+              }
+              input.onEvent?.({
+                type: 'writer_style_warning',
+                runId: input.runId,
+                bookId: input.book.id,
+                chapterId: chapter.id,
+                chapterIndex: chapter.chapterIndex,
+                message: `Beta Reader 追读力试读暂不可用（已非阻塞放行）：${err instanceof Error ? err.message : String(err)}`,
+                timestamp: this.clock.nowMs()
+              });
+            }
+          }
           input.repo.updateChapterStatus(chapter.id, 'approved');
           chapter = input.repo.getChapter(chapter.id) ?? chapter;
           checkpoint('extract', retryCount);

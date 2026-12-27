@@ -122,5 +122,36 @@ export const GLOBAL_MIGRATIONS: readonly SqliteMigration[] = [
       );
       insertSetting.run('ui_theme', JSON.stringify('dark'), now);
     }
+  },
+  {
+    version: 2,
+    name: '002_add_prompt_templates',
+    up(db) {
+      db.exec(`
+        CREATE TABLE prompt_templates (
+          prompt_key TEXT PRIMARY KEY,
+          preset_id TEXT NOT NULL DEFAULT 'baseline',
+          system_template TEXT NOT NULL,
+          user_template TEXT NOT NULL,
+          version_no INTEGER NOT NULL DEFAULT 1,
+          note TEXT NOT NULL DEFAULT '',
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE prompt_template_history (
+          id TEXT PRIMARY KEY,
+          prompt_key TEXT NOT NULL,
+          preset_id TEXT NOT NULL,
+          version_no INTEGER NOT NULL,
+          system_template TEXT NOT NULL,
+          user_template TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_prompt_history_key_ver
+          ON prompt_template_history(prompt_key, version_no DESC);
+      `);
+    }
   }
 ];

@@ -978,13 +978,27 @@ export class ContextAssembler {
       .filter(Boolean)
       .join('\n\n');
 
+    const remainingBeforeDynamic = Math.max(0, totalBudget - usedTotal);
+    const dynamicStyleMaxTokens =
+      remainingBeforeDynamic >= 120
+        ? Math.min(
+            900,
+            remainingBeforeDynamic,
+            Math.max(200, Math.floor(remainingBeforeDynamic * 0.18))
+          )
+        : 120;
     const dynamicStyleSelection = selectDynamicStyleSamples({
       samples: allStyleSamples,
       seedText: [chapterTitle, chapterOutlineBrief, beatsText].filter(Boolean).join('\n'),
       maxCount: 2,
-      maxTokens: Math.min(900, Math.max(200, Math.floor((totalBudget - usedTotal) * 0.18)))
+      maxTokens: dynamicStyleMaxTokens
     });
-    if (dynamicStyleSelection.tokenCount > 0 && usedTotal + dynamicStyleSelection.tokenCount <= totalBudget) {
+    const hasDynamicStyle =
+      dynamicStyleSelection.tokenCount > 0 &&
+      Boolean(dynamicStyleSelection.formattedBlock);
+    const includeDynamicStyle =
+      hasDynamicStyle && usedTotal + dynamicStyleSelection.tokenCount <= totalBudget;
+    if (includeDynamicStyle) {
       usedTotal += dynamicStyleSelection.tokenCount;
       p2Tokens += dynamicStyleSelection.tokenCount;
       items.push({
@@ -995,13 +1009,22 @@ export class ContextAssembler {
         tokenCount: dynamicStyleSelection.tokenCount,
         reason: `按场景标签 [${dynamicStyleSelection.matchedTags.join(', ')}] 动态匹配（置于 userPrompt 不影响前缀缓存）`
       });
+    } else if (hasDynamicStyle) {
+      droppedItems.push({
+        id: 'p2:dynamic_style_samples',
+        tier: 'P2',
+        sourceType: 'style_and_rules',
+        label: `动态场景样章（${dynamicStyleSelection.selected.map((s) => s.title).join(' / ')}）`,
+        tokenCount: dynamicStyleSelection.tokenCount,
+        dropReason: 'budget_exceeded'
+      });
     }
 
     const promptVariables: AssembledPromptVariables = {
       pov_mode: book.povMode,
       banned_phrases_list: bannedPhrases.join('、'),
       style_few_shot_samples: styleFewShotText,
-      ...(dynamicStyleSelection.formattedBlock && dynamicStyleSelection.tokenCount <= totalBudget
+      ...(includeDynamicStyle
         ? { dynamic_style_samples: dynamicStyleSelection.formattedBlock }
         : {}),
       p0_world_rules: p0WorldRulesCombined || '（暂无额外世界铁律）',

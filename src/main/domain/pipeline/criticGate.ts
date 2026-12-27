@@ -1,4 +1,4 @@
-import type { LlmClientPort } from '@main/domain/ports';
+import type { LlmClientPort, PromptTemplateResolverPort } from '@main/domain/ports';
 import {
   buildCriticPrompt,
   formatSceneBeats
@@ -13,6 +13,7 @@ import {
   type SceneBeat
 } from '@shared/contracts/pipeline';
 import type {
+  BetaReaderReport,
   BookRecord,
   ChapterRecord,
   StyleGuardReport,
@@ -42,6 +43,7 @@ export interface EvaluatedCriticReport extends CriticReport {
   passThreshold: number;
   criticalCount: number;
   localRuleReport: StyleGuardReport;
+  betaReaderReport?: BetaReaderReport | null;
 }
 
 export interface CriticGateOutput {
@@ -72,7 +74,10 @@ function resolveEffectiveMinWordCount(input: CriticGateInput): number | undefine
 }
 
 export class CriticGate {
-  constructor(private readonly llm: LlmClientPort) {}
+  constructor(
+    private readonly llm: LlmClientPort,
+    private readonly options: { promptResolver?: PromptTemplateResolverPort | null } = {}
+  ) {}
 
   async evaluate(input: CriticGateInput): Promise<CriticGateOutput> {
     const passThreshold = input.passThreshold ?? 75;
@@ -95,6 +100,7 @@ export class CriticGate {
         ? localRuleReport.warnings.map((w, idx) => `${idx + 1}. ${w}`).join('\n')
         : '（本地规则预检未发现字数、禁词、视角或重复警告）';
 
+    const override = this.options.promptResolver?.resolve('consistency_and_style_critic');
     const prompt = buildCriticPrompt({
       passThreshold,
       povMode: input.book.povMode,
@@ -104,7 +110,13 @@ export class CriticGate {
       prevChapterTailSummary: input.prevChapterTailSummary,
       localRuleWarnings: localWarningsText,
       chapterIndex: input.chapter.chapterIndex,
-      draftProse: input.draftProse
+      draftProse: input.draftProse,
+      ...(override
+        ? {
+            systemTemplateOverride: override.systemTemplate,
+            userTemplateOverride: override.userTemplate
+          }
+        : {})
     });
 
     // Step 4b: Deep LLM logic/OOC/style audit

@@ -413,7 +413,7 @@ export type StateExtraction = z.infer<typeof StateExtractionSchema>;
 // Prompt 8: Rolling Outline Replanner
 // =============================================================================
 
-export const ReplanOperationTypeSchema = z.enum(['update', 'insert_after', 'split']);
+export const ReplanOperationTypeSchema = z.enum(['update', 'insert_after', 'split', 'merge']);
 
 export const ReplanChapterRevisionSchema = z.object({
   chapter_index: z.number().int().min(1),
@@ -1302,6 +1302,91 @@ export const VolumePacingInputSchema = z.object({
   bookId: z.string().min(1),
   volumeId: z.string().min(1),
   passThreshold: z.number().min(0).max(100).optional()
+});
+
+export const BetaReaderReportSchema = z.object({
+  total_score: z.number().min(0).max(100),
+  platform_taste: z.enum(['standard', 'qidian', 'fanqie', 'jinjiang']).default('standard'),
+  is_golden_three: z.boolean().default(false),
+  drop_off_risk: z.enum(['low', 'medium', 'high']).default('medium'),
+  dimension_scores: z.object({
+    opening_grip: z.number().min(0).max(25),
+    anticipation_tension: z.number().min(0).max(25),
+    payoff_density: z.number().min(0).max(25),
+    hook_strength: z.number().min(0).max(25)
+  }),
+  reader_verdict: z.string().trim().min(1),
+  suggestions: z.array(z.string().trim().min(1)).default([]),
+  blocked: z.boolean().optional()
+});
+
+export const StyleAuditV2InputSchema = z.object({
+  bookId: z.string().min(1),
+  recentChaptersLimit: z.number().int().min(1).max(200).optional(),
+  platformPreset: z.enum(['standard', 'qidian', 'fanqie', 'jinjiang']).optional()
+});
+
+export const AddBannedPhraseInputSchema = z.object({
+  bookId: z.string().min(1),
+  phrase: z.string().trim().min(2).max(40)
+});
+
+export const PromptTemplateKeySchema = z.enum([
+  'architect_world_and_master_outline',
+  'architect_volume_and_chapter_arcs',
+  'chapter_beat_planner',
+  'prose_scene_writer',
+  'consistency_and_style_critic',
+  'post_chapter_state_extractor',
+  'beta_reader_review'
+]);
+
+export const PromptPresetIdSchema = z.enum([
+  'baseline',
+  'qidian_heavy',
+  'fanqie_fast',
+  'jinjiang_emotion'
+]);
+
+export const ListPromptTemplatesInputSchema = z
+  .object({
+    bookId: z.string().min(1).nullable().optional()
+  })
+  .optional();
+
+export const SavePromptTemplateInputSchema = z.object({
+  scope: z.enum(['global', 'book']),
+  bookId: z.string().min(1).nullable().optional(),
+  promptKey: PromptTemplateKeySchema,
+  presetId: PromptPresetIdSchema.default('baseline'),
+  systemTemplate: z.string().trim().min(10).max(40_000),
+  userTemplate: z.string().trim().min(10).max(40_000),
+  note: z.string().trim().max(300).optional()
+});
+
+export const ResetPromptTemplateInputSchema = z.object({
+  scope: z.enum(['global', 'book']),
+  bookId: z.string().min(1).nullable().optional(),
+  promptKey: PromptTemplateKeySchema
+});
+
+export const ApplyPromptPresetInputSchema = z.object({
+  scope: z.enum(['global', 'book']),
+  bookId: z.string().min(1).nullable().optional(),
+  presetId: PromptPresetIdSchema
+});
+
+export const ListPromptHistoryInputSchema = z.object({
+  scope: z.enum(['global', 'book']),
+  bookId: z.string().min(1).nullable().optional(),
+  promptKey: PromptTemplateKeySchema
+});
+
+export const RollbackPromptTemplateInputSchema = z.object({
+  scope: z.enum(['global', 'book']),
+  bookId: z.string().min(1).nullable().optional(),
+  promptKey: PromptTemplateKeySchema,
+  historyId: z.string().min(1)
 });
 
 export const SelectArchivePathInputSchema = z

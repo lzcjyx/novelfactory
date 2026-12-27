@@ -8,7 +8,9 @@ import {
 } from '@shared/contracts/ai';
 import { IPC_CHANNELS } from '@shared/contracts/channels';
 import {
+  AddBannedPhraseInputSchema,
   AgentRouteConfigSchema,
+  ApplyPromptPresetInputSchema,
   ApproveMasterOutlineInputSchema,
   ApproveVolumeInputSchema,
   AuditConsistencyInputSchema,
@@ -41,6 +43,8 @@ import {
   ListChaptersByVolumeInputSchema,
   ListLoreCandidatesInputSchema,
   ListModelsInputSchema,
+  ListPromptHistoryInputSchema,
+  ListPromptTemplatesInputSchema,
   ListReplanProposalsInputSchema,
   OpenBookInputSchema,
   OpenExistingBookInputSchema,
@@ -52,15 +56,18 @@ import {
   PromoteCharacterDraftInputSchema,
   ProviderConfigInputSchema,
   ReplaceAcrossChaptersInputSchema,
+  ResetPromptTemplateInputSchema,
   ResolveReplanProposalInputSchema,
   ResumePipelineInputSchema,
   RevealPathInputSchema,
   ReviewLoreCandidateInputSchema,
   RollbackChapterInputSchema,
+  RollbackPromptTemplateInputSchema,
   RunSingleChapterInputSchema,
   SaveEmbeddingBindingInputSchema,
   SaveHumanEditInputSchema,
   SavePricingInputSchema,
+  SavePromptTemplateInputSchema,
   SearchAcrossChaptersInputSchema,
   SelectArchivePathInputSchema,
   SelectBookFileInputSchema,
@@ -68,6 +75,7 @@ import {
   SelectTextFilesInputSchema,
   SetDefaultBooksDirInputSchema,
   StartPipelineInputSchema,
+  StyleAuditV2InputSchema,
   SwitchVersionInputSchema,
   TestConnectionInputSchema,
   TestLoreMatchInputSchema,
@@ -969,6 +977,52 @@ export function registerIpcHandlers(services: IpcServices): void {
       effectiveMode: 'hybrid' as const,
       notice: `已启用 Mode A 混合检索：${enabledProviderName} / ${input.binding.model}`
     };
+  });
+  handleSafe(IPC_CHANNELS.AI_GET_RERANKER_BINDING, () => {
+    if (services.workspaceManager) {
+      return services.workspaceManager.getRerankerBindingStatus();
+    }
+    return { binding: null, enabled: false, providerName: null };
+  });
+  handleSafe(IPC_CHANNELS.AI_SAVE_RERANKER_BINDING, (payload) => {
+    const input = SaveEmbeddingBindingInputSchema.parse(payload);
+    if (services.workspaceManager) {
+      return services.workspaceManager.saveRerankerBinding(input.binding);
+    }
+    requireGlobalRepo().setSetting('reranker_binding', input.binding);
+    return { binding: input.binding, enabled: Boolean(input.binding), providerName: null };
+  });
+  handleSafe(IPC_CHANNELS.BOOK_AUDIT_STYLE_V2, (payload) => {
+    const input = StyleAuditV2InputSchema.parse(payload);
+    return requireWorkspace().auditStyleV2(input);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_ADD_BANNED_PHRASE, (payload) => {
+    const input = AddBannedPhraseInputSchema.parse(payload);
+    return requireWorkspace().addBannedPhrase(input.bookId, input.phrase);
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_LIST, (payload) => {
+    const input = ListPromptTemplatesInputSchema.parse(payload);
+    return requireWorkspace().listPromptTemplates(input?.bookId ?? null);
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_SAVE, (payload) => {
+    const input = SavePromptTemplateInputSchema.parse(payload);
+    return requireWorkspace().savePromptTemplate(input);
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_RESET, (payload) => {
+    const input = ResetPromptTemplateInputSchema.parse(payload);
+    return requireWorkspace().resetPromptTemplate(input);
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_APPLY_PRESET, (payload) => {
+    const input = ApplyPromptPresetInputSchema.parse(payload);
+    return requireWorkspace().applyPromptPreset(input);
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_LIST_HISTORY, (payload) => {
+    const input = ListPromptHistoryInputSchema.parse(payload);
+    return requireWorkspace().listPromptHistory(input);
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_ROLLBACK, (payload) => {
+    const input = RollbackPromptTemplateInputSchema.parse(payload);
+    return requireWorkspace().rollbackPromptTemplate(input);
   });
   handleSafe(IPC_CHANNELS.AI_GET_RUNTIME_SETTINGS, () => {
     const repo = requireGlobalRepo();

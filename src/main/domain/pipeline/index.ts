@@ -35,6 +35,11 @@ export {
   type EvaluatedCriticReport
 } from './criticGate';
 export {
+  BetaReader,
+  type BetaReaderInput,
+  type BetaReaderOutput
+} from './betaReader';
+export {
   normalizeLoreTitleKey,
   StateExtractor,
   type StateExtractorInput,

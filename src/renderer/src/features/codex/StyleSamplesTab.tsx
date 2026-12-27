@@ -5,6 +5,7 @@ import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+import { StyleAuditV2Panel } from './StyleAuditV2Panel';
 
 export const STYLE_SAMPLE_TAG_META: Record<
   StyleSampleTag,
@@ -168,7 +169,9 @@ export function StyleSamplesTab() {
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]" data-testid="style-samples-tab">
+    <div className="space-y-6" data-testid="style-samples-tab">
+      <StyleAuditV2Panel />
+      <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
       {/* Left: Sample list */}
       <section className="space-y-4">
         <div
@@ -418,6 +421,7 @@ export function StyleSamplesTab() {
           </button>
         </form>
       </section>
+      </div>
     </div>
   );
 }

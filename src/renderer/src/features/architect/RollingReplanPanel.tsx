@@ -84,13 +84,32 @@ export function RollingReplanPanel({
           (c.status !== 'planned' || Boolean(c.activeVersionId))
       );
     }
+    if (op === 'merge') {
+      const next = chapters.find((c) => c.chapterIndex === live.chapterIndex + 1);
+      if (
+        !next ||
+        next.volumeId !== volumeId ||
+        next.status !== 'planned' ||
+        Boolean(next.activeVersionId) ||
+        (item.mergedChapterId && next.id !== item.mergedChapterId)
+      ) {
+        return true;
+      }
+      return chapters.some(
+        (c) =>
+          c.chapterIndex > next.chapterIndex &&
+          (c.status !== 'planned' || Boolean(c.activeVersionId))
+      );
+    }
     return false;
   };
 
   const countShiftAffected = (item: ReplanProposalItem): number => {
     const live = chapterById.get(item.chapterId);
     if (!live) return 0;
-    return chapters.filter((c) => c.chapterIndex > live.chapterIndex).length;
+    const op = item.operation ?? 'update';
+    const pivotIndex = op === 'merge' ? live.chapterIndex + 1 : live.chapterIndex;
+    return chapters.filter((c) => c.chapterIndex > pivotIndex).length;
   };
 
   const hasItemDrift = (item: ReplanProposalItem): boolean => {
@@ -102,10 +121,25 @@ export function RollingReplanPanel({
     if (!live || live.status !== 'planned' || Boolean(live.activeVersionId)) {
       return false;
     }
-    return (
+    const primaryDrift =
       live.title.trim() !== item.originalTitle.trim() ||
-      live.outlineBrief.trim() !== item.originalOutlineBrief.trim()
-    );
+      live.outlineBrief.trim() !== item.originalOutlineBrief.trim();
+    if (primaryDrift) {
+      return true;
+    }
+    if (op === 'merge') {
+      const next = chapters.find((c) => c.chapterIndex === live.chapterIndex + 1);
+      if (!next) {
+        return false;
+      }
+      return (
+        (item.secondaryOriginalTitle !== undefined &&
+          next.title.trim() !== item.secondaryOriginalTitle.trim()) ||
+        (item.secondaryOriginalOutlineBrief !== undefined &&
+          next.outlineBrief.trim() !== item.secondaryOriginalOutlineBrief.trim())
+      );
+    }
+    return false;
   };
 
   const latestFinalizedIndex = useMemo(() => {
@@ -341,8 +375,46 @@ export function RollingReplanPanel({
               {visibleProposals.map((proposal) => {
                 const items = parseItems(proposal.itemsJson);
                 const pendingItems = items.filter((i) => i.decision === 'pending');
+                const pendingMergeClaimCounts = new Map<string, number>();
+                const mergeTargetByChapterId = new Map<string, string>();
+                for (const pi of pendingItems) {
+                  if ((pi.operation ?? 'update') !== 'merge') {
+                    continue;
+                  }
+                  const livePrimary = chapterById.get(pi.chapterId);
+                  const liveNext = livePrimary
+                    ? chapters.find((c) => c.chapterIndex === livePrimary.chapterIndex + 1)
+                    : undefined;
+                  const targetId = pi.mergedChapterId ?? liveNext?.id;
+                  if (targetId) {
+                    mergeTargetByChapterId.set(pi.chapterId, targetId);
+                    pendingMergeClaimCounts.set(
+                      targetId,
+                      (pendingMergeClaimCounts.get(targetId) ?? 0) + 1
+                    );
+                  }
+                }
+                const overlappingItemIds = new Set<string>();
+                for (const pi of pendingItems) {
+                  const claimTarget = mergeTargetByChapterId.get(pi.chapterId);
+                  if (claimTarget) {
+                    const targetIsAlsoPending = pendingItems.some(
+                      (other) => other.chapterId === claimTarget
+                    );
+                    if (
+                      targetIsAlsoPending ||
+                      (pendingMergeClaimCounts.get(claimTarget) ?? 0) > 1
+                    ) {
+                      overlappingItemIds.add(pi.chapterId);
+                      overlappingItemIds.add(claimTarget);
+                    }
+                  }
+                }
                 const safeApplicableItems = pendingItems.filter(
-                  (i) => !isItemBlocked(i) && !hasItemDrift(i)
+                  (i) =>
+                    !isItemBlocked(i) &&
+                    !hasItemDrift(i) &&
+                    !overlappingItemIds.has(i.chapterId)
                 );
                 const meta = PROPOSAL_STATUS_META[proposal.status];
                 return (
@@ -420,9 +492,13 @@ export function RollingReplanPanel({
                         const isEditing = editingKey === itemKey;
                         const renamed = op === 'update' && item.originalTitle !== item.proposedTitle;
                         const blocked = item.decision === 'pending' && isItemBlocked(item);
+                        const missingLive = item.decision === 'pending' && !chapterById.has(item.chapterId);
+                        const overlapped = item.decision === 'pending' && overlappingItemIds.has(item.chapterId);
                         const drifted = item.decision === 'pending' && hasItemDrift(item);
                         const shiftCount =
-                          op === 'insert_after' || op === 'split' ? countShiftAffected(item) : 0;
+                          op === 'insert_after' || op === 'split' || op === 'merge'
+                            ? countShiftAffected(item)
+                            : 0;
                         const confirmingOverwrite = confirmOverwriteKey === itemKey;
                         return (
                           <div
@@ -440,13 +516,18 @@ export function RollingReplanPanel({
                                   >
                                     {op === 'insert_after'
                                       ? `第${item.chapterIndex}章后`
-                                      : `第${item.chapterIndex}章`}
+                                      : op === 'merge'
+                                        ? `第${item.chapterIndex}–${item.chapterIndex + 1}章`
+                                        : `第${item.chapterIndex}章`}
                                   </span>
                                   {op === 'insert_after' && (
                                     <Badge tone="info">插入过渡章</Badge>
                                   )}
                                   {op === 'split' && (
                                     <Badge tone="info">拆分为 2 章</Badge>
+                                  )}
+                                  {op === 'merge' && (
+                                    <Badge tone="info">合并为 1 章</Badge>
                                   )}
                                   {renamed ? (
                                     <span>
@@ -465,6 +546,19 @@ export function RollingReplanPanel({
                                     <span className="font-medium">
                                       {item.proposedTitle} + {item.secondaryTitle ?? '后半章'}
                                     </span>
+                                  ) : op === 'merge' ? (
+                                    <span className="font-medium">
+                                      <span
+                                        className="line-through"
+                                        style={{ color: 'var(--text-muted)' }}
+                                      >
+                                        {item.originalTitle} + {item.secondaryOriginalTitle ?? `第${item.chapterIndex + 1}章`}
+                                      </span>
+                                      <span className="mx-1.5" style={{ color: 'var(--text-muted)' }}>
+                                        →
+                                      </span>
+                                      {item.proposedTitle}
+                                    </span>
                                   ) : (
                                     <span className="font-medium">{item.proposedTitle}</span>
                                   )}
@@ -476,19 +570,30 @@ export function RollingReplanPanel({
                                   )}
                                   {blocked && (
                                     <Badge tone="danger">
-                                      {op === 'update'
-                                        ? '章节已进入写作，仅可忽略'
-                                        : '后续存在已写章节，禁止顺延'}
+                                      {missingLive
+                                        ? '章节已移除或不存在，仅可忽略'
+                                        : op === 'update'
+                                          ? '章节已进入写作，仅可忽略'
+                                          : op === 'merge'
+                                            ? '相邻章不可合并或后续存在已写章节'
+                                            : '后续存在已写章节，禁止顺延'}
                                     </Badge>
+                                  )}
+                                  {!blocked && overlapped && (
+                                    <Badge tone="danger">与同提案合章重叠，请先忽略其一</Badge>
                                   )}
                                   {drifted && (
                                     <Badge tone="warn">细纲已手改</Badge>
                                   )}
                                   {!blocked &&
                                     item.decision === 'pending' &&
-                                    (op === 'insert_after' || op === 'split') &&
+                                    (op === 'insert_after' || op === 'split' || op === 'merge') &&
                                     shiftCount > 0 && (
-                                      <Badge tone="warn">将顺延后续 {shiftCount} 章</Badge>
+                                      <Badge tone="warn">
+                                        {op === 'merge'
+                                          ? `将前移后续 ${shiftCount} 章`
+                                          : `将顺延后续 ${shiftCount} 章`}
+                                      </Badge>
                                     )}
                                 </div>
                                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -595,7 +700,9 @@ export function RollingReplanPanel({
                                   color: 'var(--text-primary)'
                                 }}
                               >
-                                注意：该章标题或细纲在生成提案后已被手动修改，继续采纳将覆盖最新内容。
+                                {op === 'merge'
+                                  ? `注意：待合并章节（第 ${item.chapterIndex} 或 ${item.chapterIndex + 1} 章）的标题或细纲在生成提案后已被手动修改，继续采纳将覆盖最新内容。`
+                                  : '注意：该章标题或细纲在生成提案后已被手动修改，继续采纳将覆盖最新内容。'}
                               </div>
                             )}
 
@@ -688,6 +795,37 @@ export function RollingReplanPanel({
                                   </div>
                                   <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                                     {item.secondaryOutlineBrief}
+                                  </p>
+                                </div>
+                              </div>
+                            ) : op === 'merge' ? (
+                              <div className="grid gap-2 md:grid-cols-2">
+                                <div
+                                  className="space-y-1.5 rounded-md border px-3 py-2 text-xs"
+                                  style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
+                                >
+                                  <div className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                                    原第 {item.chapterIndex} 章《{item.originalTitle}》
+                                  </div>
+                                  <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                    {item.originalOutlineBrief || '（原细纲为空）'}
+                                  </p>
+                                  <div className="border-t pt-1.5 font-medium" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                                    原第 {item.chapterIndex + 1} 章《{item.secondaryOriginalTitle ?? '下一章'}》（合并后移除）
+                                  </div>
+                                  <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                    {item.secondaryOriginalOutlineBrief || '（原细纲为空）'}
+                                  </p>
+                                </div>
+                                <div
+                                  className="space-y-1 rounded-md border px-3 py-2 text-xs"
+                                  style={{ borderColor: 'color-mix(in srgb, var(--status-info) 35%, transparent)', background: 'var(--bg-rail)' }}
+                                >
+                                  <div className="font-medium">
+                                    合并后 · 第 {item.chapterIndex} 章《{item.proposedTitle}》
+                                  </div>
+                                  <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                    {item.proposedOutlineBrief}
                                   </p>
                                 </div>
                               </div>

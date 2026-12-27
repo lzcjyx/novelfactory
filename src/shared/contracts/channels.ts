@@ -38,6 +38,16 @@ export const IPC_CHANNELS = {
   BOOK_CANCEL_VECTOR_INDEX_REBUILD: 'book:cancelVectorIndexRebuild',
   BOOK_VECTOR_INDEX_PROGRESS: 'book:vectorIndexProgress',
   BOOK_GET_VOLUME_PACING: 'book:getVolumePacing',
+  BOOK_AUDIT_STYLE_V2: 'book:auditStyleV2',
+  BOOK_ADD_BANNED_PHRASE: 'book:addBannedPhrase',
+
+  // Prompt Library
+  PROMPT_LIST: 'prompt:list',
+  PROMPT_SAVE: 'prompt:save',
+  PROMPT_RESET: 'prompt:reset',
+  PROMPT_APPLY_PRESET: 'prompt:applyPreset',
+  PROMPT_LIST_HISTORY: 'prompt:listHistory',
+  PROMPT_ROLLBACK: 'prompt:rollback',
 
   // Architect & approval gates
   ARCHITECT_GENERATE_BLUEPRINT: 'architect:generateBlueprint',
@@ -106,6 +116,8 @@ export const IPC_CHANNELS = {
   AI_SAVE_ROUTE: 'ai:saveRoute',
   AI_GET_EMBEDDING_BINDING: 'ai:getEmbeddingBinding',
   AI_SAVE_EMBEDDING_BINDING: 'ai:saveEmbeddingBinding',
+  AI_GET_RERANKER_BINDING: 'ai:getRerankerBinding',
+  AI_SAVE_RERANKER_BINDING: 'ai:saveRerankerBinding',
   AI_GET_RUNTIME_SETTINGS: 'ai:getRuntimeSettings',
   AI_SAVE_RUNTIME_SETTINGS: 'ai:saveRuntimeSettings',
   AI_TEST_CONNECTION: 'ai:testConnection',

@@ -58,6 +58,22 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_CANCEL_VECTOR_INDEX_REBUILD, input),
   getVolumePacing: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_GET_VOLUME_PACING, input),
+  auditStyleV2: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_AUDIT_STYLE_V2, input),
+  addBannedPhrase: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_ADD_BANNED_PHRASE, input),
+  listPromptTemplates: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROMPT_LIST, input),
+  savePromptTemplate: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROMPT_SAVE, input),
+  resetPromptTemplate: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROMPT_RESET, input),
+  applyPromptPreset: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROMPT_APPLY_PRESET, input),
+  listPromptHistory: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROMPT_LIST_HISTORY, input),
+  rollbackPromptTemplate: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROMPT_ROLLBACK, input),
   onVectorIndexProgress: (listener) => {
     const wrapped = (
       _event: IpcRendererEvent,
@@ -187,6 +203,9 @@ const api: NovelFactoryApi = {
   getEmbeddingBinding: () => ipcRenderer.invoke(IPC_CHANNELS.AI_GET_EMBEDDING_BINDING),
   saveEmbeddingBinding: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_EMBEDDING_BINDING, input),
+  getRerankerBinding: () => ipcRenderer.invoke(IPC_CHANNELS.AI_GET_RERANKER_BINDING),
+  saveRerankerBinding: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_RERANKER_BINDING, input),
   getRuntimeSettings: () => ipcRenderer.invoke(IPC_CHANNELS.AI_GET_RUNTIME_SETTINGS),
   saveRuntimeSettings: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.AI_SAVE_RUNTIME_SETTINGS, input),

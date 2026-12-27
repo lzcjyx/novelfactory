@@ -1,0 +1,209 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { OpenAICompatAdapter } from '../../src/main/infra/ai/openAiCompatAdapter';
+import {
+  buildBetaReaderPrompt,
+  buildCriticPrompt,
+  buildProseWriterPrompt
+} from '../../src/main/domain/prompts';
+import { BetaReaderReportSchema } from '../../src/shared/contracts/pipeline';
+import { CriticReportSchema, normalizeCriticReportPayload } from '../../src/shared/contracts/pipeline';
+import { EVAL_BOOK_FIXTURE } from './fixture';
+import {
+  computeEvalSummary,
+  formatEvalMarkdown,
+  type EvalChapterSampleInput,
+  type EvalSummaryReport
+} from './metrics';
+
+function parseArg(name: string, fallback?: string): string | undefined {
+  const prefix = `--${name}=`;
+  const hit = process.argv.find((arg) => arg.startsWith(prefix));
+  if (hit) return hit.slice(prefix.length);
+  const idx = process.argv.indexOf(`--${name}`);
+  if (idx >= 0 && process.argv[idx + 1]) return process.argv[idx + 1];
+  return fallback;
+}
+
+async function runMockMode(): Promise<EvalChapterSampleInput[]> {
+  const samples: EvalChapterSampleInput[] = [];
+  for (const ch of EVAL_BOOK_FIXTURE.chapters) {
+    // Verify prompt builders render cleanly across Golden Three directives + stable prefix.
+    buildProseWriterPrompt({
+      povMode: EVAL_BOOK_FIXTURE.book.povMode,
+      bannedPhrasesList: '嘴角勾起一抹弧度、眼神微眯、空气仿佛凝固了',
+      minWords: 200,
+      maxWords: 1200,
+      styleFewShotSamples: '',
+      p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
+      p2TriggeredLore: '',
+      p1CharacterCardsAndSnapshots: '林渊：冷静隐忍',
+      p2RollingSummaries: '',
+      p3RagMemories: '',
+      p1OpenForeshadowing: '',
+      prevChapterTailProse: '',
+      chapterIndex: ch.chapterIndex,
+      chapterTitle: ch.title,
+      chapterBeatsFormatted: ch.outlineBrief
+    });
+
+    samples.push({
+      chapterIndex: ch.chapterIndex,
+      title: ch.title,
+      targetWords: Math.max(200, ch.mockDraft.replace(/\s+/g, '').length),
+      prose: ch.mockDraft,
+      criticScore: ch.chapterIndex === 1 ? 86 : ch.chapterIndex === 2 ? 84 : 88,
+      criticPassed: true,
+      oocIssueCount: 0,
+      betaReport: {
+        total_score: ch.chapterIndex === 1 ? 82 : ch.chapterIndex === 2 ? 80 : 85,
+        platform_taste: 'qidian',
+        is_golden_three: ch.chapterIndex <= 3,
+        drop_off_risk: 'low',
+        dimension_scores: {
+          opening_grip: 21,
+          anticipation_tension: 20,
+          payoff_density: 19,
+          hook_strength: 22
+        },
+        reader_verdict: '开篇切入迅速，人物试探与悬念钩子紧凑。',
+        suggestions: []
+      },
+      promptTokens: 2800,
+      cachedTokens: ch.chapterIndex === 1 ? 0 : 1400,
+      costUsd: ch.chapterIndex === 1 ? 0.0042 : 0.0029,
+      durationMs: 120 + ch.chapterIndex * 15
+    });
+  }
+  return samples;
+}
+
+async function runRealMode(): Promise<EvalChapterSampleInput[]> {
+  const apiKey = process.env['EVAL_API_KEY'];
+  const baseUrl = process.env['EVAL_BASE_URL'] ?? 'https://api.deepseek.com';
+  const model = process.env['EVAL_MODEL'] ?? 'deepseek-chat';
+  if (!apiKey) {
+    throw new Error(
+      'Real eval mode requires EVAL_API_KEY (and optional EVAL_BASE_URL, EVAL_MODEL).'
+    );
+  }
+  const adapter = new OpenAICompatAdapter();
+  const provider = {
+    id: 'eval-provider',
+    name: 'Eval Provider',
+    providerType: 'openai_compatible' as const,
+    baseUrl,
+    apiKey,
+    timeoutMs: 120_000,
+    extraHeaders: {},
+    isEnabled: true
+  };
+  const binding = { providerId: provider.id, model, temperature: 0.7 };
+  const samples: EvalChapterSampleInput[] = [];
+  let prevTail = '';
+
+  for (const ch of EVAL_BOOK_FIXTURE.chapters) {
+    const start = Date.now();
+    const writerPrompt = buildProseWriterPrompt({
+      povMode: EVAL_BOOK_FIXTURE.book.povMode,
+      bannedPhrasesList: '嘴角勾起一抹弧度、眼神微眯、空气仿佛凝固了',
+      minWords: 700,
+      maxWords: 1100,
+      styleFewShotSamples: '',
+      p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
+      p2TriggeredLore: '',
+      p1CharacterCardsAndSnapshots: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
+      p2RollingSummaries: '',
+      p3RagMemories: '',
+      p1OpenForeshadowing: '',
+      prevChapterTailProse: prevTail,
+      chapterIndex: ch.chapterIndex,
+      chapterTitle: ch.title,
+      chapterBeatsFormatted: ch.outlineBrief
+    });
+    const draft = await adapter.generateText(provider, binding, {
+      systemPrompt: writerPrompt.systemPrompt,
+      userPrompt: writerPrompt.userPrompt,
+      maxOutputTokens: 4096
+    });
+    const criticPrompt = buildCriticPrompt({
+      passThreshold: 75,
+      povMode: EVAL_BOOK_FIXTURE.book.povMode,
+      worldAndLoreFacts: EVAL_BOOK_FIXTURE.book.worldRulesJson,
+      characterSnapshotsFacts: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
+      chapterBeatsFormatted: ch.outlineBrief,
+      prevChapterTailSummary: prevTail.slice(-200),
+      localRuleWarnings: '无',
+      chapterIndex: ch.chapterIndex,
+      draftProse: draft.text
+    });
+    const critic = await adapter.generateStructuredJson(provider, binding, {
+      systemPrompt: criticPrompt.systemPrompt,
+      userPrompt: criticPrompt.userPrompt,
+      schema: CriticReportSchema,
+      normalize: normalizeCriticReportPayload
+    });
+    const betaPrompt = buildBetaReaderPrompt({
+      chapterIndex: ch.chapterIndex,
+      chapterTitle: ch.title,
+      platformTaste: 'qidian',
+      prevChapterSummary: prevTail.slice(-200),
+      draftProse: draft.text
+    });
+    const beta = await adapter.generateStructuredJson(provider, binding, {
+      systemPrompt: betaPrompt.systemPrompt,
+      userPrompt: betaPrompt.userPrompt,
+      schema: BetaReaderReportSchema
+    });
+    prevTail = draft.text.slice(-500);
+    samples.push({
+      chapterIndex: ch.chapterIndex,
+      title: ch.title,
+      targetWords: EVAL_BOOK_FIXTURE.book.targetChapterWords,
+      prose: draft.text,
+      criticScore: critic.data.total_score,
+      criticPassed: critic.data.passed,
+      oocIssueCount: critic.data.issues.filter(
+        (i) => i.category === 'ooc' || i.category === 'info_leak'
+      ).length,
+      betaReport: beta.data,
+      promptTokens: draft.usage.promptTokens + critic.usage.promptTokens + beta.usage.promptTokens,
+      cachedTokens: draft.usage.cachedTokens + critic.usage.cachedTokens + beta.usage.cachedTokens,
+      costUsd: draft.costUsd + critic.costUsd + beta.costUsd,
+      durationMs: Date.now() - start
+    });
+  }
+  return samples;
+}
+
+async function main(): Promise<void> {
+  const mode = (parseArg('mode', 'mock') === 'real' ? 'real' : 'mock') as 'mock' | 'real';
+  const label = parseArg('label', mode === 'mock' ? 'v5p1-mock-baseline' : 'v5p1-real-run')!;
+  const baselinePath = parseArg('baseline');
+  const outDir = resolve(process.cwd(), 'out/eval-reports');
+  mkdirSync(outDir, { recursive: true });
+
+  const bannedPhrases = ['嘴角勾起一抹弧度', '眼神微眯', '空气仿佛凝固了'];
+  const samples = mode === 'real' ? await runRealMode() : await runMockMode();
+  const report = computeEvalSummary({ label, mode, bannedPhrases, samples });
+
+  let baseline: EvalSummaryReport | null = null;
+  if (baselinePath && existsSync(baselinePath)) {
+    baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as EvalSummaryReport;
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const jsonPath = resolve(outDir, `${label}-${stamp}.json`);
+  const mdPath = resolve(outDir, `${label}-${stamp}.md`);
+  const markdown = formatEvalMarkdown(report, baseline);
+  writeFileSync(jsonPath, JSON.stringify(report, null, 2), 'utf8');
+  writeFileSync(mdPath, markdown, 'utf8');
+
+  console.log(markdown);
+  console.log(`\nSaved JSON: ${jsonPath}\nSaved MD:   ${mdPath}`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

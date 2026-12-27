@@ -13,18 +13,23 @@ import {
   Wifi
 } from 'lucide-react';
 import {
+  DEFAULT_BETA_READER_SETTINGS,
   RECOMMENDED_ROUTE_PRESETS,
   supportsEmbeddings,
   type RoutePresetDefinition
 } from '@shared/contracts/ai';
+import { isDeepSeekOffPeakUtc } from '@shared/utils/offPeak';
 import type { ResumePipelineAction } from '@shared/contracts/pipeline';
 import type {
   AgentRole,
   AgentRouteConfig,
+  BetaReaderSettings,
+  ExportPlatformPreset,
   ModelBinding
 } from '@shared/types/domain';
 import {
   ApprovalBadge,
+  Badge,
   RunStatusBadge
 } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
@@ -44,6 +49,7 @@ import {
   type ThinkingModeValue
 } from './factoryShared';
 import { LocalStoragePanel } from './LocalStoragePanel';
+import { PromptLibraryPanel } from './PromptLibraryPanel';
 import { ProvidersPanel } from './ProvidersPanel';
 
 export function FactoryView() {
@@ -101,10 +107,15 @@ export function FactoryView() {
   const [embProviderId, setEmbProviderId] = useState('');
   const [embModel, setEmbModel] = useState('BAAI/bge-m3');
 
-  // Runtime cooldown / throttling draft
+  // Runtime cooldown / throttling & Beta Reader draft
   const [sessionLimitCooldownDraft, setSessionLimitCooldownDraft] = useState('5000');
   const [interStageDelayDraft, setInterStageDelayDraft] = useState('0');
+  const [betaReaderDraft, setBetaReaderDraft] = useState<BetaReaderSettings>({
+    ...DEFAULT_BETA_READER_SETTINGS
+  });
+  const [betaThresholdDraft, setBetaThresholdDraft] = useState('');
   const [isSavingRuntimeSettings, setIsSavingRuntimeSettings] = useState(false);
+  const offPeakInfo = useMemo(() => isDeepSeekOffPeakUtc(), []);
 
   useEffect(() => {
     if (!bookState || bookState.volumes.length === 0) {
@@ -192,7 +203,14 @@ export function FactoryView() {
   useEffect(() => {
     setSessionLimitCooldownDraft(String(runtimeSettings.sessionLimitCooldownMs));
     setInterStageDelayDraft(String(runtimeSettings.interStageDelayMs));
-  }, [runtimeSettings.sessionLimitCooldownMs, runtimeSettings.interStageDelayMs]);
+    const br = runtimeSettings.betaReader ?? DEFAULT_BETA_READER_SETTINGS;
+    setBetaReaderDraft(br);
+    setBetaThresholdDraft(br.blockingThreshold !== null ? String(br.blockingThreshold) : '');
+  }, [
+    runtimeSettings.sessionLimitCooldownMs,
+    runtimeSettings.interStageDelayMs,
+    runtimeSettings.betaReader
+  ]);
 
   const activeVolume = useMemo(
     () => bookState?.volumes.find((v) => v.id === selectedVolId) ?? null,
@@ -526,18 +544,36 @@ export function FactoryView() {
       pushToast('warn', '阶段间冷却间隔需为 0–60000 ms 的整数');
       return;
     }
+    const trimmedBetaThreshold = betaThresholdDraft.trim();
+    let parsedBetaThreshold: number | null = null;
+    if (trimmedBetaThreshold) {
+      if (!/^\d+$/.test(trimmedBetaThreshold)) {
+        pushToast('warn', 'Beta Reader 拦截阈值需为 1–100 的整数（留空仅软告警）');
+        return;
+      }
+      const n = Number(trimmedBetaThreshold);
+      if (n < 1 || n > 100) {
+        pushToast('warn', 'Beta Reader 拦截阈值需为 1–100 的整数（留空仅软告警）');
+        return;
+      }
+      parsedBetaThreshold = n;
+    }
     setIsSavingRuntimeSettings(true);
     try {
       const saved = await getApi().saveRuntimeSettings({
         sessionLimitCooldownMs: parsedCooldown,
-        interStageDelayMs: parsedStageDelay
+        interStageDelayMs: parsedStageDelay,
+        betaReader: {
+          ...betaReaderDraft,
+          blockingThreshold: parsedBetaThreshold
+        }
       });
       setSessionLimitCooldownDraft(String(saved.sessionLimitCooldownMs));
       setInterStageDelayDraft(String(saved.interStageDelayMs));
       await refreshAiConfig();
       pushToast(
         'ok',
-        `已保存冷却策略：429 会话冷却 ${saved.sessionLimitCooldownMs}ms · 阶段间隔 ${saved.interStageDelayMs}ms`
+        `已保存冷却策略：429 会话冷却 ${saved.sessionLimitCooldownMs}ms · 阶段间隔 ${saved.interStageDelayMs}ms${saved.betaReader?.enabled ? ' · Beta Reader 已启用' : ''}`
       );
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
@@ -661,7 +697,15 @@ export function FactoryView() {
           icon={Activity}
           title="卷内五步批跑控制台"
           right={
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                tone={offPeakInfo.isOffPeak ? 'ok' : 'neutral'}
+                dot
+              >
+                <span data-testid="deepseek-offpeak-badge" title={offPeakInfo.windowDesc}>
+                  {offPeakInfo.label}
+                </span>
+              </Badge>
               {liveRun && (
                 <span className="font-mono-data text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   #{liveRun.currentChapterIndex} · ${liveRun.spentUsd.toFixed(4)}
@@ -1563,8 +1607,72 @@ export function FactoryView() {
           <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
             命中 <code className="font-mono-data">user_session_limit</code> 时按 1×/2×/3× 冷却重试（设 0 回退常规退避）。阶段间隔仅在相邻阶段间生效，普通云端 API 保持 0 即可。
           </p>
+
+          {/* Beta Reader commercial retention gate */}
+          <div
+            className="flex flex-wrap items-center gap-3 border-t pt-2.5 text-[11.5px]"
+            style={{ borderColor: 'var(--border-subtle)' }}
+            data-testid="beta-reader-settings-row"
+          >
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                checked={betaReaderDraft.enabled}
+                onChange={(e) =>
+                  setBetaReaderDraft((prev) => ({ ...prev, enabled: e.target.checked }))
+                }
+                data-testid="beta-reader-enabled-checkbox"
+              />
+              <span>启用 Beta Reader 追读力试读</span>
+            </label>
+            <select
+              className="nf-input px-2 py-1 text-xs"
+              aria-label="Beta Reader 平台口味"
+              value={betaReaderDraft.platformTaste}
+              onChange={(e) =>
+                setBetaReaderDraft((prev) => ({
+                  ...prev,
+                  platformTaste: e.target.value as ExportPlatformPreset
+                }))
+              }
+            >
+              <option value="standard">口味：通用商业</option>
+              <option value="qidian">口味：起点厚重</option>
+              <option value="fanqie">口味：番茄爽文</option>
+              <option value="jinjiang">口味：晋江情感</option>
+            </select>
+            <select
+              className="nf-input px-2 py-1 text-xs"
+              aria-label="Beta Reader 复用角色"
+              value={betaReaderDraft.role}
+              onChange={(e) =>
+                setBetaReaderDraft((prev) => ({
+                  ...prev,
+                  role: e.target.value as BetaReaderSettings['role']
+                }))
+              }
+            >
+              <option value="extractor">模型：复用 Extractor（省钱）</option>
+              <option value="planner">模型：复用 Planner</option>
+              <option value="critic">模型：复用 Critic</option>
+            </select>
+            <label className="inline-flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+              <span>拦截线</span>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                placeholder="仅软提示"
+                className="nf-input font-mono-data w-20 px-2 py-1 text-xs"
+                value={betaThresholdDraft}
+                onChange={(e) => setBetaThresholdDraft(e.target.value)}
+              />
+            </label>
+          </div>
         </div>
       </section>
+
+      <PromptLibraryPanel />
 
       <BudgetPricingPanel />
     </div>

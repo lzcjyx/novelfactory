@@ -1,7 +1,15 @@
+import { useEffect, useState } from 'react';
 import { ListFilter, Pencil, RotateCw, Sparkles } from 'lucide-react';
-import type { ModelBinding, ProviderProfileMeta } from '@shared/types/domain';
+import type {
+  ModelBinding,
+  ProviderProfileMeta,
+  RerankerBindingStatus
+} from '@shared/types/domain';
+import { isLikelyRerankModel } from '@shared/contracts/ai';
 import { Badge } from '@renderer/components/Badge';
+import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import { getApi } from '@renderer/lib/ipc';
 import { VectorIndexPanel } from './VectorIndexPanel';
 import { SectionHeading } from './factoryShared';
 
@@ -26,9 +34,43 @@ export function EmbeddingPanel({
   onFetchModels: (providerId: string, opts?: { kind?: 'chat' | 'embedding' }) => Promise<void>;
   onSaveEmbedding: (binding: ModelBinding | null) => Promise<void>;
 }) {
+  const pushToast = useAppStore((s) => s.pushToast);
   const embeddingStatus = useWorkspaceStore((s) => s.embeddingStatus);
   const modelsByProvider = useWorkspaceStore((s) => s.modelsByProvider);
   const loadingModelsByProvider = useWorkspaceStore((s) => s.loadingModelsByProvider);
+  const [rerankerStatus, setRerankerStatus] = useState<RerankerBindingStatus | null>(null);
+  const [rerankProviderId, setRerankProviderId] = useState('');
+  const [rerankModel, setRerankModel] = useState('BAAI/bge-reranker-v2-m3');
+
+  useEffect(() => {
+    void getApi()
+      .getRerankerBinding()
+      .then((res) => {
+        setRerankerStatus(res);
+        if (res.binding) {
+          setRerankProviderId(res.binding.providerId);
+          setRerankModel(res.binding.model);
+        }
+      })
+      .catch(() => {
+        // ignore if unavailable
+      });
+  }, []);
+
+  const handleSaveReranker = async (binding: ModelBinding | null) => {
+    try {
+      const next = await getApi().saveRerankerBinding({ binding });
+      setRerankerStatus(next);
+      pushToast(
+        next.enabled ? 'ok' : 'info',
+        next.enabled
+          ? `已启用 Reranker 精排：${next.providerName ?? ''} / ${next.binding?.model ?? ''}`
+          : '已清除 Reranker 精排绑定，默认使用 RRF 融合排序'
+      );
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
 
   return (
     <section className="nf-panel space-y-3.5 p-5">
@@ -192,6 +234,77 @@ export function EmbeddingPanel({
         </p>
       )}
       <VectorIndexPanel />
+
+      {/* Optional Cross-Encoder Reranker */}
+      <div
+        className="space-y-2 border-t pt-3.5"
+        style={{ borderColor: 'var(--border-subtle)' }}
+        data-testid="reranker-binding-section"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[12px] font-medium">
+            可选 Reranker 精排（RRF Top-20 → Top-K）
+          </div>
+          <Badge tone={rerankerStatus?.enabled ? 'ok' : 'neutral'} dot>
+            {rerankerStatus?.enabled ? '已启用精排' : '未启用（RRF 默认）'}
+          </Badge>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            className="nf-input max-w-xs px-2.5 py-1.5 text-xs"
+            value={rerankProviderId}
+            onChange={(e) => setRerankProviderId(e.target.value)}
+            data-testid="reranker-provider-select"
+          >
+            <option value="">-- 选择 Reranker 供应商 --</option>
+            {embeddingProviders.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.providerType})
+              </option>
+            ))}
+          </select>
+          <input
+            className="nf-input font-mono-data min-w-[14rem] flex-1 px-2.5 py-1.5 text-xs"
+            list="rerank-model-suggestions"
+            placeholder="例如：BAAI/bge-reranker-v2-m3"
+            value={rerankModel}
+            onChange={(e) => setRerankModel(e.target.value)}
+            data-testid="reranker-model-input"
+          />
+          <datalist id="rerank-model-suggestions">
+            {(rerankProviderId ? modelsByProvider[rerankProviderId] ?? [] : [])
+              .filter((m) => isLikelyRerankModel(m.id))
+              .map((m) => (
+                <option key={m.id} value={m.id} />
+              ))}
+          </datalist>
+          <button
+            type="button"
+            disabled={!rerankProviderId || !rerankModel.trim()}
+            onClick={() =>
+              void handleSaveReranker({
+                providerId: rerankProviderId,
+                model: rerankModel.trim()
+              })
+            }
+            data-testid="save-reranker-btn"
+            className="nf-btn-secondary px-3 py-1.5 text-xs"
+          >
+            启用精排
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSaveReranker(null)}
+            data-testid="clear-reranker-btn"
+            className="nf-btn-ghost px-2.5 py-1.5 text-xs"
+          >
+            清除
+          </button>
+        </div>
+        <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          调用兼容端点 <code className="font-mono-data">/rerank</code>（如 SiliconFlow / Jina / vLLM），失败时自动优雅降级回 RRF。
+        </p>
+      </div>
     </section>
   );
 }
