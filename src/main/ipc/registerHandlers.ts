@@ -104,8 +104,10 @@ import {
   VolumePacingInputSchema,
   AnfSkillExportInputSchema,
   AnfSkillImportInputSchema,
+  BatchImportResultJsonlInputSchema,
   BatchJobExportInputSchema,
   ImageGenAssetInputSchema,
+  OffPeakScheduleRunInputSchema,
   OptionalBookIdInputSchema,
   SeriesIdInputSchema,
   SeriesLinkBookInputSchema,
@@ -115,12 +117,14 @@ import {
   SeriesUnlinkBookInputSchema,
   SeriesUpsertInputSchema,
   SetCharacterAvatarInputSchema,
+  SwapChapterOrderInputSchema,
   UpdateCharacterRelationshipInputSchema,
   UpdateCharacterSnapshotMetaInputSchema,
   WebDavSaveConfigInputSchema,
   WebDavUploadBookInputSchema,
   WorkshopChatSendInputSchema,
   WorkshopCreateLoreCandidateInputSchema,
+  WorkshopCreateOutlineProposalInputSchema,
   UpsertLoreInputSchema,
   UsageFilterInputSchema,
   VectorIndexStatusInputSchema,
@@ -654,6 +658,7 @@ export function registerIpcHandlers(services: IpcServices): void {
       }
       return { chapter, version };
     });
+    wm.notifyWebDavBookChanged?.(input.bookId);
     wm.syncBookIndex(input.bookId);
     return result;
   });
@@ -1266,6 +1271,28 @@ export function registerIpcHandlers(services: IpcServices): void {
     }
     return services.autoUpdateService.quitAndInstall();
   });
+  handleSafe(IPC_CHANNELS.WORKSHOP_CREATE_OUTLINE_PROPOSAL, (payload) => {
+    const input = WorkshopCreateOutlineProposalInputSchema.parse(payload);
+    return requireWorkspace().workshopCreateOutlineProposal(input);
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_SWAP_ORDER, (payload) => {
+    const input = SwapChapterOrderInputSchema.parse(payload);
+    return requireWorkspace().swapChapterOrder(input);
+  });
+  handleSafe(IPC_CHANNELS.BATCH_JOB_IMPORT_RESULT, (payload) => {
+    const input = BatchImportResultJsonlInputSchema.parse(payload);
+    return requireWorkspace().importBatchResultJsonl(input);
+  });
+  handleSafe(IPC_CHANNELS.OFFPEAK_GET_SCHEDULE, () =>
+    requireWorkspace().getOffPeakSchedule()
+  );
+  handleSafe(IPC_CHANNELS.OFFPEAK_SCHEDULE_RUN, (payload) => {
+    const input = OffPeakScheduleRunInputSchema.parse(payload);
+    return requireWorkspace().scheduleOffPeakRun(input);
+  });
+  handleSafe(IPC_CHANNELS.OFFPEAK_CANCEL_RUN, () =>
+    requireWorkspace().cancelOffPeakRun()
+  );
   handleSafe(IPC_CHANNELS.STUDIO_GHOST_COMPLETE, (payload) => {
     const input = GhostCompleteProseInputSchema.parse(payload);
     return requireWorkspace().ghostCompleteProse(input);

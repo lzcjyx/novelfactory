@@ -312,6 +312,7 @@ export interface GlobalRepositoryPort extends UsageRecorderPort, PricingLookupPo
   listGeminiCaches?(bookId?: string): GeminiContextCacheRecord[];
   upsertGeminiCache?(record: Omit<GeminiContextCacheRecord, 'createdAt'>): GeminiContextCacheRecord;
   deleteExpiredGeminiCaches?(nowMs: number): number;
+  deleteGeminiCacheByName?(name: string): number;
 
   listBatchJobs?(bookId?: string): BatchJobRecord[];
   upsertBatchJob?(record: Omit<BatchJobRecord, 'createdAt' | 'updatedAt'>): BatchJobRecord;

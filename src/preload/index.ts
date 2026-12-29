@@ -139,6 +139,16 @@ const api: NovelFactoryApi = {
   getUpdateStatus: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATUS),
   checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
   installUpdateNow: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL),
+  workshopCreateOutlineProposal: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSHOP_CREATE_OUTLINE_PROPOSAL, input),
+  swapChapterOrder: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_SWAP_ORDER, input),
+  importBatchResultJsonl: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BATCH_JOB_IMPORT_RESULT, input),
+  getOffPeakSchedule: () => ipcRenderer.invoke(IPC_CHANNELS.OFFPEAK_GET_SCHEDULE),
+  scheduleOffPeakRun: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.OFFPEAK_SCHEDULE_RUN, input),
+  cancelOffPeakRun: () => ipcRenderer.invoke(IPC_CHANNELS.OFFPEAK_CANCEL_RUN),
   ghostCompleteProse: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.STUDIO_GHOST_COMPLETE, input),
   onVectorIndexProgress: (listener) => {

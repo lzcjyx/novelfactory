@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookPlus, MessageSquare, ScrollText, Send, Trash2, UserCheck, X } from 'lucide-react';
+import { BookPlus, GitBranch, MessageSquare, ScrollText, Send, Trash2, UserCheck, X } from 'lucide-react';
 import type { WorkshopChatMessage, WorkshopChatMode } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
@@ -92,6 +92,22 @@ export function WorkshopChatDrawer({
       });
       await refreshActiveBook();
       pushToast('ok', '已存为待审世界书词条（前往「设定与角色」审核）');
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleSaveAsOutlineProposal = async (content: string) => {
+    try {
+      const snippet = content.replace(/\s+/g, ' ').trim();
+      await getApi().workshopCreateOutlineProposal({
+        bookId,
+        chapterId,
+        proposedOutlineBrief: snippet.slice(0, 1200),
+        changeReason: `来自 Workshop 第${chapterIndex}章共创对话一键沉淀`
+      });
+      await refreshActiveBook();
+      pushToast('ok', '已存为待审细纲修订提案（前往「策划向导 → 滚动重规划」审阅）');
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     }
@@ -194,7 +210,7 @@ export function WorkshopChatDrawer({
         {messages.length === 0 ? (
           <p className="py-8 text-center text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
             {mode === 'brainstorm'
-              ? '已挂载当前书世界铁律、未回收伏笔与本章细纲。聊聊反转、节奏或卡点吧。'
+              ? '已挂载当前书世界铁律、已解锁世界书、未回收伏笔、远期记忆 RAG 与本章细纲。聊聊反转、节奏或卡点吧。'
               : '已严格锁定该角色截至本章前的防剧透快照，可直接试探口癖与动机。'}
           </p>
         ) : (
@@ -236,6 +252,15 @@ export function WorkshopChatDrawer({
                   >
                     <BookPlus size={10} />
                     存为待审词条
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveAsOutlineProposal(msg.content)}
+                    className="nf-btn-ghost inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px]"
+                    data-testid="workshop-save-outline-btn"
+                  >
+                    <GitBranch size={10} />
+                    存为细纲提案
                   </button>
                 </div>
               )}

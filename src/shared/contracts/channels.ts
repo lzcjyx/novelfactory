@@ -180,5 +180,11 @@ export const IPC_CHANNELS = {
   CHARACTER_SNAPSHOT_UPDATE_META: 'character:updateSnapshotMeta',
   UPDATE_GET_STATUS: 'update:getStatus',
   UPDATE_CHECK: 'update:check',
-  UPDATE_INSTALL: 'update:install'
+  UPDATE_INSTALL: 'update:install',
+  WORKSHOP_CREATE_OUTLINE_PROPOSAL: 'workshop:createOutlineProposal',
+  CHAPTER_SWAP_ORDER: 'chapter:swapOrder',
+  BATCH_JOB_IMPORT_RESULT: 'batchjob:importResult',
+  OFFPEAK_GET_SCHEDULE: 'offpeak:getSchedule',
+  OFFPEAK_SCHEDULE_RUN: 'offpeak:scheduleRun',
+  OFFPEAK_CANCEL_RUN: 'offpeak:cancelRun'
 } as const;

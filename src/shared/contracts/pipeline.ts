@@ -1631,6 +1631,31 @@ export const UpdateCharacterSnapshotMetaInputSchema = z.object({
   asymmetricBeliefs: z.array(AsymmetricBeliefSchema).max(40)
 });
 
+export const WorkshopCreateOutlineProposalInputSchema = z.object({
+  bookId: z.string().min(1),
+  chapterId: z.string().min(1),
+  proposedOutlineBrief: z.string().trim().min(1).max(3000),
+  changeReason: z.string().max(300).optional()
+});
+
+export const SwapChapterOrderInputSchema = z.object({
+  bookId: z.string().min(1),
+  volumeId: z.string().min(1),
+  sourceChapterId: z.string().min(1),
+  targetChapterId: z.string().min(1)
+});
+
+export const BatchImportResultJsonlInputSchema = z.object({
+  bookId: z.string().min(1),
+  rawJsonl: z.string().min(1).max(32_000_000),
+  jobId: z.string().min(1).optional()
+});
+
+export const OffPeakScheduleRunInputSchema = z.object({
+  bookId: z.string().min(1),
+  volumeId: z.string().min(1)
+});
+
 export const SelectArchivePathInputSchema = z
   .object({
     title: z.string().trim().max(120).optional(),

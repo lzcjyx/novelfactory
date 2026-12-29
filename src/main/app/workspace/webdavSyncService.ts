@@ -196,3 +196,41 @@ export async function listWebDavRemoteFilesImpl(params: {
   const xml = await res.text();
   return parseWebDavPropfindXml(xml);
 }
+
+/**
+ * Debounced non-blocking WebDAV auto-upload scheduler triggered after save/finalize
+ * when `autoSyncEnabled` is enabled. Never throws into the writing flow.
+ */
+export class WebDavAutoSyncScheduler {
+  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(
+    private readonly uploadFn: (bookId: string) => Promise<unknown>,
+    private readonly isEnabledFn: () => boolean,
+    private readonly debounceMs = 2500,
+    private readonly onError?: (bookId: string, err: unknown) => void
+  ) {}
+
+  notifyBookChanged(bookId: string): boolean {
+    if (!this.isEnabledFn()) return false;
+    const prev = this.timers.get(bookId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.timers.delete(bookId);
+      if (!this.isEnabledFn()) return;
+      void this.uploadFn(bookId).catch((err) => {
+        this.onError?.(bookId, err);
+      });
+    }, this.debounceMs);
+    timer.unref?.();
+    this.timers.set(bookId, timer);
+    return true;
+  }
+
+  dispose(): void {
+    for (const timer of this.timers.values()) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
+  }
+}

@@ -101,3 +101,130 @@ export function exportVolumeBatchJsonlImpl(params: {
     ? params.globalRepo.upsertBatchJob(record)
     : { ...record, createdAt: Date.now(), updatedAt: Date.now() };
 }
+
+export interface BatchImportResultSummary {
+  importedCount: number;
+  skippedCount: number;
+  errors: string[];
+  updatedChapterIds: string[];
+}
+
+function parseBatchLinePayload(
+  line: string
+): { key: string; content: string; model: string } | null {
+  const parsed = JSON.parse(line) as Record<string, unknown>;
+  // OpenAI Batch API result shape
+  if (typeof parsed.custom_id === 'string') {
+    const resp = parsed.response as { body?: { model?: string; choices?: Array<{ message?: { content?: string } }> } } | undefined;
+    const text = resp?.body?.choices?.[0]?.message?.content;
+    if (typeof text === 'string' && text.trim()) {
+      return {
+        key: parsed.custom_id,
+        content: text.trim(),
+        model: typeof resp?.body?.model === 'string' ? resp.body.model : 'batch-openai'
+      };
+    }
+    return null;
+  }
+  // Gemini Batch API result shape
+  if (typeof parsed.key === 'string') {
+    const resp = parsed.response as {
+      modelVersion?: string;
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    } | undefined;
+    const text = resp?.candidates?.[0]?.content?.parts
+      ?.map((p) => (typeof p.text === 'string' ? p.text : ''))
+      .join('');
+    if (typeof text === 'string' && text.trim()) {
+      return {
+        key: parsed.key,
+        content: text.trim(),
+        model: typeof resp?.modelVersion === 'string' ? resp.modelVersion : 'batch-gemini'
+      };
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Imports completed OpenAI / Gemini Batch API `.jsonl` outputs into `chapter_versions`
+ * as `ai_initial` drafts and optionally marks the tracked `batch_jobs` row as `completed`.
+ */
+export function importBatchResultJsonlImpl(params: {
+  ctx: OpenedBookContext;
+  globalRepo: GlobalRepositoryPort;
+  bookId: string;
+  rawJsonl: string;
+  jobId?: string;
+}): BatchImportResultSummary {
+  const book = params.ctx.repo.getBook(params.bookId);
+  if (!book) {
+    throw new PipelineStateError(`Book "${params.bookId}" not found.`);
+  }
+  const lines = params.rawJsonl
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  let importedCount = 0;
+  let skippedCount = 0;
+  const errors: string[] = [];
+  const updatedChapterIds: string[] = [];
+
+  params.ctx.repo.transaction(() => {
+    for (let i = 0; i < lines.length; i += 1) {
+      let item: { key: string; content: string; model: string } | null = null;
+      try {
+        item = parseBatchLinePayload(lines[i]!);
+      } catch (err) {
+        errors.push(`第 ${i + 1} 行 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+        skippedCount += 1;
+        continue;
+      }
+      if (!item) {
+        skippedCount += 1;
+        continue;
+      }
+      // Key format produced by exportVolumeBatchJsonlImpl: `ch-<index>-<chapterId>`
+      const m = item.key.match(/^ch-(\d+)-(.+)$/);
+      const chapter =
+        (m ? params.ctx.repo.getChapter(m[2]!) : null) ??
+        (m ? params.ctx.repo.getChapterByIndex(Number(m[1])) : null);
+      if (!chapter) {
+        errors.push(`第 ${i + 1} 行未找到对应章节：${item.key}`);
+        skippedCount += 1;
+        continue;
+      }
+      const wordCount = item.content.replace(/\s+/g, '').length;
+      const version = params.ctx.repo.createChapterVersion({
+        id: `ver-batch-${randomUUID().slice(0, 12)}`,
+        chapterId: chapter.id,
+        source: 'ai_initial',
+        contentMd: item.content,
+        contextManifestJson: JSON.stringify({ source: 'batch_jsonl', batchKey: item.key }),
+        criticReportJson: null,
+        modelUsed: item.model,
+        tokenUsageJson: '{}'
+      });
+      params.ctx.repo.updateChapter(chapter.id, {
+        activeVersionId: version.id,
+        wordCount,
+        status: 'approved'
+      });
+      importedCount += 1;
+      updatedChapterIds.push(chapter.id);
+    }
+  });
+
+  if (params.jobId && params.globalRepo.listBatchJobs && params.globalRepo.upsertBatchJob) {
+    const existing = params.globalRepo.listBatchJobs(params.bookId).find((j) => j.id === params.jobId);
+    if (existing) {
+      params.globalRepo.upsertBatchJob({
+        ...existing,
+        status: importedCount > 0 ? 'completed' : 'failed'
+      });
+    }
+  }
+
+  return { importedCount, skippedCount, errors, updatedChapterIds };
+}

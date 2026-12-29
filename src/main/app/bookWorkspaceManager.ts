@@ -167,7 +167,8 @@ import {
 import {
   ghostCompleteProseImpl,
   workshopChatImpl,
-  workshopCreateLoreCandidateImpl
+  workshopCreateLoreCandidateImpl,
+  workshopCreateOutlineProposalImpl
 } from './workspace/workshopChatService';
 import {
   deleteSeriesImpl,
@@ -177,12 +178,17 @@ import {
   unlinkBookFromSeriesImpl,
   upsertSeriesImpl
 } from './workspace/seriesService';
-import { exportVolumeBatchJsonlImpl } from './workspace/batchJobService';
+import {
+  exportVolumeBatchJsonlImpl,
+  importBatchResultJsonlImpl
+} from './workspace/batchJobService';
+import { OffPeakAutoRunner } from './workspace/offPeakAutoRunner';
 import {
   exportAnfSkillPackImpl,
   importAnfSkillPackImpl
 } from './workspace/anfSkillPackService';
 import {
+  WebDavAutoSyncScheduler,
   getWebDavConfigImpl,
   listWebDavRemoteFilesImpl,
   saveWebDavConfigImpl,
@@ -218,6 +224,8 @@ export class BookWorkspaceManager {
   private readonly loreMatcher = new LoreMatcher();
   private readonly rollbackService = new RollbackService();
   private readonly mcpServer: LocalMcpServer;
+  private readonly offPeakAutoRunner: OffPeakAutoRunner;
+  private readonly webdavAutoSync: WebDavAutoSyncScheduler;
 
   constructor(private readonly deps: BookWorkspaceManagerDeps) {
     this.clock = deps.clock ?? { nowMs: () => Date.now() };
@@ -228,6 +236,31 @@ export class BookWorkspaceManager {
       },
       getRepo: (bookId) => this.opened.get(bookId)?.repo ?? null
     });
+    this.offPeakAutoRunner = new OffPeakAutoRunner((bookId, volumeId) => {
+      const ctx = this.opened.get(bookId);
+      if (!ctx) return;
+      const pending = ctx.repo
+        .listChaptersByVolume(volumeId)
+        .filter((c) => c.status === 'planned')
+        .sort((a, b) => a.chapterIndex - b.chapterIndex);
+      if (pending.length === 0) return;
+      void this.startPipelineWithBackup({
+        bookId,
+        volumeId,
+        startChapterIndex: pending[0]!.chapterIndex,
+        endChapterIndex: pending[pending.length - 1]!.chapterIndex
+      }).catch(() => {
+        // Non-fatal background trigger; UI shows pipeline status on next refresh
+      });
+    }, this.clock);
+    this.webdavAutoSync = new WebDavAutoSyncScheduler(
+      (bookId) => this.uploadBookToWebDav(bookId),
+      () => {
+        const cfg = this.getWebDavConfig();
+        return cfg.autoSyncEnabled && Boolean(cfg.endpointUrl) && Boolean(this.deps.secretVault);
+      },
+      2500
+    );
   }
 
   getDefaultBooksRootDir(): string {
@@ -2371,7 +2404,89 @@ export class BookWorkspaceManager {
     }
   }
 
+  // V7 P1: Workshop outline proposal, Story Canvas reorder, Batch JSONL import, WebDAV auto-sync & Off-Peak auto-runner
+  workshopCreateOutlineProposal(input: {
+    bookId: string;
+    chapterId: string;
+    proposedOutlineBrief: string;
+    changeReason?: string;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    return workshopCreateOutlineProposalImpl({
+      ctx,
+      bookId: input.bookId,
+      chapterId: input.chapterId,
+      proposedOutlineBrief: input.proposedOutlineBrief,
+      changeReason: input.changeReason
+    });
+  }
+
+  swapChapterOrder(input: {
+    bookId: string;
+    volumeId: string;
+    sourceChapterId: string;
+    targetChapterId: string;
+  }): { ok: true } {
+    const ctx = this.ensureOpened(input.bookId);
+    if (input.sourceChapterId === input.targetChapterId) {
+      return { ok: true };
+    }
+    ctx.repo.transaction(() => {
+      const a = ctx.repo.getChapter(input.sourceChapterId);
+      const b = ctx.repo.getChapter(input.targetChapterId);
+      if (!a || !b) {
+        throw new PipelineStateError('待调整顺序的章节不存在。');
+      }
+      if (a.volumeId !== input.volumeId || b.volumeId !== input.volumeId || a.volumeId !== b.volumeId) {
+        throw new PipelineStateError('Story Canvas 仅支持同卷内拖拽重排章号。');
+      }
+      const idxA = a.chapterIndex;
+      const idxB = b.chapterIndex;
+      const sentinel = -Math.max(999_999, Math.abs(idxA) + Math.abs(idxB) + 100);
+      const now = this.clock.nowMs();
+      const stmt = ctx.db.prepare('UPDATE chapters SET chapter_index = ?, updated_at = ? WHERE id = ?');
+      stmt.run(sentinel, now, a.id);
+      stmt.run(idxA, now, b.id);
+      stmt.run(idxB, now, a.id);
+    });
+    return { ok: true };
+  }
+
+  importBatchResultJsonl(input: {
+    bookId: string;
+    rawJsonl: string;
+    jobId?: string;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    return importBatchResultJsonlImpl({
+      ctx,
+      globalRepo: this.deps.globalRepo,
+      bookId: input.bookId,
+      rawJsonl: input.rawJsonl,
+      jobId: input.jobId
+    });
+  }
+
+  getOffPeakSchedule() {
+    return this.offPeakAutoRunner.getStatus();
+  }
+
+  scheduleOffPeakRun(input: { bookId: string; volumeId: string }) {
+    this.ensureOpened(input.bookId);
+    return this.offPeakAutoRunner.schedule(input.bookId, input.volumeId);
+  }
+
+  cancelOffPeakRun() {
+    return this.offPeakAutoRunner.cancel();
+  }
+
+  notifyWebDavBookChanged(bookId: string): boolean {
+    return this.webdavAutoSync.notifyBookChanged(bookId);
+  }
+
   closeAll(): void {
+    this.offPeakAutoRunner.dispose();
+    this.webdavAutoSync.dispose();
     void this.mcpServer.stop();
     for (const controller of this.rebuildingBooks.values()) {
       controller.abort();

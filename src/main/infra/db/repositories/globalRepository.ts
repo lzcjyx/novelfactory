@@ -1283,6 +1283,12 @@ export class GlobalRepository implements GlobalRepositoryPort {
       .run(nowMs).changes;
   }
 
+  deleteGeminiCacheByName(name: string): number {
+    return this.db
+      .prepare<[string]>('DELETE FROM gemini_context_caches WHERE name = ?')
+      .run(name).changes;
+  }
+
   listBatchJobs(bookId?: string): BatchJobRecord[] {
     const rows = bookId
       ? this.db

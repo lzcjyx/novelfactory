@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowDownCircle, Clock, Cloud, Database, FileJson2, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type {
   AppUpdateStatus,
   BatchJobRecord,
   GeminiContextCacheRecord,
+  OffPeakScheduleStatus,
   OffPeakWindowStatus,
   WebDavConfigMeta,
   WebDavSyncFileInfo
@@ -33,25 +34,82 @@ export function EcoSyncAndCostPanel() {
   const [webdavPassword, setWebdavPassword] = useState('');
   const [remoteFiles, setRemoteFiles] = useState<WebDavSyncFileInfo[]>([]);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [offPeakSchedule, setOffPeakSchedule] = useState<OffPeakScheduleStatus | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  const batchImportInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadAll = async () => {
     try {
-      const [op, c, bj, wd, upd] = await Promise.all([
+      const [op, c, bj, wd, upd, sched] = await Promise.all([
         getApi().getOffPeakStatus(),
         getApi().listGeminiCaches(bookId ? { bookId } : undefined),
         getApi().listBatchJobs(bookId ? { bookId } : undefined),
         getApi().getWebDavConfig(),
-        getApi().getUpdateStatus()
+        getApi().getUpdateStatus(),
+        getApi().getOffPeakSchedule()
       ]);
       setOffPeak(op);
       setCaches(c);
       setBatchJobs(bj);
       setWebdav(wd);
       setUpdateStatus(upd);
+      setOffPeakSchedule(sched);
       if (!batchVolId && volumes[0]) setBatchVolId(volumes[0].id);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleScheduleOffPeak = async () => {
+    if (!bookId || !batchVolId) {
+      pushToast('warn', '请先打开书籍并选择要排队的分卷');
+      return;
+    }
+    setIsBusy(true);
+    try {
+      const sched = await getApi().scheduleOffPeakRun({ bookId, volumeId: batchVolId });
+      setOffPeakSchedule(sched);
+      pushToast('ok', sched.message);
+    } catch (err) {
+      pushToast('danger', err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleCancelOffPeak = async () => {
+    setIsBusy(true);
+    try {
+      const sched = await getApi().cancelOffPeakRun();
+      setOffPeakSchedule(sched);
+      pushToast('info', sched.message);
+    } catch (err) {
+      pushToast('danger', err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleImportBatchResult = async (file: File) => {
+    if (!bookId) return;
+    setIsBusy(true);
+    try {
+      const rawJsonl = await file.text();
+      const res = await getApi().importBatchResultJsonl({
+        bookId,
+        rawJsonl,
+        jobId: batchJobs[0]?.id
+      });
+      await loadAll();
+      pushToast(
+        res.importedCount > 0 ? 'ok' : 'warn',
+        `回填完成：导入 ${res.importedCount} 章，跳过 ${res.skippedCount} 行`
+      );
+    } catch (err) {
+      pushToast('danger', err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsBusy(false);
+      if (batchImportInputRef.current) batchImportInputRef.current.value = '';
     }
   };
 
@@ -201,6 +259,32 @@ export function EcoSyncAndCostPanel() {
           <div className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
             {offPeak?.recommendation}
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+            <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }} data-testid="offpeak-schedule-msg">
+              {offPeakSchedule?.message ?? '未排队'}
+            </span>
+            {offPeakSchedule?.status === 'waiting' ? (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleCancelOffPeak()}
+                data-testid="offpeak-cancel-btn"
+                className="nf-btn-ghost px-2 py-0.5 text-[10.5px]"
+              >
+                取消排队
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isBusy || !bookId || !batchVolId}
+                onClick={() => void handleScheduleOffPeak()}
+                data-testid="offpeak-schedule-btn"
+                className="nf-btn-secondary px-2 py-0.5 text-[10.5px]"
+              >
+                等待错峰自动启动
+              </button>
+            )}
+          </div>
         </div>
 
         <div
@@ -272,6 +356,26 @@ export function EcoSyncAndCostPanel() {
             >
               生成 JSONL
             </button>
+            <input
+              ref={batchImportInputRef}
+              type="file"
+              accept=".jsonl,.txt"
+              className="sr-only"
+              data-testid="import-batch-jsonl-input"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImportBatchResult(f);
+              }}
+            />
+            <button
+              type="button"
+              disabled={isBusy || !bookId}
+              onClick={() => batchImportInputRef.current?.click()}
+              data-testid="import-batch-jsonl-btn"
+              className="nf-btn-ghost px-2 py-1 text-[11px]"
+            >
+              回填结果 JSONL
+            </button>
           </div>
         </div>
         {batchJobs.length > 0 && (
@@ -333,6 +437,16 @@ export function EcoSyncAndCostPanel() {
             placeholder="/novel-factory"
             className="nf-input w-44 px-2 py-1 text-[11.5px]"
           />
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={webdav.autoSyncEnabled}
+              onChange={(e) => setWebdav((p) => ({ ...p, autoSyncEnabled: e.target.checked }))}
+              data-testid="webdav-autosync-checkbox"
+              className="nf-checkbox h-3.5 w-3.5"
+            />
+            保存后自动防抖同步
+          </label>
           <button
             type="button"
             disabled={isBusy}

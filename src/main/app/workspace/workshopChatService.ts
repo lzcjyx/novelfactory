@@ -3,6 +3,8 @@ import type { ModelRouter } from '@main/infra/ai/modelRouter';
 import type {
   LoreCandidateRecord,
   LoreCategory,
+  ReplanProposalItem,
+  ReplanProposalRecord,
   WorkshopChatMessage,
   WorkshopChatMode
 } from '@shared/types/domain';
@@ -63,12 +65,34 @@ export async function workshopChatImpl(params: {
       .map((l) => `- 《${l.title}》：${l.content.slice(0, 160)}`)
       .join('\n');
     const chapter = params.ctx.repo.getChapterByIndex(params.chapterIndex);
+    let ragBlock = '';
+    if (params.ctx.retriever?.retrieve) {
+      try {
+        const rag = await params.ctx.retriever.retrieve({
+          queryText: latestUserMsg.content,
+          currentChapterIndex: params.chapterIndex,
+          excludeChapterIndices: [params.chapterIndex],
+          topK: 4
+        });
+        if (rag.hits.length > 0) {
+          ragBlock = rag.hits
+            .map(
+              (h) =>
+                `- [第${h.chunk.chapterIndex}章/${h.chunk.sourceType}] ${h.chunk.chunkText.slice(0, 180)}`
+            )
+            .join('\n');
+        }
+      } catch {
+        // Best-effort RAG context; never fail Workshop Chat if retrieval degrades.
+      }
+    }
     systemPrompt = [
       `你是小说《${book.title}》的资深剧情策划编辑（Workshop Chat 共创模式）。`,
       `当前参考章：第${params.chapterIndex}章${chapter ? `《${chapter.title}》 细纲：${chapter.outlineBrief}` : ''}`,
       `世界铁律：${book.worldRulesJson.slice(0, 1200)}`,
       lore ? `已解锁世界书：\n${lore}` : '',
       foreshadow ? `未回收伏笔：\n${foreshadow}` : '',
+      ragBlock ? `远期记忆 RAG 召回：\n${ragBlock}` : '',
       '请结合上述设定给出犀利、具体、可落地的冲突、反转或对白建议。'
     ]
       .filter(Boolean)
@@ -163,5 +187,50 @@ export function workshopCreateLoreCandidateImpl(params: {
     status: 'pending',
     resolvedLoreId: null,
     reviewNote: '来自 Workshop 共创对话一键沉淀'
+  });
+}
+
+export function workshopCreateOutlineProposalImpl(params: {
+  ctx: OpenedBookContext;
+  bookId: string;
+  chapterId: string;
+  proposedOutlineBrief: string;
+  changeReason?: string;
+}): ReplanProposalRecord {
+  const book = params.ctx.repo.getBook(params.bookId);
+  if (!book) {
+    throw new PipelineStateError(`Book "${params.bookId}" not found.`);
+  }
+  const chapter = params.ctx.repo.getChapter(params.chapterId);
+  if (!chapter) {
+    throw new PipelineStateError(`Chapter "${params.chapterId}" not found.`);
+  }
+  const cleanBrief = params.proposedOutlineBrief.trim();
+  if (!cleanBrief) {
+    throw new PipelineStateError('细纲修订内容不能为空。');
+  }
+  const item: ReplanProposalItem = {
+    chapterId: chapter.id,
+    chapterIndex: chapter.chapterIndex,
+    operation: 'update',
+    originalTitle: chapter.title,
+    proposedTitle: chapter.title,
+    originalOutlineBrief: chapter.outlineBrief,
+    proposedOutlineBrief: cleanBrief.slice(0, 1500),
+    changeReason: (params.changeReason ?? '来自 Workshop 共创对话一键沉淀').trim(),
+    featuredCharacterNames: [],
+    chapterHook: chapter.chapterHook ?? '',
+    foreshadowingActions: [],
+    decision: 'pending'
+  };
+  return params.ctx.repo.upsertReplanProposal({
+    id: `rp-ws-${randomUUID().slice(0, 12)}`,
+    volumeId: chapter.volumeId,
+    triggerChapterIndex: chapter.chapterIndex,
+    startChapterIndex: chapter.chapterIndex,
+    endChapterIndex: chapter.chapterIndex,
+    rationale: 'Workshop 共创对话沉淀细纲修订建议',
+    itemsJson: JSON.stringify([item]),
+    status: 'pending'
   });
 }

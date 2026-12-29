@@ -1209,6 +1209,22 @@ export interface AppUpdateStatus {
   message: string;
 }
 
+export interface OffPeakScheduleStatus {
+  status: 'idle' | 'waiting' | 'triggered' | 'cancelled';
+  bookId: string | null;
+  volumeId: string | null;
+  nextStartIso: string | null;
+  delayMs: number;
+  message: string;
+}
+
+export interface BatchImportResult {
+  importedCount: number;
+  skippedCount: number;
+  errors: string[];
+  updatedChapterIds: string[];
+}
+
 export interface ManuscriptExportResult {
   fileName: string;
   mimeType: string;
@@ -2111,6 +2127,31 @@ export type NovelFactoryApi = {
   getUpdateStatus: () => Promise<AppUpdateStatus>;
   checkForUpdates: () => Promise<AppUpdateStatus>;
   installUpdateNow: () => Promise<{ ok: boolean; message: string }>;
+
+  // V7 P1: Workshop outline proposal, Story Canvas reorder, Batch JSONL import & Off-Peak auto-run
+  workshopCreateOutlineProposal: (input: {
+    bookId: string;
+    chapterId: string;
+    proposedOutlineBrief: string;
+    changeReason?: string;
+  }) => Promise<ReplanProposalRecord>;
+  swapChapterOrder: (input: {
+    bookId: string;
+    volumeId: string;
+    sourceChapterId: string;
+    targetChapterId: string;
+  }) => Promise<{ ok: true }>;
+  importBatchResultJsonl: (input: {
+    bookId: string;
+    rawJsonl: string;
+    jobId?: string;
+  }) => Promise<BatchImportResult>;
+  getOffPeakSchedule: () => Promise<OffPeakScheduleStatus>;
+  scheduleOffPeakRun: (input: {
+    bookId: string;
+    volumeId: string;
+  }) => Promise<OffPeakScheduleStatus>;
+  cancelOffPeakRun: () => Promise<OffPeakScheduleStatus>;
   ghostCompleteProse: (input: {
     bookId: string;
     chapterId: string;
