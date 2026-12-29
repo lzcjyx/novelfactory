@@ -50,7 +50,7 @@ try {
   }
 
   if (-not $SkipVerify) {
-    $pkg = Get-Content (Join-Path $repoRoot 'package.json') -Raw | ConvertFrom-Json
+    $pkg = Get-Content (Join-Path $repoRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $version = $pkg.version
     $targets = Get-ChildItem -Path (Join-Path $repoRoot 'release') -File -Filter "*-$version-*.exe"
     if ($targets.Count -eq 0) {
