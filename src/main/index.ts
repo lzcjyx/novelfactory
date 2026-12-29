@@ -130,6 +130,7 @@ app.whenReady().then(async () => {
     globalDbPath,
     appVersion: app.getVersion(),
     globalRepo,
+    secretVault,
     modelRouter,
     clock,
     onPipelineEvent: broadcastPipelineEvent,
@@ -290,6 +291,29 @@ app.whenReady().then(async () => {
         win.setBackgroundColor(bg);
         if (process.platform === 'win32' && typeof win.setTitleBarOverlay === 'function') {
           win.setTitleBarOverlay(overlay);
+        }
+      }
+    },
+    renderHtmlToPdf: async (html) => {
+      const printWin = new BrowserWindow({
+        show: false,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          javascript: false
+        }
+      });
+      try {
+        await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+        const pdfBytes = await printWin.webContents.printToPDF({
+          printBackground: true,
+          pageSize: 'A4'
+        });
+        return Buffer.from(pdfBytes);
+      } finally {
+        if (!printWin.isDestroyed()) {
+          printWin.destroy();
         }
       }
     }

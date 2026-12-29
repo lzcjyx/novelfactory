@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Columns2,
   Feather,
   GitBranch,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
   Minus,
   Play,
   Plus,
@@ -14,6 +18,14 @@ import {
   VolumeX,
   X
 } from 'lucide-react';
+import { DEFAULT_BANNED_AI_PHRASES } from '@shared/presets/genres';
+import {
+  CodeMirrorProseEditor,
+  type CmCodexEntity,
+  type CmCriticHighlight,
+  type CodeMirrorProseEditorHandle
+} from './CodeMirrorProseEditor';
+import { WorkshopChatDrawer } from './WorkshopChatDrawer';
 import type {
   ChapterVersionSource,
   PartialRewriteMode,
@@ -112,6 +124,8 @@ export function ProseEditorPane() {
   const clearEditorJumpRequest = useAppStore((s) => s.clearEditorJumpRequest);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const triggerFocusReplan = useAppStore((s) => s.triggerFocusReplan);
+  const setStudioShowTree = useAppStore((s) => s.setStudioShowTree);
+  const setStudioShowInspector = useAppStore((s) => s.setStudioShowInspector);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
   const allChapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
@@ -145,6 +159,8 @@ export function ProseEditorPane() {
   const [isTtsPlaying, setIsTtsPlaying] = useState(false);
   const [ttsRate, setTtsRate] = useState(1.1);
   const [ttsParagraphIdx, setTtsParagraphIdx] = useState<number | null>(null);
+  const [ttsActiveSentence, setTtsActiveSentence] = useState<string>('');
+  const [ttsTotalSentences, setTtsTotalSentences] = useState<number>(0);
 
   useEffect(() => {
     return () => {
@@ -153,6 +169,24 @@ export function ProseEditorPane() {
       }
     };
   }, []);
+
+  const splitProseSentences = (text: string): Array<{ text: string; start: number; end: number }> => {
+    const out: Array<{ text: string; start: number; end: number }> = [];
+    const regex = /[^。！？；\n]+[。！？；]?/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      const raw = match[0];
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const offset = raw.indexOf(trimmed);
+      out.push({
+        text: trimmed,
+        start: match.index + offset,
+        end: match.index + offset + trimmed.length
+      });
+    }
+    return out;
+  };
 
   const toggleTtsReadAloud = () => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -164,27 +198,36 @@ export function ProseEditorPane() {
       synth.cancel();
       setIsTtsPlaying(false);
       setTtsParagraphIdx(null);
+      setTtsActiveSentence('');
+      setTtsTotalSentences(0);
       return;
     }
-    const paras = draft
-      .split(/\n+/)
-      .map((p) => p.trim())
-      .filter((p) => p.length > 0);
-    if (paras.length === 0) {
+    const sentences = splitProseSentences(draft);
+    if (sentences.length === 0) {
       pushToast('warn', '当前章节暂无可朗读正文');
       return;
     }
     synth.cancel();
     setIsTtsPlaying(true);
+    setTtsTotalSentences(sentences.length);
     let idx = 0;
     const speakNext = () => {
-      if (idx >= paras.length) {
+      if (idx >= sentences.length) {
         setIsTtsPlaying(false);
         setTtsParagraphIdx(null);
+        setTtsActiveSentence('');
+        setTtsTotalSentences(0);
         return;
       }
+      const seg = sentences[idx]!;
       setTtsParagraphIdx(idx);
-      const utter = new SpeechSynthesisUtterance(paras[idx]!);
+      setTtsActiveSentence(seg.text);
+      if (editorMode === 'cm6' && cmRef.current) {
+        cmRef.current.setSelectionAndScroll(seg.start, seg.end);
+      } else if (textareaRef.current) {
+        textareaRef.current.setSelectionRange(seg.start, seg.end);
+      }
+      const utter = new SpeechSynthesisUtterance(seg.text);
       utter.lang = 'zh-CN';
       utter.rate = ttsRate;
       utter.onend = () => {
@@ -194,6 +237,8 @@ export function ProseEditorPane() {
       utter.onerror = () => {
         setIsTtsPlaying(false);
         setTtsParagraphIdx(null);
+        setTtsActiveSentence('');
+        setTtsTotalSentences(0);
       };
       synth.speak(utter);
     };
@@ -211,7 +256,85 @@ export function ProseEditorPane() {
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const cmRef = useRef<CodeMirrorProseEditorHandle | null>(null);
   const instructionInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [editorMode, setEditorMode] = useState<'cm6' | 'plain'>('cm6');
+  const [zenMode, setZenMode] = useState(false);
+  const [typewriterMode, setTypewriterMode] = useState(false);
+  const [showWorkshopChat, setShowWorkshopChat] = useState(false);
+  const [splitRefChapterId, setSplitRefChapterId] = useState('');
+  const [splitRefContent, setSplitRefContent] = useState('');
+  const [isGhostLoading, setIsGhostLoading] = useState(false);
+
+  const prevPanesRef = useRef<{ tree: boolean; inspector: boolean } | null>(null);
+
+  const handleToggleZenMode = () => {
+    setZenMode((prev) => {
+      const next = !prev;
+      if (next) {
+        const st = useAppStore.getState();
+        prevPanesRef.current = {
+          tree: st.studioShowTree,
+          inspector: st.studioShowInspector
+        };
+        setStudioShowTree(false);
+        setStudioShowInspector(false);
+      } else {
+        const restore = prevPanesRef.current ?? { tree: true, inspector: true };
+        prevPanesRef.current = null;
+        setStudioShowTree(restore.tree);
+        setStudioShowInspector(restore.inspector);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleWorkshopChat = () => {
+    setShowWorkshopChat((prev) => {
+      const next = !prev;
+      if (next) {
+        setStudioShowInspector(false);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectSplitRef = (nextChapterId: string) => {
+    setSplitRefChapterId(nextChapterId);
+    if (nextChapterId) {
+      setStudioShowTree(false);
+    }
+  };
+
+  const characters = useWorkspaceStore((s) => s.bookState?.characters);
+  const loreEntries = useWorkspaceStore((s) => s.bookState?.loreEntries);
+  const bookChapters = useWorkspaceStore((s) => s.bookState?.chapters);
+  const styleProfileJson = useWorkspaceStore((s) => s.bookState?.book.styleProfileJson);
+
+  useEffect(() => {
+    if (!bookId || !splitRefChapterId) {
+      setSplitRefContent('');
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const detail = await getApi().getChapterDetail({
+          bookId,
+          chapterId: splitRefChapterId
+        });
+        if (!cancelled) {
+          setSplitRefContent(detail.activeVersion?.contentMd ?? detail.chapter.outlineBrief ?? '');
+        }
+      } catch {
+        if (!cancelled) setSplitRefContent('');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [bookId, splitRefChapterId]);
   const [selection, setSelection] = useState<{
     start: number;
     end: number;
@@ -274,10 +397,9 @@ export function ProseEditorPane() {
   useEffect(() => {
     if (!editorJumpRequest || !activeChapter) return;
     if (editorJumpRequest.chapterId !== activeChapter.id) return;
-    const textarea = textareaRef.current;
     const rawQuote = editorJumpRequest.quote.trim();
     clearEditorJumpRequest();
-    if (!textarea || !rawQuote) return;
+    if (!rawQuote) return;
     const text = draft;
     let start = text.indexOf(rawQuote);
     let len = rawQuote.length;
@@ -302,12 +424,18 @@ export function ProseEditorPane() {
       pushToast('warn', `未在正文中精确找到引文：“${rawQuote.slice(0, 24)}”`);
       return;
     }
+    if (editorMode === 'cm6' && cmRef.current) {
+      cmRef.current.setSelectionAndScroll(start, start + len);
+      return;
+    }
+    const textarea = textareaRef.current;
+    if (!textarea) return;
     textarea.focus();
     textarea.setSelectionRange(start, start + len);
     const linesBefore = text.slice(0, start).split('\n').length;
     const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight) || 28;
     textarea.scrollTop = Math.max(0, (linesBefore - 4) * lineHeight);
-  }, [editorJumpRequest, activeChapter, draft, clearEditorJumpRequest, pushToast]);
+  }, [editorJumpRequest, activeChapter, draft, clearEditorJumpRequest, pushToast, editorMode]);
 
   const isStreamingRepairWait = Boolean(
     isStreaming && streamingProgress?.isRepairPass && !streamingBuffer
@@ -323,6 +451,104 @@ export function ProseEditorPane() {
     () => versions.find((v) => v.id === compareVersionId) ?? null,
     [versions, compareVersionId]
   );
+
+  const criticHighlights = useMemo<CmCriticHighlight[]>(() => {
+    const raw = activeVersion?.criticReportJson;
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as {
+        issues?: Array<{ quote?: string; severity?: string; explanation?: string; fix_instruction?: string }>;
+      };
+      if (!Array.isArray(parsed.issues)) return [];
+      return parsed.issues
+        .filter((i) => typeof i.quote === 'string' && i.quote.trim().length >= 2)
+        .map((i) => ({
+          quote: i.quote!,
+          severity:
+            i.severity === 'critical'
+              ? 'critical'
+              : i.severity === 'major'
+                ? 'major'
+                : 'minor',
+          message: `${i.explanation ?? ''}${i.fix_instruction ? `\n修复：${i.fix_instruction}` : ''}`.trim()
+        }));
+    } catch {
+      return [];
+    }
+  }, [activeVersion?.criticReportJson]);
+
+  const bannedPhrases = useMemo<string[]>(() => {
+    try {
+      const parsed = JSON.parse(styleProfileJson ?? '{}') as { bannedPhrases?: unknown };
+      const custom = Array.isArray(parsed.bannedPhrases)
+        ? parsed.bannedPhrases.filter((p): p is string => typeof p === 'string')
+        : [];
+      return Array.from(new Set([...DEFAULT_BANNED_AI_PHRASES, ...custom]));
+    } catch {
+      return [...DEFAULT_BANNED_AI_PHRASES];
+    }
+  }, [styleProfileJson]);
+
+  const codexEntities = useMemo<CmCodexEntity[]>(() => {
+    const tierLabels: Record<string, string> = {
+      protagonist: '主角',
+      major: '重要配角',
+      supporting: '配角',
+      antagonist: '反派'
+    };
+    const catLabels: Record<string, string> = {
+      faction: '势力',
+      location: '地点',
+      magic_tech: '功法/科技',
+      item: '道具',
+      history: '历史',
+      rule: '世界规则'
+    };
+    const out: CmCodexEntity[] = [];
+    for (const c of characters ?? []) {
+      out.push({
+        term: c.name,
+        kind: 'character',
+        tooltip: `角色：${c.name}（${tierLabels[c.roleTier] ?? c.roleTier}）${c.isDraft ? ' [草稿]' : ''}`
+      });
+    }
+    const chIdx = activeChapter?.chapterIndex ?? 0;
+    for (const l of loreEntries ?? []) {
+      if (!l.enabled || l.unlockedChapterIndex > chIdx) continue;
+      out.push({
+        term: l.title,
+        kind: l.category === 'item' ? 'item' : 'lore',
+        tooltip: `设定：${l.title}（${catLabels[l.category] ?? l.category}）\n${l.content.slice(0, 120)}`
+      });
+    }
+    return out;
+  }, [characters, loreEntries, activeChapter?.chapterIndex]);
+
+  const handleRequestGhostText = async () => {
+    if (!bookId || !activeChapter || isGhostLoading || isStreaming) return;
+    const cursor = cmRef.current?.getCursorPos() ?? draft.length;
+    const prefix = draft.slice(0, cursor);
+    if (!prefix.trim()) {
+      pushToast('warn', '请先输入一段前文后再触发幽灵续写');
+      return;
+    }
+    setIsGhostLoading(true);
+    try {
+      const res = await getApi().ghostCompleteProse({
+        bookId,
+        chapterId: activeChapter.id,
+        prefixText: prefix
+      });
+      if (res.completion) {
+        cmRef.current?.setGhostText(res.completion);
+        pushToast('info', '已生成幽灵续写（按 Tab 采纳 / Esc 取消）');
+      }
+    } catch (err) {
+      pushToast('danger', err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsGhostLoading(false);
+    }
+  };
 
   if (!bookId) {
     return null;
@@ -562,7 +788,7 @@ export function ProseEditorPane() {
 
   return (
     <div className="paper-surface relative flex min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Crisp Single-Row Studio Toolbar */}
+      {/* Crisp Two-Tier Studio Header (never clips at 1080px or 1280px) */}
       <header
         className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-4"
         style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-editor)' }}
@@ -577,7 +803,7 @@ export function ProseEditorPane() {
           <h2 className="truncate text-[13.5px] font-semibold tracking-[-0.01em]">
             {activeChapter.title}
           </h2>
-          <span className="hidden sm:inline-flex">
+          <span className="hidden shrink-0 sm:inline-flex">
             <ChapterStatusBadge status={isStreaming ? 'generating' : activeChapter.status} compact />
           </span>
           {isDirty && <Badge tone="warn">未保存</Badge>}
@@ -586,7 +812,7 @@ export function ProseEditorPane() {
         <div className="flex shrink-0 items-center gap-1.5">
           {versions.length > 0 && (
             <select
-              className="nf-input font-mono-data h-7 max-w-[126px] xl:max-w-[164px] px-1.5 text-[11px]"
+              className="nf-input font-mono-data h-7 max-w-[172px] px-1.5 text-[11px] xl:max-w-[200px]"
               value={activeVersion?.id ?? ''}
               disabled={isPipelineRunning || isStreaming}
               onChange={(e) => void handleSwitchVersion(e.target.value)}
@@ -612,9 +838,106 @@ export function ProseEditorPane() {
               title="版本 Diff 对比"
             >
               <Columns2 size={13} />
-              <span className="hidden xl:inline">Diff 对比</span>
+              <span className="hidden xl:inline">Diff</span>
             </button>
           )}
+
+          <button
+            type="button"
+            disabled={isSaving || isStreaming || isPipelineRunning || isReextracting}
+            onClick={() => void handleSave()}
+            className="nf-btn-secondary inline-flex h-7 shrink-0 items-center gap-1 px-2.5 text-[11.5px]"
+            data-testid="save-chapter-btn"
+          >
+            <Save size={12.5} />
+            <span>{isSaving ? '保存中' : '保存修订'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isGenerating || isPipelineRunning}
+            onClick={() => void handleRunSingle()}
+            className="nf-btn-primary inline-flex h-7 shrink-0 items-center gap-1 px-2.5 text-[11.5px]"
+            data-testid="run-single-chapter-btn"
+          >
+            <Play size={12} />
+            <span>{isGenerating ? '生成中' : '单章运行'}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Quiet Writing Tools Strip */}
+      <div
+        className="flex min-h-[34px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b px-4 py-1"
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setEditorMode((m) => (m === 'cm6' ? 'plain' : 'cm6'))}
+            className="nf-btn-ghost font-mono-data inline-flex h-6 items-center px-1.5 text-[10.5px]"
+            data-testid="toggle-editor-mode-btn"
+            title="切换 CodeMirror 6 富交互编辑器 / 经典纯文本"
+          >
+            {editorMode === 'cm6' ? 'CM6' : '纯文本'}
+          </button>
+
+          {editorMode === 'cm6' && (
+            <>
+              <button
+                type="button"
+                disabled={isGhostLoading || isStreaming}
+                onClick={() => void handleRequestGhostText()}
+                className="nf-btn-ghost inline-flex h-6 items-center gap-1 px-1.5 text-[11px]"
+                data-testid="ghost-complete-btn"
+                title="光标级幽灵续写（快捷键 Ctrl+Space，Tab 采纳）"
+              >
+                <Sparkles size={11.5} className={isGhostLoading ? 'animate-pulse' : undefined} />
+                <span>续写</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTypewriterMode((v) => !v)}
+                className={`inline-flex h-6 items-center px-1.5 text-[10.5px] ${
+                  typewriterMode ? 'nf-btn-primary' : 'nf-btn-ghost'
+                }`}
+                title="打字机居中滚动"
+              >
+                居中
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={handleToggleZenMode}
+            className={`inline-flex h-6 items-center gap-1 px-1.5 text-[10.5px] ${
+              zenMode ? 'nf-btn-primary' : 'nf-btn-ghost'
+            }`}
+            data-testid="toggle-zen-btn"
+            title="专注禅模式（收起目录与透视栏）"
+          >
+            {zenMode ? <Minimize2 size={11.5} /> : <Maximize2 size={11.5} />}
+            <span>{zenMode ? '退出专注' : '专注'}</span>
+          </button>
+
+          <select
+            value={splitRefChapterId}
+            onChange={(e) => handleSelectSplitRef(e.target.value)}
+            className="nf-input h-6 max-w-[126px] px-1.5 text-[10.5px]"
+            data-testid="split-ref-select"
+            aria-label="双章对照参考章"
+            title="双章对照（左侧只读钉住任意前章伏笔）"
+          >
+            <option value="">对照参考…</option>
+            {(bookChapters ?? [])
+              .filter((c) => c.id !== activeChapter.id)
+              .map((c) => (
+                <option key={c.id} value={c.id}>
+                  #{c.chapterIndex} {c.title}
+                </option>
+              ))}
+          </select>
 
           <button
             type="button"
@@ -626,7 +949,7 @@ export function ProseEditorPane() {
               isPipelineRunning
             }
             onClick={() => void handleReextractState()}
-            className="nf-btn-ghost inline-flex h-7 items-center gap-1 px-2 text-[11.5px]"
+            className="nf-btn-ghost inline-flex h-6 items-center gap-1 px-1.5 text-[11px]"
             data-testid="reextract-chapter-state-btn"
             aria-label="重抽本章状态"
             title={
@@ -637,14 +960,14 @@ export function ProseEditorPane() {
                   : '按当前已保存正文重抽摘要、快照、时间线与待审词条（保留已审核正式设定与审核备注）'
             }
           >
-            <RefreshCw size={12} className={isReextracting ? 'animate-spin' : undefined} />
-            <span className="hidden 2xl:inline">{isReextracting ? '抽取中' : '重抽状态'}</span>
+            <RefreshCw size={11.5} className={isReextracting ? 'animate-spin' : undefined} />
+            <span>{isReextracting ? '抽取中' : '重抽状态'}</span>
           </button>
 
           <button
             type="button"
             onClick={toggleTtsReadAloud}
-            className={`inline-flex h-7 items-center gap-1 px-2 text-[11.5px] ${
+            className={`inline-flex h-6 items-center gap-1 px-1.5 text-[11px] ${
               isTtsPlaying ? 'nf-btn-primary' : 'nf-btn-ghost'
             }`}
             data-testid="toggle-tts-btn"
@@ -654,17 +977,15 @@ export function ProseEditorPane() {
                 : 'TTS 听书审稿（逐段朗读检查别扭台词）'
             }
           >
-            {isTtsPlaying ? <VolumeX size={13} /> : <Volume2 size={13} />}
-            <span className="hidden 2xl:inline">
-              {isTtsPlaying ? `停止(${(ttsParagraphIdx ?? 0) + 1})` : '听审'}
-            </span>
+            {isTtsPlaying ? <VolumeX size={12} /> : <Volume2 size={12} />}
+            <span>{isTtsPlaying ? `停止(${(ttsParagraphIdx ?? 0) + 1})` : '听审'}</span>
           </button>
 
           {isTtsPlaying && (
             <select
               value={ttsRate}
               onChange={(e) => setTtsRate(Number(e.target.value))}
-              className="nf-input h-7 px-1 text-[10.5px]"
+              className="nf-input h-6 px-1 text-[10.5px]"
               aria-label="朗读倍速"
             >
               <option value={0.9}>0.9x</option>
@@ -673,38 +994,41 @@ export function ProseEditorPane() {
               <option value={1.3}>1.3x</option>
             </select>
           )}
-
-          <button
-            type="button"
-            disabled={isSaving || isStreaming || isPipelineRunning || isReextracting}
-            onClick={() => void handleSave()}
-            className="nf-btn-secondary inline-flex h-7 items-center gap-1 px-2.5 text-[11.5px]"
-            data-testid="save-chapter-btn"
-          >
-            <Save size={12.5} />
-            <span>{isSaving ? '保存中' : '保存修订'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isGenerating || isPipelineRunning}
-            onClick={() => void handleRunSingle()}
-            className="nf-btn-primary inline-flex h-7 items-center gap-1 px-2.5 text-[11.5px]"
-            data-testid="run-single-chapter-btn"
-          >
-            <Play size={12} />
-            <span>{isGenerating ? '生成中' : '单章运行'}</span>
-          </button>
         </div>
-      </header>
 
-      {/* Whisper-quiet Brief / Live Progress / Re-extract / Style Warning Strip */}
-      {(isStreaming || reextractSummary || (activeChapter.outlineBrief && showBrief) || warnings.length > 0) && (
+        <button
+          type="button"
+          onClick={handleToggleWorkshopChat}
+          className={`inline-flex h-6 shrink-0 items-center gap-1 px-2 text-[11px] ${
+            showWorkshopChat ? 'nf-btn-primary' : 'nf-btn-ghost'
+          }`}
+          data-testid="toggle-workshop-chat-btn"
+          title="Workshop Chat 自由对话共创台（自动收起右侧透视栏）"
+        >
+          <MessageSquare size={11.5} />
+          <span>共创</span>
+        </button>
+      </div>
+
+      {/* Whisper-quiet Brief / TTS Sync / Live Progress / Re-extract / Style Warning Strip */}
+      {(isTtsPlaying || isStreaming || reextractSummary || (activeChapter.outlineBrief && showBrief) || warnings.length > 0) && (
         <div
           className="flex items-center justify-between gap-3 border-b px-4 py-1.5 text-[11.5px]"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
         >
           <div className="min-w-0 flex-1 space-y-0.5">
+            {isTtsPlaying && ttsActiveSentence && (
+              <div
+                className="flex items-center gap-2 text-[11px]"
+                style={{ color: 'var(--accent)' }}
+                data-testid="tts-sync-banner"
+              >
+                <span className="font-mono-data shrink-0">
+                  朗读 {(ttsParagraphIdx ?? 0) + 1}/{ttsTotalSentences}
+                </span>
+                <span className="truncate">{ttsActiveSentence}</span>
+              </div>
+            )}
             {reextractSummary && (
               <div
                 className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
@@ -857,33 +1181,134 @@ export function ProseEditorPane() {
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex h-full w-full max-w-[720px] flex-col px-6 py-7 lg:px-10">
-            <textarea
-              ref={textareaRef}
-              value={displayedText}
-              readOnly={isStreaming}
-              onSelect={handleSelectionCheck}
-              onMouseUp={handleSelectionCheck}
-              onKeyUp={handleSelectionCheck}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                setIsDirty(true);
-                if (selection) {
-                  clearSelectionState();
-                }
-              }}
-              placeholder={
-                '在此直接撰写正文，或点击右上角「单章运行」启动流式创作。\n\n选中任意段落可唤起「划词局部 AI 润色 / 扩写 / 重写」。'
-              }
-              data-testid="studio-prose-textarea"
-              className={`${
-                editorFont === 'serif' ? 'font-serif-prose' : 'font-sans-prose'
-              } pane-scroll h-full w-full resize-none bg-transparent leading-[1.92] tracking-[0.01em] focus:outline-none`}
-              style={{
-                color: 'var(--text-primary)',
-                fontSize: `${editorFontSize}px`
-              }}
-            />
+          <div className="flex h-full w-full min-w-0 overflow-hidden">
+            {splitRefChapterId && (() => {
+              const refChapter = (bookChapters ?? []).find((c) => c.id === splitRefChapterId);
+              return (
+                <div
+                  className="pane-scroll h-full min-w-0 flex-[0.78] overflow-y-auto border-r px-4 py-5 lg:px-5"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    background: 'var(--bg-rail)'
+                  }}
+                  data-testid="split-reference-pane"
+                >
+                  <div
+                    className="mb-3 flex items-center justify-between gap-2 text-[11px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1 font-medium">
+                      <BookOpen size={12} className="shrink-0" />
+                      <span className="truncate">
+                        {refChapter
+                          ? `参考 · 第${refChapter.chapterIndex}章《${refChapter.title}》`
+                          : '对照参考章（只读）'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSplitRefChapterId('')}
+                      className="nf-btn-ghost shrink-0 p-0.5"
+                      aria-label="关闭对照参考"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                  <div
+                    className={`${editorFont === 'serif' ? 'font-serif-prose' : 'font-sans-prose'} whitespace-pre-wrap leading-[1.85]`}
+                    style={{ fontSize: `${Math.max(13, editorFontSize - 1)}px`, color: 'var(--text-secondary)' }}
+                  >
+                    {splitRefContent || '（参考章暂无正文）'}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div
+              className={`mx-auto flex h-full min-w-[240px] flex-1 flex-col ${
+                splitRefChapterId
+                  ? 'max-w-none px-5 py-6 lg:px-6'
+                  : zenMode
+                    ? 'w-full max-w-[820px] px-6 py-7 lg:px-10'
+                    : 'w-full max-w-[720px] px-6 py-7 lg:px-10'
+              }`}
+            >
+              {editorMode === 'cm6' ? (
+                <CodeMirrorProseEditor
+                  ref={cmRef}
+                  value={displayedText}
+                  readOnly={isStreaming}
+                  font={editorFont}
+                  fontSize={editorFontSize}
+                  typewriterMode={typewriterMode}
+                  criticHighlights={criticHighlights}
+                  bannedPhrases={bannedPhrases}
+                  codexEntities={codexEntities}
+                  placeholder={
+                    '在此直接撰写正文，或点击右上角「单章运行」启动流式创作。\n\n选中任意段落可唤起「划词局部 AI 润色 / 扩写 / 重写」；Ctrl+Space 触发幽灵续写。'
+                  }
+                  onChange={(nextVal) => {
+                    setDraft(nextVal);
+                    setIsDirty(true);
+                    if (selection) {
+                      clearSelectionState();
+                    }
+                  }}
+                  onSelectionChange={(sel) => {
+                    if (!sel || !sel.text.trim()) {
+                      if (selection) clearSelectionState();
+                      return;
+                    }
+                    setSelection({
+                      start: sel.start,
+                      end: sel.end,
+                      text: sel.text,
+                      anchor: {
+                        top: Math.max(10, sel.rect.top - 10),
+                        left: Math.max(12, Math.min(sel.rect.left, 260))
+                      }
+                    });
+                  }}
+                  onRequestGhostText={() => void handleRequestGhostText()}
+                />
+              ) : (
+                <textarea
+                  ref={textareaRef}
+                  value={displayedText}
+                  readOnly={isStreaming}
+                  onSelect={handleSelectionCheck}
+                  onMouseUp={handleSelectionCheck}
+                  onKeyUp={handleSelectionCheck}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    setIsDirty(true);
+                    if (selection) {
+                      clearSelectionState();
+                    }
+                  }}
+                  placeholder={
+                    '在此直接撰写正文，或点击右上角「单章运行」启动流式创作。\n\n选中任意段落可唤起「划词局部 AI 润色 / 扩写 / 重写」。'
+                  }
+                  data-testid="studio-prose-textarea"
+                  className={`${
+                    editorFont === 'serif' ? 'font-serif-prose' : 'font-sans-prose'
+                  } pane-scroll h-full w-full resize-none bg-transparent leading-[1.92] tracking-[0.01em] focus:outline-none`}
+                  style={{
+                    color: 'var(--text-primary)',
+                    fontSize: `${editorFontSize}px`
+                  }}
+                />
+              )}
+            </div>
+
+            {showWorkshopChat && (
+              <WorkshopChatDrawer
+                bookId={bookId}
+                chapterId={activeChapter.id}
+                chapterIndex={activeChapter.chapterIndex}
+                onClose={() => setShowWorkshopChat(false)}
+              />
+            )}
           </div>
         )}
 

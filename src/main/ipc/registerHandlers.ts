@@ -42,6 +42,7 @@ import {
   GenerateChapterSwipesInputSchema,
   GenerateReplanInputSchema,
   GenerateVolumeChaptersInputSchema,
+  GhostCompleteProseInputSchema,
   ImportBookArchiveInputSchema,
   ImportBookFromTextInputSchema,
   ImportCharacterV3JsonInputSchema,
@@ -101,6 +102,21 @@ import {
   UpsertStyleSampleInputSchema,
   UpsertUniqueItemInputSchema,
   VolumePacingInputSchema,
+  AnfSkillExportInputSchema,
+  AnfSkillImportInputSchema,
+  BatchJobExportInputSchema,
+  ImageGenAssetInputSchema,
+  OptionalBookIdInputSchema,
+  SeriesIdInputSchema,
+  SeriesLinkBookInputSchema,
+  SeriesSyncEntitiesInputSchema,
+  SeriesUnlinkBookInputSchema,
+  SeriesUpsertInputSchema,
+  UpdateCharacterRelationshipInputSchema,
+  WebDavSaveConfigInputSchema,
+  WebDavUploadBookInputSchema,
+  WorkshopChatSendInputSchema,
+  WorkshopCreateLoreCandidateInputSchema,
   UpsertLoreInputSchema,
   UsageFilterInputSchema,
   VectorIndexStatusInputSchema,
@@ -145,6 +161,7 @@ export interface IpcServices {
   }) => Promise<{ canceled: boolean; path: string | null }>;
   revealPath?: (targetPath: string) => Promise<void> | void;
   setWindowTheme?: (theme: 'dark' | 'light') => void;
+  renderHtmlToPdf?: (html: string) => Promise<Buffer>;
 }
 
 import type { VectorIndexRebuildProgressEvent } from '@shared/types/domain';
@@ -385,8 +402,32 @@ export function registerIpcHandlers(services: IpcServices): void {
     wm.syncBookIndex(input.bookId);
     return updated;
   });
-  handleSafe(IPC_CHANNELS.BOOK_EXPORT_MANUSCRIPT, (payload) => {
+  handleSafe(IPC_CHANNELS.BOOK_EXPORT_MANUSCRIPT, async (payload) => {
     const input = ExportManuscriptInputSchema.parse(payload);
+    if (input.format === 'pdf') {
+      if (!services.renderHtmlToPdf) {
+        throw new Error('当前环境不支持 PDF 渲染导出。');
+      }
+      const printable = requireWorkspace().buildPrintableHtml({
+        bookId: input.bookId,
+        volumeId: input.volumeId,
+        includeUnwrittenOutline: input.includeUnwrittenOutline,
+        authorName: input.authorName
+      });
+      const pdfBuf = await services.renderHtmlToPdf(printable.html);
+      return {
+        fileName: printable.fileName,
+        mimeType: 'application/pdf',
+        contentBase64: pdfBuf.toString('base64'),
+        byteLength: pdfBuf.byteLength,
+        chapterCount: printable.chapterCount,
+        totalWords: printable.totalWords,
+        format: 'pdf' as const,
+        volumeCount: printable.volumeCount,
+        fileCount: 1,
+        isArchive: false
+      };
+    }
     return requireWorkspace().exportManuscript(input);
   });
   handleSafe(IPC_CHANNELS.BOOK_LIST_BACKUPS, (payload) => {
@@ -1099,6 +1140,82 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.BOOK_EXPORT_GIT_MIRROR, (payload) => {
     const input = ExportGitMirrorInputSchema.parse(payload);
     return requireWorkspace().exportGitMirror(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.WORKSHOP_CHAT_SEND, (payload) => {
+    const input = WorkshopChatSendInputSchema.parse(payload);
+    return requireWorkspace().workshopChatSend(input);
+  });
+  handleSafe(IPC_CHANNELS.WORKSHOP_CREATE_LORE_CANDIDATE, (payload) => {
+    const input = WorkshopCreateLoreCandidateInputSchema.parse(payload);
+    return requireWorkspace().workshopCreateLoreCandidate(input);
+  });
+  handleSafe(IPC_CHANNELS.SERIES_LIST, () => requireWorkspace().listSeries());
+  handleSafe(IPC_CHANNELS.SERIES_UPSERT, (payload) => {
+    const input = SeriesUpsertInputSchema.parse(payload);
+    return requireWorkspace().upsertSeries(input);
+  });
+  handleSafe(IPC_CHANNELS.SERIES_DELETE, (payload) => {
+    const input = SeriesIdInputSchema.parse(payload);
+    return requireWorkspace().deleteSeries(input.seriesId);
+  });
+  handleSafe(IPC_CHANNELS.SERIES_LINK_BOOK, (payload) => {
+    const input = SeriesLinkBookInputSchema.parse(payload);
+    return requireWorkspace().linkBookToSeries(input);
+  });
+  handleSafe(IPC_CHANNELS.SERIES_UNLINK_BOOK, (payload) => {
+    const input = SeriesUnlinkBookInputSchema.parse(payload);
+    return requireWorkspace().unlinkBookFromSeries(input.seriesId, input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.SERIES_SYNC_ENTITIES, (payload) => {
+    const input = SeriesSyncEntitiesInputSchema.parse(payload);
+    return requireWorkspace().syncEntitiesBetweenBooks(input);
+  });
+  handleSafe(IPC_CHANNELS.OFFPEAK_GET_STATUS, () => requireWorkspace().getOffPeakStatus());
+  handleSafe(IPC_CHANNELS.GEMINI_CACHE_LIST, (payload) => {
+    const input = OptionalBookIdInputSchema.parse(payload);
+    return requireWorkspace().listGeminiCaches(input?.bookId);
+  });
+  handleSafe(IPC_CHANNELS.GEMINI_CACHE_CLEANUP, () =>
+    requireWorkspace().cleanupExpiredGeminiCaches()
+  );
+  handleSafe(IPC_CHANNELS.BATCH_JOB_LIST, (payload) => {
+    const input = OptionalBookIdInputSchema.parse(payload);
+    return requireWorkspace().listBatchJobs(input?.bookId);
+  });
+  handleSafe(IPC_CHANNELS.BATCH_JOB_EXPORT_JSONL, (payload) => {
+    const input = BatchJobExportInputSchema.parse(payload);
+    return requireWorkspace().exportVolumeBatchJsonl(input);
+  });
+  handleSafe(IPC_CHANNELS.ANFSKILL_EXPORT, (payload) => {
+    const input = AnfSkillExportInputSchema.parse(payload);
+    return requireWorkspace().exportAnfSkillPack(input);
+  });
+  handleSafe(IPC_CHANNELS.ANFSKILL_IMPORT, (payload) => {
+    const input = AnfSkillImportInputSchema.parse(payload);
+    return requireWorkspace().importAnfSkillPack(input);
+  });
+  handleSafe(IPC_CHANNELS.WEBDAV_GET_CONFIG, () => requireWorkspace().getWebDavConfig());
+  handleSafe(IPC_CHANNELS.WEBDAV_SAVE_CONFIG, (payload) => {
+    const input = WebDavSaveConfigInputSchema.parse(payload);
+    return requireWorkspace().saveWebDavConfig(input);
+  });
+  handleSafe(IPC_CHANNELS.WEBDAV_TEST, () => requireWorkspace().testWebDavConnection());
+  handleSafe(IPC_CHANNELS.WEBDAV_UPLOAD_BOOK, (payload) => {
+    const input = WebDavUploadBookInputSchema.parse(payload);
+    return requireWorkspace().uploadBookToWebDav(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.WEBDAV_LIST_FILES, () => requireWorkspace().listWebDavRemoteFiles());
+  handleSafe(IPC_CHANNELS.IMAGE_GEN_ASSET, (payload) => {
+    const input = ImageGenAssetInputSchema.parse(payload);
+    return requireWorkspace().generateImageAsset(input);
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_SNAPSHOT_UPDATE_REL, (payload) => {
+    const input = UpdateCharacterRelationshipInputSchema.parse(payload);
+    return requireWorkspace().updateCharacterRelationship(input);
+  });
+  handleSafe(IPC_CHANNELS.STUDIO_GHOST_COMPLETE, (payload) => {
+    const input = GhostCompleteProseInputSchema.parse(payload);
+    return requireWorkspace().ghostCompleteProse(input);
   });
   handleSafe(IPC_CHANNELS.AI_GET_RUNTIME_SETTINGS, () => {
     const repo = requireGlobalRepo();

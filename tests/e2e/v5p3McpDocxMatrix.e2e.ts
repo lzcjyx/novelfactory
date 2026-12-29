@@ -104,6 +104,8 @@ test.describe('V5 P3: MCP Server, DOCX/Git Mirror Export, Matrix Grid & Graph Co
       await window.getByTestId('codex-tab-graph').click();
       await expect(window.getByTestId('graph-layout-toggle-btn')).toBeVisible();
       await window.getByTestId('graph-layout-toggle-btn').click();
+      await expect(window.getByTestId('graph-layout-toggle-btn')).toContainText('势力聚簇');
+      await window.getByTestId('graph-layout-toggle-btn').click();
       await expect(window.getByTestId('graph-layout-toggle-btn')).toContainText('环形布局');
 
       // Export Modal -> DOCX & Git mirror options

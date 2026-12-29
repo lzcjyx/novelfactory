@@ -1,4 +1,4 @@
-import { BookMarked, Feather, Network, ScrollText, ShieldCheck, Users } from 'lucide-react';
+import { BookMarked, Feather, Globe, Network, ScrollText, ShieldCheck, Users } from 'lucide-react';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { CharacterCardsTab } from './CharacterCardsTab';
@@ -7,6 +7,7 @@ import { StyleSamplesTab } from './StyleSamplesTab';
 import { LedgerTab } from './LedgerTab';
 import { RelationshipGraphTab } from './RelationshipGraphTab';
 import { ConsistencyAuditTab } from './ConsistencyAuditTab';
+import { SeriesUniverseTab } from './SeriesUniverseTab';
 
 export function CodexView() {
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
@@ -63,7 +64,7 @@ export function CodexView() {
             设定、角色卡与台账
           </h1>
           <p className="mt-1 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-            V2 角色卡双向兼容 · 章节动态快照 · 2 层递归 Lorebook · 只读关系图
+            CCv2/CCv3 角色卡 · 章节动态快照 · 2 层递归 Lorebook · 力导向关系图 · 跨书系列宇宙
           </p>
         </div>
 
@@ -98,7 +99,8 @@ export function CodexView() {
               icon: ScrollText
             },
             { id: 'graph' as const, label: '人物关系图', badge: null, icon: Network },
-            { id: 'audit' as const, label: '一致性体检', badge: null, icon: ShieldCheck }
+            { id: 'audit' as const, label: '一致性体检', badge: null, icon: ShieldCheck },
+            { id: 'series' as const, label: '系列宇宙', badge: null, icon: Globe }
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -141,6 +143,7 @@ export function CodexView() {
         {tab === 'ledger' && <LedgerTab />}
         {tab === 'graph' && <RelationshipGraphTab />}
         {tab === 'audit' && <ConsistencyAuditTab onNavigateTab={setTab} />}
+        {tab === 'series' && <SeriesUniverseTab />}
       </div>
     </div>
   );

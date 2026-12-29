@@ -180,6 +180,7 @@ test('V3 P1: floating selection AI toolbar with Diff replace, and manual edit re
     await window.reload();
     await expect(window.getByTestId('nav-studio')).toBeVisible({ timeout: 15_000 });
     await window.getByTestId('nav-studio').click();
+    await window.getByTestId('toggle-editor-mode-btn').click();
     await expect(window.getByTestId('studio-prose-textarea')).toHaveValue(/非常缓慢地摇晃/);
 
     // 1. Select prose -> floating AI toolbar appears near selection

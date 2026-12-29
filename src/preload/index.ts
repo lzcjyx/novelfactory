@@ -101,6 +101,35 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_ADOPT_SWIPE, input),
   exportGitMirror: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_EXPORT_GIT_MIRROR, input),
+  workshopChatSend: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSHOP_CHAT_SEND, input),
+  workshopCreateLoreCandidate: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WORKSHOP_CREATE_LORE_CANDIDATE, input),
+  listSeries: () => ipcRenderer.invoke(IPC_CHANNELS.SERIES_LIST),
+  upsertSeries: (input) => ipcRenderer.invoke(IPC_CHANNELS.SERIES_UPSERT, input),
+  deleteSeries: (input) => ipcRenderer.invoke(IPC_CHANNELS.SERIES_DELETE, input),
+  linkBookToSeries: (input) => ipcRenderer.invoke(IPC_CHANNELS.SERIES_LINK_BOOK, input),
+  unlinkBookFromSeries: (input) => ipcRenderer.invoke(IPC_CHANNELS.SERIES_UNLINK_BOOK, input),
+  syncEntitiesBetweenBooks: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SERIES_SYNC_ENTITIES, input),
+  getOffPeakStatus: () => ipcRenderer.invoke(IPC_CHANNELS.OFFPEAK_GET_STATUS),
+  listGeminiCaches: (input) => ipcRenderer.invoke(IPC_CHANNELS.GEMINI_CACHE_LIST, input),
+  cleanupExpiredGeminiCaches: () => ipcRenderer.invoke(IPC_CHANNELS.GEMINI_CACHE_CLEANUP),
+  listBatchJobs: (input) => ipcRenderer.invoke(IPC_CHANNELS.BATCH_JOB_LIST, input),
+  exportVolumeBatchJsonl: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BATCH_JOB_EXPORT_JSONL, input),
+  exportAnfSkillPack: (input) => ipcRenderer.invoke(IPC_CHANNELS.ANFSKILL_EXPORT, input),
+  importAnfSkillPack: (input) => ipcRenderer.invoke(IPC_CHANNELS.ANFSKILL_IMPORT, input),
+  getWebDavConfig: () => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_GET_CONFIG),
+  saveWebDavConfig: (input) => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_SAVE_CONFIG, input),
+  testWebDavConnection: () => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_TEST),
+  uploadBookToWebDav: (input) => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_UPLOAD_BOOK, input),
+  listWebDavRemoteFiles: () => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_LIST_FILES),
+  generateImageAsset: (input) => ipcRenderer.invoke(IPC_CHANNELS.IMAGE_GEN_ASSET, input),
+  updateCharacterRelationship: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_SNAPSHOT_UPDATE_REL, input),
+  ghostCompleteProse: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.STUDIO_GHOST_COMPLETE, input),
   onVectorIndexProgress: (listener) => {
     const wrapped = (
       _event: IpcRendererEvent,

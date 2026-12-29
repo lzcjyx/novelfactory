@@ -136,8 +136,14 @@ describe('IPC Channels, Zod Contracts & Safe Handler Redaction', () => {
       }).binding?.model
     ).toBe('gemini-embedding-001');
     expect(() =>
-      ExportManuscriptInputSchema.parse({ bookId: 'b1', format: 'pdf' })
+      ExportManuscriptInputSchema.parse({ bookId: 'b1', format: 'rtf' })
     ).toThrow();
+    expect(
+      ExportManuscriptInputSchema.parse({ bookId: 'b1', format: 'pdf' }).format
+    ).toBe('pdf');
+    expect(
+      ExportManuscriptInputSchema.parse({ bookId: 'b1', format: 'opml' }).format
+    ).toBe('opml');
     expect(
       ExportManuscriptInputSchema.parse({ bookId: 'b1', format: 'epub' }).format
     ).toBe('epub');

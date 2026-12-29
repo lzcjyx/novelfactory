@@ -3,6 +3,7 @@ import type {
   AgentRole,
   AgentRouteConfig,
   ArcChunkSummaryRecord,
+  BatchJobRecord,
   BookIndexRecord,
   BookRecord,
   ChapterRecord,
@@ -11,6 +12,7 @@ import type {
   CharacterRecord,
   CharacterSnapshotRecord,
   ForeshadowingRecord,
+  GeminiContextCacheRecord,
   LoreActivationState,
   LoreCandidateRecord,
   LoreCandidateStatus,
@@ -32,6 +34,9 @@ import type {
   RetrievalMode,
   RollbackReport,
   SamplingOptions,
+  SeriesBookLink,
+  SeriesRecord,
+  SeriesWithBooks,
   StyleSampleRecord,
   StyleSkillPackRecord,
   ThinkingOptions,
@@ -292,6 +297,24 @@ export interface GlobalRepositoryPort extends UsageRecorderPort, PricingLookupPo
     input: Omit<StyleSkillPackRecord, 'createdAt' | 'updatedAt'>
   ): StyleSkillPackRecord;
   deleteStyleSkillPack?(packId: string): number;
+
+  listSeries?(): SeriesWithBooks[];
+  upsertSeries?(input: {
+    id: string;
+    name: string;
+    description: string;
+    sharedTimelineJson: string;
+  }): SeriesRecord;
+  deleteSeries?(seriesId: string): number;
+  linkBookToSeries?(link: Omit<SeriesBookLink, 'addedAt'>): void;
+  unlinkBookFromSeries?(seriesId: string, bookId: string): number;
+
+  listGeminiCaches?(bookId?: string): GeminiContextCacheRecord[];
+  upsertGeminiCache?(record: Omit<GeminiContextCacheRecord, 'createdAt'>): GeminiContextCacheRecord;
+  deleteExpiredGeminiCaches?(nowMs: number): number;
+
+  listBatchJobs?(bookId?: string): BatchJobRecord[];
+  upsertBatchJob?(record: Omit<BatchJobRecord, 'createdAt' | 'updatedAt'>): BatchJobRecord;
 }
 
 export interface BookRepositoryPort {

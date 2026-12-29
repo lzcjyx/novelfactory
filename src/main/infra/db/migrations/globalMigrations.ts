@@ -173,5 +173,57 @@ export const GLOBAL_MIGRATIONS: readonly SqliteMigration[] = [
           ON style_skill_packs(updated_at DESC);
       `);
     }
+  },
+  {
+    version: 4,
+    name: '004_add_series_cache_batch',
+    up(db) {
+      db.exec(`
+        CREATE TABLE series (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          shared_timeline_json TEXT NOT NULL DEFAULT '[]',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE series_books (
+          series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+          book_id TEXT NOT NULL,
+          reading_order INTEGER NOT NULL DEFAULT 1,
+          role_label TEXT NOT NULL DEFAULT '主线',
+          added_at INTEGER NOT NULL,
+          PRIMARY KEY (series_id, book_id)
+        );
+
+        CREATE TABLE gemini_context_caches (
+          name TEXT PRIMARY KEY,
+          provider_id TEXT NOT NULL,
+          model TEXT NOT NULL,
+          book_id TEXT NOT NULL,
+          token_count INTEGER NOT NULL DEFAULT 0,
+          expires_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE batch_jobs (
+          id TEXT PRIMARY KEY,
+          book_id TEXT NOT NULL,
+          volume_id TEXT NOT NULL,
+          provider_type TEXT NOT NULL DEFAULT 'openai',
+          status TEXT NOT NULL DEFAULT 'exported',
+          jsonl_path TEXT NOT NULL,
+          chapter_count INTEGER NOT NULL DEFAULT 0,
+          estimated_cost_usd REAL NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_series_books_book_id ON series_books(book_id);
+        CREATE INDEX idx_gemini_caches_expires ON gemini_context_caches(expires_at);
+        CREATE INDEX idx_batch_jobs_book ON batch_jobs(book_id, created_at DESC);
+      `);
+    }
   }
 ];

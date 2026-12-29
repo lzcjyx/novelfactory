@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Dna, Download, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Dna, Download, Package, Sparkles, Trash2, Upload } from 'lucide-react';
 import type { NarrativeDnaSkillPack, StyleSkillPackRecord } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
+import { triggerBase64Download, uint8ArrayToBase64 } from '@renderer/components/download';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
@@ -25,6 +26,7 @@ export function NarrativeDnaPanel() {
   const [genreHint, setGenreHint] = useState('');
   const [sourceText, setSourceText] = useState('');
   const [isBusy, setIsBusy] = useState(false);
+  const skillInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadPacks = async () => {
     try {
@@ -109,6 +111,37 @@ export function NarrativeDnaPanel() {
     }
   };
 
+  const handleExportAnfSkill = async (packId: string) => {
+    try {
+      const res = await getApi().exportAnfSkillPack({ packId, bookId });
+      triggerBase64Download(res.base64, res.fileName, 'application/zip');
+      pushToast('ok', `已导出 ${res.fileName}（${Math.max(1, Math.round(res.byteLength / 1024))} KB）`);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleImportAnfSkill = async (file: File) => {
+    setIsBusy(true);
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const res = await getApi().importAnfSkillPack({
+        base64: uint8ArrayToBase64(buf),
+        mergeBannedPhrases: true
+      });
+      await loadPacks();
+      pushToast(
+        'ok',
+        `已导入 .anfskill《${res.pack.name}》（合并禁词 ${res.mergedBannedPhrases} · 模板 ${res.importedPromptCount}）`
+      );
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsBusy(false);
+      if (skillInputRef.current) skillInputRef.current.value = '';
+    }
+  };
+
   return (
     <section
       className="space-y-3 rounded-lg border p-4"
@@ -158,7 +191,28 @@ export function NarrativeDnaPanel() {
         className="nf-input w-full resize-y px-2.5 py-2 text-xs leading-relaxed"
       />
 
-      <div className="flex items-center justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <input
+          ref={skillInputRef}
+          type="file"
+          accept=".anfskill,.zip"
+          className="sr-only"
+          data-testid="anfskill-import-input"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleImportAnfSkill(f);
+          }}
+        />
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => skillInputRef.current?.click()}
+          className="nf-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs"
+          data-testid="anfskill-import-btn"
+        >
+          <Upload size={12} />
+          导入 .anfskill
+        </button>
         <button
           type="button"
           disabled={isBusy}
@@ -210,6 +264,16 @@ export function NarrativeDnaPanel() {
                     className="nf-btn-secondary px-2 py-1 text-[11px]"
                   >
                     挂载到本书
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportAnfSkill(rec.id)}
+                    className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+                    title="导出 .anfskill 单文件 ZIP 分享包"
+                    data-testid={`dna-export-anfskill-btn-${rec.id}`}
+                  >
+                    <Package size={11.5} />
+                    .anfskill
                   </button>
                   <button
                     type="button"

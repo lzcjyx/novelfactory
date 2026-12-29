@@ -5,6 +5,7 @@ import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+import { StoryCanvasPanel } from './StoryCanvasPanel';
 
 type MetricMode = 'total' | 'beta' | 'world' | 'character' | 'pacing' | 'style';
 
@@ -644,6 +645,8 @@ export function VolumePacingPanel({
           </table>
         </div>
       </div>
+
+      <StoryCanvasPanel volumeId={volumeId} />
     </div>
   );
 }

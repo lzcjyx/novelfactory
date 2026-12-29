@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import type { ClockPort, GlobalRepositoryPort } from '@main/domain/ports';
+import type { ClockPort, GlobalRepositoryPort, SecretVaultPort } from '@main/domain/ports';
 import type { BookRepository, SqliteDatabase } from '@main/infra/db';
 import type { ModelRouter } from '@main/infra/ai/modelRouter';
 import type { HybridRetriever } from '@main/infra/retrieval';
@@ -29,6 +29,7 @@ export interface BookWorkspaceManagerDeps {
   globalDbPath?: string;
   appVersion?: string;
   globalRepo: GlobalRepositoryPort;
+  secretVault?: SecretVaultPort;
   modelRouter: ModelRouter;
   clock?: ClockPort;
   onPipelineEvent?: (event: PipelineStreamEvent) => void;

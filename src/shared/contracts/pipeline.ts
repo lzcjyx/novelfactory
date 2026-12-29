@@ -787,7 +787,7 @@ export const ExportPlatformPresetSchema = z.enum([
 export const ExportManuscriptInputSchema = z
   .object({
     bookId: z.string().min(1),
-    format: z.enum(['md', 'txt', 'epub', 'docx', 'bible_md']),
+    format: z.enum(['md', 'txt', 'epub', 'docx', 'pdf', 'opml', 'bible_md']),
     volumeId: z.string().min(1).optional(),
     includeUnwrittenOutline: z.boolean().optional(),
     splitByVolume: z.boolean().optional(),
@@ -1486,6 +1486,117 @@ export const AdoptChapterSwipeInputSchema = z.object({
 
 export const ExportGitMirrorInputSchema = z.object({
   bookId: z.string().min(1)
+});
+
+export const WorkshopChatSendInputSchema = z.object({
+  bookId: z.string().min(1),
+  mode: z.enum(['brainstorm', 'character_interview']),
+  chapterIndex: z.number().int().min(0),
+  characterId: z.string().min(1).nullable().optional(),
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().min(1).max(20_000)
+      })
+    )
+    .min(1)
+    .max(40)
+});
+
+export const GhostCompleteProseInputSchema = z.object({
+  bookId: z.string().min(1),
+  chapterId: z.string().min(1),
+  prefixText: z.string().min(1).max(20_000)
+});
+
+export const WorkshopCreateLoreCandidateInputSchema = z.object({
+  bookId: z.string().min(1),
+  chapterIndex: z.number().int().min(1),
+  chapterId: z.string().min(1).nullable().optional(),
+  title: z.string().trim().min(1).max(80),
+  category: LoreCategorySchema.default('rule'),
+  content: z.string().trim().min(1).max(2000)
+});
+
+export const SeriesUpsertInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().trim().min(1).max(80),
+  description: z.string().max(1000).optional(),
+  sharedTimelineJson: z.string().max(200_000).optional()
+});
+
+export const SeriesIdInputSchema = z.object({
+  seriesId: z.string().min(1)
+});
+
+export const SeriesLinkBookInputSchema = z.object({
+  seriesId: z.string().min(1),
+  bookId: z.string().min(1),
+  readingOrder: z.number().int().min(1).optional(),
+  roleLabel: z.string().trim().max(40).optional()
+});
+
+export const SeriesUnlinkBookInputSchema = z.object({
+  seriesId: z.string().min(1),
+  bookId: z.string().min(1)
+});
+
+export const SeriesSyncEntitiesInputSchema = z.object({
+  sourceBookId: z.string().min(1),
+  targetBookId: z.string().min(1),
+  characterIds: z.array(z.string().min(1)).optional(),
+  loreIds: z.array(z.string().min(1)).optional()
+});
+
+export const OptionalBookIdInputSchema = z
+  .object({ bookId: z.string().min(1).optional() })
+  .optional();
+
+export const BatchJobExportInputSchema = z.object({
+  bookId: z.string().min(1),
+  volumeId: z.string().min(1),
+  providerType: z.enum(['openai', 'gemini']).optional()
+});
+
+export const AnfSkillExportInputSchema = z.object({
+  packId: z.string().min(1),
+  bookId: z.string().min(1).optional()
+});
+
+export const AnfSkillImportInputSchema = z.object({
+  base64: z.string().min(1).max(12_000_000),
+  mergeBannedPhrases: z.boolean().optional()
+});
+
+export const WebDavSaveConfigInputSchema = z.object({
+  endpointUrl: z.string().max(500),
+  username: z.string().max(120),
+  password: z.string().max(500).nullable().optional(),
+  remoteDir: z.string().max(300),
+  autoSyncEnabled: z.boolean()
+});
+
+export const WebDavUploadBookInputSchema = z.object({
+  bookId: z.string().min(1)
+});
+
+export const ImageGenAssetInputSchema = z.object({
+  kind: z.enum(['cover', 'portrait']),
+  prompt: z.string().trim().min(1).max(1000),
+  title: z.string().max(120).optional(),
+  subtitle: z.string().max(160).optional(),
+  providerId: z.string().min(1).optional(),
+  model: z.string().min(1).max(120).optional()
+});
+
+export const UpdateCharacterRelationshipInputSchema = z.object({
+  bookId: z.string().min(1),
+  fromCharacterId: z.string().min(1),
+  toCharacterId: z.string().min(1),
+  asOfChapterIndex: z.number().int().min(0),
+  label: z.string().trim().min(1).max(40),
+  attitudeScore: z.number().int().min(-100).max(100)
 });
 
 export const SelectArchivePathInputSchema = z

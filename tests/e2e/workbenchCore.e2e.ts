@@ -493,6 +493,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     // 6. Inspect generated prose + Context X-Ray manifest + Critic report in Studio
     await window.getByTestId('nav-studio').click();
     await window.getByTestId('studio-chapter-item-1').click();
+    await window.getByTestId('toggle-editor-mode-btn').click();
     await expect(window.getByTestId('studio-prose-textarea')).toHaveValue(/青铜秤刚入手/);
 
     await expect(window.getByTestId('context-manifest-panel')).toContainText('Mode B FTS5 降级');
@@ -907,6 +908,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     await window.getByTestId('studio-chapter-item-1').click();
     await window.getByTestId('studio-chapter-item-1').getByRole('button', { name: '1拍' }).click();
     await expect(window.getByText('拍1 · 黑铁矿坑底')).toBeVisible();
+    await window.getByTestId('toggle-editor-mode-btn').click();
     const curVal = await window.getByTestId('studio-prose-textarea').inputValue();
     await window.getByTestId('studio-prose-textarea').fill(`${curVal}\n\n（人工补充句）`);
     await window.getByTestId('save-chapter-btn').click();
@@ -940,6 +942,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
     // 8e. Verify writer_beat_reset + live streaming progress strip in Studio via real main->renderer IPC events
     await window.getByTestId('nav-studio').click();
     await window.getByTestId('studio-chapter-item-1').click();
+    await window.getByTestId('toggle-editor-mode-btn').click();
     const ch1Meta = await window.evaluate(async () => {
       const api = (
         window as unknown as {

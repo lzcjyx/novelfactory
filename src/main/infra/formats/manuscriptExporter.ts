@@ -12,6 +12,7 @@ import type {
 import { exportBookBibleMarkdown } from './bibleExporter';
 import { generateDefaultCoverPng, resolveCoverAsset } from './coverRenderer';
 import { buildDocxBuffer } from './docxExporter';
+import { buildOpmlOutline, buildPrintableBookHtml } from './opmlAndPdfExporter';
 import { buildEpubBuffer } from './epubBuilder';
 import { buildZipArchive, type ZipEntry } from './zipBuilder';
 
@@ -19,7 +20,7 @@ export { buildZipArchive, generateDefaultCoverPng };
 
 export interface ExportManuscriptOptions {
   bookId: string;
-  format: 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
+  format: 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'opml' | 'bible_md';
   volumeId?: string;
   includeUnwrittenOutline?: boolean;
   splitByVolume?: boolean;
@@ -527,7 +528,7 @@ function formatTxtChapterBody(
 
 export function runExportPreflightChecks(
   chapters: readonly ResolvedExportChapter[],
-  format: 'md' | 'txt' | 'epub' | 'docx',
+  format: 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'opml',
   platformPreset: ExportPlatformPreset = 'standard'
 ): ExportPreflightWarning[] {
   const preset = EXPORT_PLATFORM_PRESETS[platformPreset];
@@ -643,6 +644,52 @@ function renderTxtDocument(params: {
     lines.push('（当前筛选范围内暂无已生成正文）', '');
   }
   return Buffer.from(lines.join('\n'), 'utf8');
+}
+
+export function buildPrintableBookHtmlForExport(
+  repo: BookRepositoryPort,
+  options: Omit<ExportManuscriptOptions, 'format'>
+): { html: string; fileName: string; chapterCount: number; totalWords: number; volumeCount: number } {
+  const book = repo.getBook(options.bookId);
+  if (!book) throw new Error(`Book "${options.bookId}" not found.`);
+  const volumes = repo.listVolumes(options.bookId);
+  const selectedVols = options.volumeId ? volumes.filter((v) => v.id === options.volumeId) : volumes;
+  const printableVols = selectedVols.map((vol) => {
+    const chs = repo.listChaptersByVolume(vol.id).sort((a, b) => a.chapterIndex - b.chapterIndex);
+    return {
+      volumeIndex: vol.volumeIndex,
+      title: vol.title,
+      arcGoal: vol.arcGoal,
+      chapters: chs.map((ch) => {
+        const ver = ch.activeVersionId ? repo.getChapterVersion(ch.activeVersionId) : null;
+        return {
+          chapterIndex: ch.chapterIndex,
+          title: ch.title,
+          outlineBrief: ch.outlineBrief,
+          contentMd: ver?.contentMd ?? (options.includeUnwrittenOutline ? ch.outlineBrief : '')
+        };
+      })
+    };
+  });
+  const totalChapters = printableVols.reduce((sum, v) => sum + v.chapters.length, 0);
+  const totalWords = printableVols.reduce(
+    (sum, v) =>
+      sum + v.chapters.reduce((cs, c) => cs + c.contentMd.replace(/\s+/g, '').length, 0),
+    0
+  );
+  const html = buildPrintableBookHtml({
+    bookTitle: book.title,
+    authorName: options.authorName,
+    volumes: printableVols
+  });
+  const safeName = book.title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'novel';
+  return {
+    html,
+    fileName: `${safeName}.pdf`,
+    chapterCount: totalChapters,
+    totalWords,
+    volumeCount: printableVols.length
+  };
 }
 
 export function exportBookManuscript(
@@ -920,6 +967,38 @@ export function exportBookManuscript(
       chapterCount: chapters.length,
       totalWords,
       format: 'txt',
+      volumeCount: groups.length,
+      fileCount: 1,
+      isArchive: false,
+      preflightWarnings
+    };
+  }
+
+  if (options.format === 'opml') {
+    const opml = buildOpmlOutline({
+      bookTitle: book.title,
+      authorName,
+      volumes: groups.map((g) => ({
+        volumeIndex: g.volume.volumeIndex,
+        title: g.volume.title,
+        arcGoal: g.volume.arcGoal,
+        chapters: g.chapters.map((c) => ({
+          chapterIndex: c.chapter.chapterIndex,
+          title: c.chapter.title,
+          outlineBrief: c.chapter.outlineBrief,
+          contentMd: c.contentMd
+        }))
+      }))
+    });
+    const opmlBuf = Buffer.from(opml, 'utf8');
+    return {
+      fileName: `${baseName}${scopeSuffix}.opml`,
+      mimeType: 'text/x-opml',
+      contentBase64: opmlBuf.toString('base64'),
+      byteLength: opmlBuf.byteLength,
+      chapterCount: chapters.length,
+      totalWords,
+      format: 'opml',
       volumeCount: groups.length,
       fileCount: 1,
       isArchive: false,

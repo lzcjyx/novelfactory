@@ -2,7 +2,14 @@ import { create } from 'zustand';
 import type { HealthPingResponse, AppInfoResponse } from '@shared/contracts/health';
 
 export type WorkbenchView = 'architect' | 'studio' | 'codex' | 'factory';
-export type CodexSubTabId = 'cards' | 'lore' | 'styles' | 'ledger' | 'graph' | 'audit';
+export type CodexSubTabId =
+  | 'cards'
+  | 'lore'
+  | 'styles'
+  | 'ledger'
+  | 'graph'
+  | 'audit'
+  | 'series';
 export type CommandPaletteMode = 'jump' | 'replace';
 export type ThemeMode = 'dark' | 'light';
 export type EditorFontFamily = 'sans' | 'serif';
@@ -95,6 +102,8 @@ interface AppState {
   setEditorFontSize: (size: number) => void;
   toggleStudioTree: () => void;
   toggleStudioInspector: () => void;
+  setStudioShowTree: (show: boolean) => void;
+  setStudioShowInspector: (show: boolean) => void;
   setShowBookModal: (open: boolean) => void;
   setShowImportModal: (open: boolean) => void;
   setShowExportModal: (open: boolean) => void;
@@ -180,6 +189,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleStudioTree: () => set((s) => ({ studioShowTree: !s.studioShowTree })),
   toggleStudioInspector: () =>
     set((s) => ({ studioShowInspector: !s.studioShowInspector })),
+  setStudioShowTree: (studioShowTree) => set({ studioShowTree }),
+  setStudioShowInspector: (studioShowInspector) => set({ studioShowInspector }),
   setShowBookModal: (showBookModal) => set({ showBookModal }),
   setShowImportModal: (showImportModal) => set({ showImportModal }),
   setShowExportModal: (showExportModal) => set({ showExportModal }),

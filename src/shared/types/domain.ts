@@ -1105,6 +1105,13 @@ export interface McpServerStatus {
 
 export type SwipeNodeType = 'golden_opening' | 'volume_hook' | 'critic_repair';
 
+export type WorkshopChatMode = 'brainstorm' | 'character_interview';
+
+export interface WorkshopChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface ChapterSwipeCandidate {
   id: string;
   label: string;
@@ -1114,6 +1121,87 @@ export interface ChapterSwipeCandidate {
   costUsd: number;
 }
 
+export interface SeriesRecord {
+  id: string;
+  name: string;
+  description: string;
+  sharedTimelineJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SeriesBookLink {
+  seriesId: string;
+  bookId: string;
+  readingOrder: number;
+  roleLabel: string;
+  addedAt: number;
+}
+
+export interface SeriesWithBooks extends SeriesRecord {
+  books: SeriesBookLink[];
+}
+
+export interface GeminiContextCacheRecord {
+  name: string;
+  providerId: string;
+  model: string;
+  bookId: string;
+  tokenCount: number;
+  expiresAt: number;
+  createdAt: number;
+}
+
+export interface BatchJobRecord {
+  id: string;
+  bookId: string;
+  volumeId: string;
+  providerType: 'openai' | 'gemini';
+  status: 'exported' | 'submitted' | 'completed' | 'failed';
+  jsonlPath: string;
+  chapterCount: number;
+  estimatedCostUsd: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OffPeakWindowStatus {
+  isOffPeak: boolean;
+  windowLabel: string;
+  minutesUntilNextChange: number;
+  nextTransitionIso: string;
+  recommendation: string;
+}
+
+export interface WebDavConfigMeta {
+  endpointUrl: string;
+  username: string;
+  hasPassword: boolean;
+  remoteDir: string;
+  autoSyncEnabled: boolean;
+}
+
+export interface WebDavSyncFileInfo {
+  name: string;
+  href: string;
+  sizeBytes: number;
+  lastModified: string;
+}
+
+export interface AnfSkillPackImportResult {
+  pack: StyleSkillPackRecord;
+  mergedBannedPhrases: number;
+  importedPromptCount: number;
+}
+
+export interface ImageGenResult {
+  mimeType: 'image/png' | 'image/svg+xml';
+  base64: string;
+  usedFallback: boolean;
+  modelUsed: string;
+  note: string;
+}
+
 export interface ManuscriptExportResult {
   fileName: string;
   mimeType: string;
@@ -1121,7 +1209,7 @@ export interface ManuscriptExportResult {
   byteLength: number;
   chapterCount: number;
   totalWords: number;
-  format: 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
+  format: 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'opml' | 'bible_md';
   volumeCount?: number;
   fileCount?: number;
   isArchive?: boolean;
@@ -1421,7 +1509,7 @@ export type NovelFactoryApi = {
   }) => Promise<BookRecord>;
   exportManuscript: (input: {
     bookId: string;
-    format: 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
+    format: 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'opml' | 'bible_md';
     volumeId?: string;
     includeUnwrittenOutline?: boolean;
     splitByVolume?: boolean;
@@ -1888,6 +1976,110 @@ export type NovelFactoryApi = {
 
   // Git-friendly plain-text mirror archive
   exportGitMirror: (input: { bookId: string }) => Promise<ManuscriptExportResult>;
+
+  // V6 P1: Workshop Chat & CodeMirror Ghost Text completion
+  workshopChatSend: (input: {
+    bookId: string;
+    mode: WorkshopChatMode;
+    chapterIndex: number;
+    characterId?: string | null;
+    messages: WorkshopChatMessage[];
+  }) => Promise<{ reply: string; modelUsed: string; costUsd: number }>;
+  workshopCreateLoreCandidate: (input: {
+    bookId: string;
+    chapterIndex: number;
+    chapterId?: string | null;
+    title: string;
+    category?: LoreCategory;
+    content: string;
+  }) => Promise<LoreCandidateRecord>;
+
+  // V6 P2: Series shared universe
+  listSeries: () => Promise<SeriesWithBooks[]>;
+  upsertSeries: (input: {
+    id?: string;
+    name: string;
+    description?: string;
+    sharedTimelineJson?: string;
+  }) => Promise<SeriesRecord>;
+  deleteSeries: (input: { seriesId: string }) => Promise<{ ok: true }>;
+  linkBookToSeries: (input: {
+    seriesId: string;
+    bookId: string;
+    readingOrder?: number;
+    roleLabel?: string;
+  }) => Promise<{ ok: true }>;
+  unlinkBookFromSeries: (input: {
+    seriesId: string;
+    bookId: string;
+  }) => Promise<{ ok: true }>;
+  syncEntitiesBetweenBooks: (input: {
+    sourceBookId: string;
+    targetBookId: string;
+    characterIds?: string[];
+    loreIds?: string[];
+  }) => Promise<{ syncedCharacters: number; syncedLore: number; skippedDuplicates: number }>;
+
+  // V6 P2: Off-peak scheduler, Gemini cache registry & Batch JSONL jobs
+  getOffPeakStatus: () => Promise<OffPeakWindowStatus>;
+  listGeminiCaches: (input?: { bookId?: string }) => Promise<GeminiContextCacheRecord[]>;
+  cleanupExpiredGeminiCaches: () => Promise<{ removedCount: number }>;
+  listBatchJobs: (input?: { bookId?: string }) => Promise<BatchJobRecord[]>;
+  exportVolumeBatchJsonl: (input: {
+    bookId: string;
+    volumeId: string;
+    providerType?: 'openai' | 'gemini';
+  }) => Promise<BatchJobRecord>;
+
+  // V6 P2: .anfskill ZIP pack
+  exportAnfSkillPack: (input: {
+    packId: string;
+    bookId?: string;
+  }) => Promise<{ fileName: string; base64: string; byteLength: number }>;
+  importAnfSkillPack: (input: {
+    base64: string;
+    mergeBannedPhrases?: boolean;
+  }) => Promise<AnfSkillPackImportResult>;
+
+  // V6 P2: WebDAV encrypted sync
+  getWebDavConfig: () => Promise<WebDavConfigMeta>;
+  saveWebDavConfig: (input: {
+    endpointUrl: string;
+    username: string;
+    password?: string | null;
+    remoteDir: string;
+    autoSyncEnabled: boolean;
+  }) => Promise<WebDavConfigMeta>;
+  testWebDavConnection: () => Promise<{ ok: boolean; status: number; message: string }>;
+  uploadBookToWebDav: (input: { bookId: string }) => Promise<{
+    ok: boolean;
+    remotePath: string;
+    byteLength: number;
+  }>;
+  listWebDavRemoteFiles: () => Promise<WebDavSyncFileInfo[]>;
+
+  // V6 P2: AI Cover / Portrait image generation
+  generateImageAsset: (input: {
+    kind: 'cover' | 'portrait';
+    prompt: string;
+    title?: string;
+    subtitle?: string;
+    providerId?: string;
+    model?: string;
+  }) => Promise<ImageGenResult>;
+  updateCharacterRelationship: (input: {
+    bookId: string;
+    fromCharacterId: string;
+    toCharacterId: string;
+    asOfChapterIndex: number;
+    label: string;
+    attitudeScore: number;
+  }) => Promise<CharacterSnapshotRecord>;
+  ghostCompleteProse: (input: {
+    bookId: string;
+    chapterId: string;
+    prefixText: string;
+  }) => Promise<{ completion: string; modelUsed: string; costUsd: number }>;
   getVolumePacing: (input: {
     bookId: string;
     volumeId: string;

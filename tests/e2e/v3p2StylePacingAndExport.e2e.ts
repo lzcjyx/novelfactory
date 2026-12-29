@@ -146,6 +146,7 @@ test('V3 P2: style samples library + editor capture, volume pacing SVG dashboard
 
     // 1. Capture style sample directly from Studio floating toolbar
     await window.getByTestId('nav-studio').click();
+    await window.getByTestId('toggle-editor-mode-btn').click();
     await window.getByTestId('studio-prose-textarea').evaluate((el) => {
       const ta = el as HTMLTextAreaElement;
       const needle = '风雪压住檐角，沈烬把铜秤按在掌心，没有抬头看对面的人。';

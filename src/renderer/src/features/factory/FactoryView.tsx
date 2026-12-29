@@ -37,6 +37,7 @@ import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import { BudgetPricingPanel } from './BudgetPricingPanel';
+import { EcoSyncAndCostPanel } from './EcoSyncAndCostPanel';
 import { EmbeddingPanel } from './EmbeddingPanel';
 import {
   AGENT_ROLES,
@@ -1676,6 +1677,8 @@ export function FactoryView() {
       <PromptLibraryPanel />
 
       <McpServerPanel />
+
+      <EcoSyncAndCostPanel />
 
       <BudgetPricingPanel />
     </div>

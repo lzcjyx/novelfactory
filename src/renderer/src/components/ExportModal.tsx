@@ -6,6 +6,7 @@ import {
   FileCode2,
   FileText,
   ImagePlus,
+  Sparkles,
   Trash2,
   X
 } from 'lucide-react';
@@ -23,7 +24,7 @@ import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { triggerBase64Download, uint8ArrayToBase64 } from './download';
 
-type ExportFormatId = 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
+type ExportFormatId = 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'opml' | 'bible_md';
 
 const FORMAT_OPTIONS: ReadonlyArray<{
   id: ExportFormatId;
@@ -56,6 +57,18 @@ const FORMAT_OPTIONS: ReadonlyArray<{
     icon: FileText
   },
   {
+    id: 'pdf',
+    title: 'PDF 排印版 (.pdf)',
+    desc: 'Electron 原生矢量排版引擎渲染，含封面页、卷扉页与中文衬线体分页。',
+    icon: FileText
+  },
+  {
+    id: 'opml',
+    title: 'Scrivener / 大纲 (.opml)',
+    desc: 'OPML 2.0 树状卷章大纲格式，可直接导入 Scrivener、幕布或 Workflowy。',
+    icon: FileCode2
+  },
+  {
     id: 'bible_md',
     title: '全书设定圣经（Bible · .md）',
     desc: '零 Token 汇总世界观、总纲、卷章、角色快照、世界书与伏笔时间线。',
@@ -83,6 +96,8 @@ export function ExportModal() {
   const [coverFileName, setCoverFileName] = useState<string | null>(null);
   const [coverBase64, setCoverBase64] = useState<string | null>(null);
   const [coverMimeType, setCoverMimeType] = useState<'image/png' | 'image/jpeg' | null>(null);
+  const [aiCoverPreviewBase64, setAiCoverPreviewBase64] = useState<string | null>(null);
+  const [isGeneratingCover, setIsGeneratingCover] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [lastResult, setLastResult] = useState<{
     fileName: string;
@@ -153,10 +168,36 @@ export function ExportModal() {
     }
   };
 
+  const handleGenerateAiCover = async () => {
+    setIsGeneratingCover(true);
+    try {
+      const res = await getApi().generateImageAsset({
+        kind: 'cover',
+        prompt: `${bookState.book.title}，${bookState.book.genrePreset}小说封面，电影感构图`,
+        title: bookState.book.title,
+        subtitle: authorName.trim() || 'AI 小说工厂'
+      });
+      if (res.mimeType === 'image/png') {
+        setCoverBase64(res.base64);
+        setCoverMimeType('image/png');
+        setCoverFileName('ai-generated-cover.png');
+        setAiCoverPreviewBase64(null);
+      } else {
+        setAiCoverPreviewBase64(res.base64);
+      }
+      pushToast(res.usedFallback ? 'info' : 'ok', res.note);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsGeneratingCover(false);
+    }
+  };
+
   const handleClearCover = () => {
     setCoverFileName(null);
     setCoverBase64(null);
     setCoverMimeType(null);
+    setAiCoverPreviewBase64(null);
     if (coverInputRef.current) coverInputRef.current.value = '';
   };
 
@@ -439,12 +480,30 @@ export function ExportModal() {
               />
               <button
                 type="button"
+                disabled={isGeneratingCover}
+                onClick={() => void handleGenerateAiCover()}
+                data-testid="export-generate-ai-cover-btn"
+                className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+              >
+                <Sparkles size={12} />
+                {isGeneratingCover ? '生成中…' : 'AI 封面'}
+              </button>
+              <button
+                type="button"
                 onClick={() => coverInputRef.current?.click()}
                 className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
               >
                 <ImagePlus size={12} />
                 {coverFileName ? '更换' : '上传封面'}
               </button>
+              {aiCoverPreviewBase64 && (
+                <img
+                  src={`data:image/svg+xml;base64,${aiCoverPreviewBase64}`}
+                  alt="AI 封面版式预览"
+                  className="h-10 w-7 rounded border object-cover"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                />
+              )}
               {coverFileName && (
                 <button
                   type="button"

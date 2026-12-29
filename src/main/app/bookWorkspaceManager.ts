@@ -163,6 +163,35 @@ import {
   generateChapterSwipesImpl
 } from './workspace/swipesService';
 import {
+  ghostCompleteProseImpl,
+  workshopChatImpl,
+  workshopCreateLoreCandidateImpl
+} from './workspace/workshopChatService';
+import {
+  deleteSeriesImpl,
+  linkBookToSeriesImpl,
+  listSeriesImpl,
+  syncEntitiesBetweenBooksImpl,
+  unlinkBookFromSeriesImpl,
+  upsertSeriesImpl
+} from './workspace/seriesService';
+import { exportVolumeBatchJsonlImpl } from './workspace/batchJobService';
+import {
+  exportAnfSkillPackImpl,
+  importAnfSkillPackImpl
+} from './workspace/anfSkillPackService';
+import {
+  getWebDavConfigImpl,
+  listWebDavRemoteFilesImpl,
+  saveWebDavConfigImpl,
+  testWebDavConnectionImpl,
+  uploadBytesToWebDavImpl
+} from './workspace/webdavSyncService';
+import { generateImageAssetImpl } from './workspace/imageGenService';
+import { evaluateDeepSeekOffPeakWindow } from '@main/domain/pipeline/offPeakScheduler';
+import { GeminiCacheManager } from '@main/infra/ai/geminiCacheManager';
+import { buildPrintableBookHtmlForExport } from '@main/infra/formats/manuscriptExporter';
+import {
   buildBookSlug,
   getDbTotalChanges,
   normalizePathForCompare,
@@ -1022,7 +1051,7 @@ export class BookWorkspaceManager {
 
   exportManuscript(input: {
     bookId: string;
-    format: 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
+    format: 'md' | 'txt' | 'epub' | 'docx' | 'pdf' | 'opml' | 'bible_md';
     volumeId?: string;
     includeUnwrittenOutline?: boolean;
     splitByVolume?: boolean;
@@ -1035,6 +1064,16 @@ export class BookWorkspaceManager {
   }): ManuscriptExportResult {
     const ctx = this.ensureOpened(input.bookId);
     return exportBookManuscript(ctx.repo, input);
+  }
+
+  buildPrintableHtml(input: {
+    bookId: string;
+    volumeId?: string;
+    includeUnwrittenOutline?: boolean;
+    authorName?: string;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    return buildPrintableBookHtmlForExport(ctx.repo, input);
   }
 
   listStyleSamples(bookId: string): StyleSampleRecord[] {
@@ -1941,6 +1980,278 @@ export class BookWorkspaceManager {
   exportGitMirror(bookId: string): ManuscriptExportResult {
     const ctx = this.ensureOpened(bookId);
     return exportGitMirrorArchive(ctx.repo, bookId);
+  }
+
+  async workshopChatSend(input: {
+    bookId: string;
+    mode: 'brainstorm' | 'character_interview';
+    chapterIndex: number;
+    characterId?: string | null;
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  }): Promise<{ reply: string; modelUsed: string; costUsd: number }> {
+    const ctx = this.ensureOpened(input.bookId);
+    return workshopChatImpl({
+      ctx,
+      modelRouter: this.deps.modelRouter,
+      bookId: input.bookId,
+      mode: input.mode,
+      chapterIndex: input.chapterIndex,
+      characterId: input.characterId,
+      messages: input.messages
+    });
+  }
+
+  async ghostCompleteProse(input: {
+    bookId: string;
+    chapterId: string;
+    prefixText: string;
+  }): Promise<{ completion: string; modelUsed: string; costUsd: number }> {
+    const ctx = this.ensureOpened(input.bookId);
+    return ghostCompleteProseImpl({
+      ctx,
+      modelRouter: this.deps.modelRouter,
+      bookId: input.bookId,
+      chapterId: input.chapterId,
+      prefixText: input.prefixText
+    });
+  }
+
+  workshopCreateLoreCandidate(input: {
+    bookId: string;
+    chapterIndex: number;
+    chapterId?: string | null;
+    title: string;
+    category?: 'faction' | 'location' | 'magic_tech' | 'item' | 'history' | 'rule';
+    content: string;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    return workshopCreateLoreCandidateImpl({
+      ctx,
+      bookId: input.bookId,
+      chapterIndex: input.chapterIndex,
+      chapterId: input.chapterId,
+      title: input.title,
+      category: input.category,
+      content: input.content
+    });
+  }
+
+  // V6 P2: Series shared universe
+  listSeries() {
+    return listSeriesImpl(this.deps.globalRepo);
+  }
+
+  upsertSeries(input: {
+    id?: string;
+    name: string;
+    description?: string;
+    sharedTimelineJson?: string;
+  }) {
+    return upsertSeriesImpl(this.deps.globalRepo, input);
+  }
+
+  deleteSeries(seriesId: string) {
+    return deleteSeriesImpl(this.deps.globalRepo, seriesId);
+  }
+
+  linkBookToSeries(input: {
+    seriesId: string;
+    bookId: string;
+    readingOrder?: number;
+    roleLabel?: string;
+  }) {
+    return linkBookToSeriesImpl(this.deps.globalRepo, input);
+  }
+
+  unlinkBookFromSeries(seriesId: string, bookId: string) {
+    return unlinkBookFromSeriesImpl(this.deps.globalRepo, seriesId, bookId);
+  }
+
+  syncEntitiesBetweenBooks(input: {
+    sourceBookId: string;
+    targetBookId: string;
+    characterIds?: string[];
+    loreIds?: string[];
+  }) {
+    const sourceCtx = this.ensureOpened(input.sourceBookId);
+    const targetCtx = this.ensureOpened(input.targetBookId);
+    return syncEntitiesBetweenBooksImpl({
+      sourceCtx,
+      targetCtx,
+      characterIds: input.characterIds,
+      loreIds: input.loreIds
+    });
+  }
+
+  // V6 P2: Off-peak scheduler, Gemini cache registry & Batch JSONL jobs
+  getOffPeakStatus() {
+    return evaluateDeepSeekOffPeakWindow(this.clock.nowMs());
+  }
+
+  listGeminiCaches(bookId?: string) {
+    const mgr = new GeminiCacheManager(this.deps.globalRepo, this.clock);
+    return mgr.listAll(bookId);
+  }
+
+  cleanupExpiredGeminiCaches() {
+    const mgr = new GeminiCacheManager(this.deps.globalRepo, this.clock);
+    return mgr.cleanupExpired();
+  }
+
+  listBatchJobs(bookId?: string) {
+    return this.deps.globalRepo.listBatchJobs?.(bookId) ?? [];
+  }
+
+  exportVolumeBatchJsonl(input: {
+    bookId: string;
+    volumeId: string;
+    providerType?: 'openai' | 'gemini';
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    return exportVolumeBatchJsonlImpl({
+      ctx,
+      globalRepo: this.deps.globalRepo,
+      bookId: input.bookId,
+      volumeId: input.volumeId,
+      providerType: input.providerType
+    });
+  }
+
+  // V6 P2: .anfskill ZIP pack
+  exportAnfSkillPack(input: { packId: string; bookId?: string }) {
+    return exportAnfSkillPackImpl({
+      globalRepo: this.deps.globalRepo,
+      packId: input.packId
+    });
+  }
+
+  importAnfSkillPack(input: { base64: string; mergeBannedPhrases?: boolean }) {
+    return importAnfSkillPackImpl({
+      globalRepo: this.deps.globalRepo,
+      base64: input.base64,
+      mergeBannedPhrases: input.mergeBannedPhrases
+    });
+  }
+
+  // V6 P2: WebDAV encrypted sync
+  private requireSecretVault() {
+    if (!this.deps.secretVault) {
+      throw new PipelineStateError('当前运行环境未初始化加密保险箱（SecretVault）。');
+    }
+    return this.deps.secretVault;
+  }
+
+  getWebDavConfig() {
+    return getWebDavConfigImpl(this.deps.globalRepo);
+  }
+
+  saveWebDavConfig(input: {
+    endpointUrl: string;
+    username: string;
+    password?: string | null;
+    remoteDir: string;
+    autoSyncEnabled: boolean;
+  }) {
+    return saveWebDavConfigImpl({
+      globalRepo: this.deps.globalRepo,
+      vault: this.requireSecretVault(),
+      ...input
+    });
+  }
+
+  testWebDavConnection() {
+    return testWebDavConnectionImpl({
+      globalRepo: this.deps.globalRepo,
+      vault: this.requireSecretVault()
+    });
+  }
+
+  async uploadBookToWebDav(bookId: string) {
+    const ctx = this.ensureOpened(bookId);
+    const mirror = exportGitMirrorArchive(ctx.repo, bookId);
+    return uploadBytesToWebDavImpl({
+      globalRepo: this.deps.globalRepo,
+      vault: this.requireSecretVault(),
+      fileName: mirror.fileName,
+      content: Buffer.from(mirror.contentBase64, 'base64')
+    });
+  }
+
+  listWebDavRemoteFiles() {
+    return listWebDavRemoteFilesImpl({
+      globalRepo: this.deps.globalRepo,
+      vault: this.requireSecretVault()
+    });
+  }
+
+  // V6 P2: AI cover / portrait image generation
+  generateImageAsset(input: {
+    kind: 'cover' | 'portrait';
+    prompt: string;
+    title?: string;
+    subtitle?: string;
+    providerId?: string;
+    model?: string;
+  }) {
+    return generateImageAssetImpl({
+      globalRepo: this.deps.globalRepo,
+      ...input
+    });
+  }
+
+  updateCharacterRelationship(input: {
+    bookId: string;
+    fromCharacterId: string;
+    toCharacterId: string;
+    asOfChapterIndex: number;
+    label: string;
+    attitudeScore: number;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    const char = ctx.repo.getCharacter(input.fromCharacterId);
+    if (!char) {
+      throw new PipelineStateError(`Character "${input.fromCharacterId}" not found.`);
+    }
+    const existing = ctx.repo
+      .listCharacterSnapshots(input.fromCharacterId)
+      .filter((s) => s.effectiveChapterIndex <= Math.max(0, input.asOfChapterIndex))
+      .sort((a, b) => b.effectiveChapterIndex - a.effectiveChapterIndex)[0];
+    let rels: Array<{ targetId: string; targetName?: string; attitudeScore: number; label: string }> = [];
+    if (existing) {
+      try {
+        rels = JSON.parse(existing.relationshipsJson);
+        if (!Array.isArray(rels)) rels = [];
+      } catch {
+        rels = [];
+      }
+    }
+    const targetChar = ctx.repo.getCharacter(input.toCharacterId);
+    const idx = rels.findIndex((r) => r.targetId === input.toCharacterId);
+    const updatedItem = {
+      targetId: input.toCharacterId,
+      ...(targetChar ? { targetName: targetChar.name } : {}),
+      attitudeScore: input.attitudeScore,
+      label: input.label
+    };
+    if (idx >= 0) {
+      rels[idx] = { ...rels[idx], ...updatedItem };
+    } else {
+      rels.push(updatedItem);
+    }
+    return ctx.repo.upsertCharacterSnapshot({
+      id: existing?.id ?? `snap-${randomUUID().slice(0, 12)}`,
+      characterId: input.fromCharacterId,
+      effectiveChapterIndex: existing?.effectiveChapterIndex ?? Math.max(0, input.asOfChapterIndex),
+      location: existing?.location ?? '',
+      powerRealm: existing?.powerRealm ?? '',
+      physicalMentalStatus: existing?.physicalMentalStatus ?? '',
+      inventoryJson: existing?.inventoryJson ?? '[]',
+      relationshipsJson: JSON.stringify(rels),
+      knownSecretsJson: existing?.knownSecretsJson ?? '[]',
+      asymmetricBeliefsJson: existing?.asymmetricBeliefsJson ?? '[]',
+      isAlive: existing?.isAlive ?? true,
+      sourceChapterId: existing?.sourceChapterId ?? null
+    });
   }
 
   refreshAllEmbeddingClients(): void {

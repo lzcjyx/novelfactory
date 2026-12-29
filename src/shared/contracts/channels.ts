@@ -88,6 +88,8 @@ export const IPC_CHANNELS = {
   CHAPTER_REEXTRACT_STATE: 'chapter:reextractState',
   CHAPTER_GENERATE_SWIPES: 'chapter:generateSwipes',
   CHAPTER_ADOPT_SWIPE: 'chapter:adoptSwipe',
+  STUDIO_GHOST_COMPLETE: 'studio:ghostComplete',
+  WORKSHOP_CHAT_SEND: 'workshop:chatSend',
 
   // Built-in Local MCP Server
   MCP_GET_STATUS: 'mcp:getStatus',
@@ -122,6 +124,7 @@ export const IPC_CHANNELS = {
   STYLE_SAMPLE_LIST: 'style:listSamples',
   STYLE_SAMPLE_UPSERT: 'style:upsertSample',
   STYLE_SAMPLE_DELETE: 'style:deleteSample',
+  WORKSHOP_CREATE_LORE_CANDIDATE: 'workshop:createLoreCandidate',
 
   // Batch pipeline runner
   PIPELINE_START: 'pipeline:start',
@@ -148,5 +151,27 @@ export const IPC_CHANNELS = {
   AI_LIST_PRICING: 'ai:listPricing',
   AI_SAVE_PRICING: 'ai:savePricing',
   AI_GET_USAGE_SUMMARY: 'ai:getUsageSummary',
-  AI_LIST_USAGE_LOGS: 'ai:listUsageLogs'
+  AI_LIST_USAGE_LOGS: 'ai:listUsageLogs',
+
+  // V6 P2: Series, Off-Peak, Gemini Cache, Batch JSONL, .anfskill, WebDAV, ImageGen
+  SERIES_LIST: 'series:list',
+  SERIES_UPSERT: 'series:upsert',
+  SERIES_DELETE: 'series:delete',
+  SERIES_LINK_BOOK: 'series:linkBook',
+  SERIES_UNLINK_BOOK: 'series:unlinkBook',
+  SERIES_SYNC_ENTITIES: 'series:syncEntities',
+  OFFPEAK_GET_STATUS: 'offpeak:getStatus',
+  GEMINI_CACHE_LIST: 'geminicache:list',
+  GEMINI_CACHE_CLEANUP: 'geminicache:cleanup',
+  BATCH_JOB_LIST: 'batchjob:list',
+  BATCH_JOB_EXPORT_JSONL: 'batchjob:exportJsonl',
+  ANFSKILL_EXPORT: 'anfskill:export',
+  ANFSKILL_IMPORT: 'anfskill:import',
+  WEBDAV_GET_CONFIG: 'webdav:getConfig',
+  WEBDAV_SAVE_CONFIG: 'webdav:saveConfig',
+  WEBDAV_TEST: 'webdav:test',
+  WEBDAV_UPLOAD_BOOK: 'webdav:uploadBook',
+  WEBDAV_LIST_FILES: 'webdav:listFiles',
+  IMAGE_GEN_ASSET: 'imagegen:generateAsset',
+  CHARACTER_SNAPSHOT_UPDATE_REL: 'character:updateRelationship'
 } as const;
