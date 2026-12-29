@@ -32,9 +32,11 @@ import type {
   RollbackReport,
   SamplingOptions,
   StyleSampleRecord,
+  StyleSkillPackRecord,
   ThinkingOptions,
   TimelineEventRecord,
   TokenUsage,
+  UniqueItemRecord,
   UsageLogRecord,
   UsageSummary,
   VolumeRecord
@@ -282,6 +284,13 @@ export interface GlobalRepositoryPort extends UsageRecorderPort, PricingLookupPo
   getPromptTemplateHistoryById?(
     historyId: string
   ): PromptTemplateHistoryRecord | null;
+
+  listStyleSkillPacks?(): StyleSkillPackRecord[];
+  getStyleSkillPack?(packId: string): StyleSkillPackRecord | null;
+  saveStyleSkillPack?(
+    input: Omit<StyleSkillPackRecord, 'createdAt' | 'updatedAt'>
+  ): StyleSkillPackRecord;
+  deleteStyleSkillPack?(packId: string): number;
 }
 
 export interface BookRepositoryPort {
@@ -471,6 +480,12 @@ export interface BookRepositoryPort {
   getPromptOverrideHistoryById?(
     historyId: string
   ): PromptTemplateHistoryRecord | null;
+
+  listUniqueItems?(): UniqueItemRecord[];
+  upsertUniqueItem?(
+    item: Omit<UniqueItemRecord, 'updatedAt'>
+  ): UniqueItemRecord;
+  deleteUniqueItem?(itemId: string): number;
 }
 
 export interface LlmClientPort {

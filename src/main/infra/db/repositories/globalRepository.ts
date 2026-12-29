@@ -24,12 +24,17 @@ import type {
   PromptTemplateRecord,
   ProviderProfileMeta,
   ProviderType,
+  StyleSkillPackRecord,
   ThinkingOptions,
   UsageLogRecord,
   UsageRoleBreakdown,
   UsageRoleKey,
   UsageSummary
 } from '@shared/types/domain';
+import {
+  mapStyleSkillPackRow,
+  type StyleSkillPackRow
+} from './structuredStateHelpers';
 import {
   compareUsageRoles,
   computeCacheHitRate
@@ -1075,6 +1080,64 @@ export class GlobalRepository implements GlobalRepositoryPort {
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
+  }
+
+  listStyleSkillPacks(): StyleSkillPackRecord[] {
+    const rows = this.db
+      .prepare<[], StyleSkillPackRow>(
+        'SELECT * FROM style_skill_packs ORDER BY updated_at DESC'
+      )
+      .all();
+    return rows.map(mapStyleSkillPackRow);
+  }
+
+  getStyleSkillPack(packId: string): StyleSkillPackRecord | null {
+    const row = this.db
+      .prepare<[string], StyleSkillPackRow>(
+        'SELECT * FROM style_skill_packs WHERE id = ?'
+      )
+      .get(packId);
+    return row ? mapStyleSkillPackRow(row) : null;
+  }
+
+  saveStyleSkillPack(
+    input: Omit<StyleSkillPackRecord, 'createdAt' | 'updatedAt'>
+  ): StyleSkillPackRecord {
+    const now = this.clock.nowMs();
+    const existing = this.getStyleSkillPack(input.id);
+    const createdAt = existing?.createdAt ?? now;
+    this.db
+      .prepare<[string, string, string, string, string, number, number]>(
+        `INSERT INTO style_skill_packs (
+          id, name, source_title, genre_hint, pack_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          source_title = excluded.source_title,
+          genre_hint = excluded.genre_hint,
+          pack_json = excluded.pack_json,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        input.id,
+        input.name,
+        input.sourceTitle,
+        input.genreHint,
+        input.packJson,
+        createdAt,
+        now
+      );
+    return {
+      ...input,
+      createdAt,
+      updatedAt: now
+    };
+  }
+
+  deleteStyleSkillPack(packId: string): number {
+    return this.db
+      .prepare<[string]>('DELETE FROM style_skill_packs WHERE id = ?')
+      .run(packId).changes;
   }
 
   private mapRouteRow(row: RouteRow): AgentRouteConfig {

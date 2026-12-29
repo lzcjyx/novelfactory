@@ -10,6 +10,8 @@ import {
   RefreshCw,
   Save,
   Sparkles,
+  Volume2,
+  VolumeX,
   X
 } from 'lucide-react';
 import type {
@@ -140,6 +142,63 @@ export function ProseEditorPane() {
   const [isSaving, setIsSaving] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isReextracting, setIsReextracting] = useState(false);
+  const [isTtsPlaying, setIsTtsPlaying] = useState(false);
+  const [ttsRate, setTtsRate] = useState(1.1);
+  const [ttsParagraphIdx, setTtsParagraphIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const toggleTtsReadAloud = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      pushToast('warn', '当前运行环境不支持系统语音朗读（Web Speech API）');
+      return;
+    }
+    const synth = window.speechSynthesis;
+    if (isTtsPlaying) {
+      synth.cancel();
+      setIsTtsPlaying(false);
+      setTtsParagraphIdx(null);
+      return;
+    }
+    const paras = draft
+      .split(/\n+/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    if (paras.length === 0) {
+      pushToast('warn', '当前章节暂无可朗读正文');
+      return;
+    }
+    synth.cancel();
+    setIsTtsPlaying(true);
+    let idx = 0;
+    const speakNext = () => {
+      if (idx >= paras.length) {
+        setIsTtsPlaying(false);
+        setTtsParagraphIdx(null);
+        return;
+      }
+      setTtsParagraphIdx(idx);
+      const utter = new SpeechSynthesisUtterance(paras[idx]!);
+      utter.lang = 'zh-CN';
+      utter.rate = ttsRate;
+      utter.onend = () => {
+        idx += 1;
+        speakNext();
+      };
+      utter.onerror = () => {
+        setIsTtsPlaying(false);
+        setTtsParagraphIdx(null);
+      };
+      synth.speak(utter);
+    };
+    speakNext();
+  };
   const [reextractSummary, setReextractSummary] = useState<{
     message: string;
     hasUnwrittenAhead: boolean;
@@ -581,6 +640,39 @@ export function ProseEditorPane() {
             <RefreshCw size={12} className={isReextracting ? 'animate-spin' : undefined} />
             <span className="hidden 2xl:inline">{isReextracting ? '抽取中' : '重抽状态'}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={toggleTtsReadAloud}
+            className={`inline-flex h-7 items-center gap-1 px-2 text-[11.5px] ${
+              isTtsPlaying ? 'nf-btn-primary' : 'nf-btn-ghost'
+            }`}
+            data-testid="toggle-tts-btn"
+            title={
+              isTtsPlaying
+                ? `停止朗读（第 ${(ttsParagraphIdx ?? 0) + 1} 段 · ${ttsRate}x）`
+                : 'TTS 听书审稿（逐段朗读检查别扭台词）'
+            }
+          >
+            {isTtsPlaying ? <VolumeX size={13} /> : <Volume2 size={13} />}
+            <span className="hidden 2xl:inline">
+              {isTtsPlaying ? `停止(${(ttsParagraphIdx ?? 0) + 1})` : '听审'}
+            </span>
+          </button>
+
+          {isTtsPlaying && (
+            <select
+              value={ttsRate}
+              onChange={(e) => setTtsRate(Number(e.target.value))}
+              className="nf-input h-7 px-1 text-[10.5px]"
+              aria-label="朗读倍速"
+            >
+              <option value={0.9}>0.9x</option>
+              <option value={1.0}>1.0x</option>
+              <option value={1.1}>1.1x</option>
+              <option value={1.3}>1.3x</option>
+            </select>
+          )}
 
           <button
             type="button"

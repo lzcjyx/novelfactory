@@ -55,7 +55,9 @@ import type {
   BookBackupsListResult,
   BookIndexRecord,
   BookWorkspaceState,
+  ChapterSwipeCandidate,
   ChapterVersionRecord,
+  CharacterRecord,
   ConsistencyAuditReport,
   CrossChapterReplaceResult,
   CrossChapterSearchResult,
@@ -70,6 +72,7 @@ import type {
   LoreSimilarityCheckResult,
   LoreTestMatchResult,
   ManuscriptExportResult,
+  McpServerStatus,
   ModelBinding,
   PipelineRunRecord,
   PromptLibraryEntryView,
@@ -86,6 +89,9 @@ import type {
   StyleAuditV2Report,
   StyleSampleRecord,
   StyleSampleTag,
+  StyleSkillPackRecord,
+  SwipeNodeType,
+  UniqueItemRecord,
   VectorIndexRebuildMode,
   VectorIndexRebuildResult,
   VectorIndexStatus,
@@ -139,6 +145,24 @@ import {
   savePromptTemplateImpl
 } from './workspace/promptAndStyleService';
 import {
+  deconstructNarrativeDnaImpl,
+  deleteStyleSkillPackImpl,
+  exportStyleSkillPackJsonImpl,
+  importStyleSkillPackJsonImpl,
+  listStyleSkillPacksImpl,
+  mountStyleSkillPackToBookImpl
+} from './workspace/narrativeDnaService';
+import {
+  exportGitMirrorArchive,
+  importCharaCardV3ToBook,
+  internalToCharaCardV3
+} from '@main/infra/formats';
+import { LocalMcpServer } from '@main/infra/mcp/localMcpServer';
+import {
+  adoptChapterSwipeImpl,
+  generateChapterSwipesImpl
+} from './workspace/swipesService';
+import {
   buildBookSlug,
   getDbTotalChanges,
   normalizePathForCompare,
@@ -162,9 +186,17 @@ export class BookWorkspaceManager {
   private readonly clock: ClockPort;
   private readonly loreMatcher = new LoreMatcher();
   private readonly rollbackService = new RollbackService();
+  private readonly mcpServer: LocalMcpServer;
 
   constructor(private readonly deps: BookWorkspaceManagerDeps) {
     this.clock = deps.clock ?? { nowMs: () => Date.now() };
+    this.mcpServer = new LocalMcpServer({
+      getBookId: () => {
+        const keys = [...this.opened.keys()];
+        return keys.length > 0 ? keys[keys.length - 1]! : null;
+      },
+      getRepo: (bookId) => this.opened.get(bookId)?.repo ?? null
+    });
   }
 
   getDefaultBooksRootDir(): string {
@@ -792,15 +824,29 @@ export class BookWorkspaceManager {
     overdueChapterThreshold?: number;
   }): ConsistencyAuditReport {
     const ctx = this.ensureOpened(input.bookId);
+    const book = ctx.repo.getBook(input.bookId);
+    const chapters = ctx.repo.listChaptersByBook(input.bookId);
     const characters = ctx.repo.listCharacters();
     const snapshots = characters.flatMap((c) => ctx.repo.listCharacterSnapshots(c.id));
+    const chapterTexts: Record<string, string> = {};
+    for (const ch of chapters) {
+      if (!ch.activeVersionId) continue;
+      const ver = ctx.repo.getChapterVersion(ch.activeVersionId);
+      if (ver?.contentMd) {
+        chapterTexts[String(ch.chapterIndex)] = ver.contentMd;
+      }
+    }
     return auditBookConsistency({
       volumes: ctx.repo.listVolumes(input.bookId),
-      chapters: ctx.repo.listChaptersByBook(input.bookId),
+      chapters,
       characters,
       snapshots,
       loreEntries: ctx.repo.listLoreEntries(),
       foreshadowing: ctx.repo.listForeshadowing(),
+      uniqueItems: ctx.repo.listUniqueItems?.() ?? [],
+      timelineEvents: ctx.repo.listTimelineEvents(),
+      chapterTexts,
+      povMode: book?.povMode,
       overdueChapterThreshold: input.overdueChapterThreshold,
       nowMs: this.clock.nowMs()
     });
@@ -976,7 +1022,7 @@ export class BookWorkspaceManager {
 
   exportManuscript(input: {
     bookId: string;
-    format: 'md' | 'txt' | 'epub' | 'bible_md';
+    format: 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
     volumeId?: string;
     includeUnwrittenOutline?: boolean;
     splitByVolume?: boolean;
@@ -1743,6 +1789,160 @@ export class BookWorkspaceManager {
     });
   }
 
+  listStyleSkillPacks(): StyleSkillPackRecord[] {
+    return listStyleSkillPacksImpl(this.deps.globalRepo);
+  }
+
+  async deconstructNarrativeDna(input: {
+    name: string;
+    sourceTitle: string;
+    genreHint?: string;
+    sourceText: string;
+    useLlm?: boolean;
+    bookId?: string | null;
+  }): Promise<StyleSkillPackRecord> {
+    return deconstructNarrativeDnaImpl({
+      globalRepo: this.deps.globalRepo,
+      modelRouter: this.deps.modelRouter,
+      clock: this.clock,
+      name: input.name,
+      sourceTitle: input.sourceTitle,
+      genreHint: input.genreHint,
+      sourceText: input.sourceText,
+      useLlm: input.useLlm,
+      bookId: input.bookId
+    });
+  }
+
+  importStyleSkillPackJson(rawJson: string): StyleSkillPackRecord {
+    return importStyleSkillPackJsonImpl(this.deps.globalRepo, rawJson);
+  }
+
+  exportStyleSkillPackJson(packId: string): { json: string; suggestedFileName: string } {
+    return exportStyleSkillPackJsonImpl(this.deps.globalRepo, packId);
+  }
+
+  mountStyleSkillPackToBook(input: {
+    bookId: string;
+    packId: string;
+  }): { addedSamples: number; mergedBannedPhrases: number } {
+    const ctx = this.ensureOpened(input.bookId);
+    return mountStyleSkillPackToBookImpl({
+      globalRepo: this.deps.globalRepo,
+      ctx,
+      bookId: input.bookId,
+      packId: input.packId
+    });
+  }
+
+  deleteStyleSkillPack(packId: string): { ok: true } {
+    return deleteStyleSkillPackImpl(this.deps.globalRepo, packId);
+  }
+
+  listUniqueItems(bookId: string): UniqueItemRecord[] {
+    const ctx = this.ensureOpened(bookId);
+    return ctx.repo.listUniqueItems();
+  }
+
+  upsertUniqueItem(
+    bookId: string,
+    item: Omit<UniqueItemRecord, 'updatedAt'>
+  ): UniqueItemRecord {
+    const ctx = this.ensureOpened(bookId);
+    return ctx.repo.upsertUniqueItem(item);
+  }
+
+  deleteUniqueItem(bookId: string, itemId: string): { ok: true } {
+    const ctx = this.ensureOpened(bookId);
+    ctx.repo.deleteUniqueItem(itemId);
+    return { ok: true };
+  }
+
+  importCharacterV3Json(input: {
+    bookId: string;
+    rawJson: string;
+    unlockedChapterIndex?: number;
+  }): { character: CharacterRecord; importedLoreCount: number } {
+    const ctx = this.ensureOpened(input.bookId);
+    return importCharaCardV3ToBook(ctx.repo, input.rawJson, {
+      unlockedChapterIndex: input.unlockedChapterIndex
+    });
+  }
+
+  exportCharacterV3Json(input: {
+    bookId: string;
+    characterId: string;
+    includeWorldBook?: boolean;
+  }): { json: string; suggestedFileName: string } {
+    const ctx = this.ensureOpened(input.bookId);
+    const character = ctx.repo.getCharacter(input.characterId);
+    if (!character) {
+      throw new PipelineStateError(`Character "${input.characterId}" not found.`);
+    }
+    const loreEntries = ctx.repo.listLoreEntriesByCharacter(character.id);
+    const card = internalToCharaCardV3({
+      character,
+      loreEntries,
+      includeWorldBook: input.includeWorldBook ?? true
+    });
+    const safeName = character.name.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 32) || 'character';
+    return {
+      json: JSON.stringify(card, null, 2),
+      suggestedFileName: `${safeName}.ccv3.json`
+    };
+  }
+
+  getMcpServerStatus(): McpServerStatus {
+    return this.mcpServer.getStatus();
+  }
+
+  async startMcpServer(port = 0): Promise<McpServerStatus> {
+    return this.mcpServer.start(port);
+  }
+
+  async stopMcpServer(): Promise<McpServerStatus> {
+    return this.mcpServer.stop();
+  }
+
+  async generateChapterSwipes(input: {
+    bookId: string;
+    chapterId: string;
+    nodeType: SwipeNodeType;
+    count?: number;
+    instruction?: string;
+  }): Promise<ChapterSwipeCandidate[]> {
+    const ctx = this.ensureOpened(input.bookId);
+    return generateChapterSwipesImpl({
+      ctx,
+      modelRouter: this.deps.modelRouter,
+      bookId: input.bookId,
+      chapterId: input.chapterId,
+      nodeType: input.nodeType,
+      count: input.count,
+      instruction: input.instruction
+    });
+  }
+
+  adoptChapterSwipe(input: {
+    bookId: string;
+    chapterId: string;
+    contentMd: string;
+    modelUsed?: string;
+  }): ChapterVersionRecord {
+    const ctx = this.ensureOpened(input.bookId);
+    return adoptChapterSwipeImpl({
+      ctx,
+      chapterId: input.chapterId,
+      contentMd: input.contentMd,
+      modelUsed: input.modelUsed
+    });
+  }
+
+  exportGitMirror(bookId: string): ManuscriptExportResult {
+    const ctx = this.ensureOpened(bookId);
+    return exportGitMirrorArchive(ctx.repo, bookId);
+  }
+
   refreshAllEmbeddingClients(): void {
     for (const ctx of this.opened.values()) {
       if (ctx.db.open) {
@@ -1753,6 +1953,7 @@ export class BookWorkspaceManager {
   }
 
   closeAll(): void {
+    void this.mcpServer.stop();
     for (const controller of this.rebuildingBooks.values()) {
       controller.abort();
     }

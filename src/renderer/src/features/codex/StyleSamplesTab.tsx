@@ -6,6 +6,7 @@ import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { StyleAuditV2Panel } from './StyleAuditV2Panel';
+import { NarrativeDnaPanel } from './NarrativeDnaPanel';
 
 export const STYLE_SAMPLE_TAG_META: Record<
   StyleSampleTag,
@@ -422,6 +423,7 @@ export function StyleSamplesTab() {
         </form>
       </section>
       </div>
+      <NarrativeDnaPanel />
     </div>
   );
 }

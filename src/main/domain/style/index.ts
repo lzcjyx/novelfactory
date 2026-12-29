@@ -17,3 +17,10 @@ export {
   scanCrossChapterMotifs,
   type StyleAuditChapterInput
 } from './styleGuardV2';
+export {
+  chunkSourceForDeconstruction,
+  extractNarrativeDnaZeroToken,
+  NarrativeDnaSkillPackSchema,
+  validateNarrativeDnaPackJson,
+  type DeconstructChunk
+} from './narrativeDna';

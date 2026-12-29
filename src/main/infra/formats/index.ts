@@ -36,3 +36,22 @@ export {
   parseZipArchiveSafe,
   type ParsedZipEntry
 } from './anfbookArchive';
+
+export {
+  importCharaCardV3ToBook,
+  internalToCharaCardV3,
+  parseCharaCardV3Json,
+  type CharaCardV3,
+  type CharaCardV3Asset
+} from './charaCardV3';
+
+export {
+  generateDefaultCoverPng as renderDefaultCoverPng,
+  resolveCoverAsset,
+  type CoverAsset
+} from './coverRenderer';
+
+export { buildEpubBuffer, type EpubGroupedVolume } from './epubBuilder';
+export { buildDocxBuffer, type DocxGroupedVolume } from './docxExporter';
+export { exportGitMirrorArchive } from './gitMirrorExporter';
+export { type ZipEntry } from './zipBuilder';

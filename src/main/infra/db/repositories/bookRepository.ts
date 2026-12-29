@@ -36,8 +36,13 @@ import type {
   StyleSampleRecord,
   StyleSampleTag,
   TimelineEventRecord,
+  UniqueItemRecord,
   VolumeRecord
 } from '@shared/types/domain';
+import {
+  mapUniqueItemRow,
+  type UniqueItemRow
+} from './structuredStateHelpers';
 import { runInTransaction, type SqliteDatabase } from '../sqliteConnection';
 
 interface BookRow {
@@ -123,6 +128,8 @@ interface CharacterSnapshotRow {
   inventory_json: string;
   relationships_json: string;
   known_secrets_json: string;
+  permanent_traits_json?: string;
+  asymmetric_beliefs_json?: string;
   is_alive: number;
   source_chapter_id: string | null;
   created_at: number;
@@ -201,6 +208,8 @@ interface TimelineRow {
   location: string;
   event_summary: string;
   participants_json: string;
+  story_day_offset?: number | null;
+  time_slot?: string | null;
 }
 
 interface ArcChunkSummaryRow {
@@ -992,12 +1001,16 @@ export class BookRepository implements BookRepositoryPort {
   ): CharacterSnapshotRecord {
     return this.transaction(() => {
       const now = this.clock.nowMs();
+      const permanentTraitsJson = snapshot.permanentTraitsJson ?? '[]';
+      const asymmetricBeliefsJson = snapshot.asymmetricBeliefsJson ?? '[]';
       this.db
         .prepare<
           [
             string,
             string,
             number,
+            string,
+            string,
             string,
             string,
             string,
@@ -1012,8 +1025,9 @@ export class BookRepository implements BookRepositoryPort {
           `INSERT INTO character_snapshots (
             id, character_id, effective_chapter_index, location, power_realm,
             physical_mental_status, inventory_json, relationships_json, known_secrets_json,
+            permanent_traits_json, asymmetric_beliefs_json,
             is_alive, source_chapter_id, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(character_id, effective_chapter_index) DO UPDATE SET
             location = excluded.location,
             power_realm = excluded.power_realm,
@@ -1021,6 +1035,8 @@ export class BookRepository implements BookRepositoryPort {
             inventory_json = excluded.inventory_json,
             relationships_json = excluded.relationships_json,
             known_secrets_json = excluded.known_secrets_json,
+            permanent_traits_json = excluded.permanent_traits_json,
+            asymmetric_beliefs_json = excluded.asymmetric_beliefs_json,
             is_alive = excluded.is_alive,
             source_chapter_id = excluded.source_chapter_id`
         )
@@ -1034,6 +1050,8 @@ export class BookRepository implements BookRepositoryPort {
           snapshot.inventoryJson,
           snapshot.relationshipsJson,
           snapshot.knownSecretsJson,
+          permanentTraitsJson,
+          asymmetricBeliefsJson,
           snapshot.isAlive ? 1 : 0,
           snapshot.sourceChapterId,
           now
@@ -1541,11 +1559,14 @@ export class BookRepository implements BookRepositoryPort {
   }
 
   createTimelineEvent(event: TimelineEventRecord): TimelineEventRecord {
+    const storyDayOffset = event.storyDayOffset ?? null;
+    const timeSlot = event.timeSlot ?? null;
     this.db
-      .prepare<[string, number, string, string, string, string]>(
+      .prepare<[string, number, string, string, string, string, number | null, string | null]>(
         `INSERT INTO timeline_events (
-          id, chapter_index, story_time_label, location, event_summary, participants_json
-        ) VALUES (?, ?, ?, ?, ?, ?)`
+          id, chapter_index, story_time_label, location, event_summary, participants_json,
+          story_day_offset, time_slot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         event.id,
@@ -1553,9 +1574,15 @@ export class BookRepository implements BookRepositoryPort {
         event.storyTimeLabel,
         event.location,
         event.eventSummary,
-        event.participantsJson
+        event.participantsJson,
+        storyDayOffset,
+        timeSlot
       );
-    return event;
+    return {
+      ...event,
+      storyDayOffset,
+      timeSlot
+    };
   }
 
   listTimelineEvents(maxChapterIndex?: number): TimelineEventRecord[] {
@@ -1577,7 +1604,9 @@ export class BookRepository implements BookRepositoryPort {
       storyTimeLabel: row.story_time_label,
       location: row.location,
       eventSummary: row.event_summary,
-      participantsJson: row.participants_json
+      participantsJson: row.participants_json,
+      storyDayOffset: row.story_day_offset ?? null,
+      timeSlot: row.time_slot ?? null
     }));
   }
 
@@ -2340,6 +2369,8 @@ export class BookRepository implements BookRepositoryPort {
       inventoryJson: row.inventory_json,
       relationshipsJson: row.relationships_json,
       knownSecretsJson: row.known_secrets_json,
+      permanentTraitsJson: row.permanent_traits_json ?? '[]',
+      asymmetricBeliefsJson: row.asymmetric_beliefs_json ?? '[]',
       isAlive: row.is_alive === 1,
       sourceChapterId: row.source_chapter_id,
       createdAt: row.created_at
@@ -2701,5 +2732,50 @@ export class BookRepository implements BookRepositoryPort {
       note: row.note,
       createdAt: row.created_at
     };
+  }
+
+  listUniqueItems(): UniqueItemRecord[] {
+    const rows = this.db
+      .prepare<[], UniqueItemRow>('SELECT * FROM unique_items ORDER BY updated_at DESC')
+      .all();
+    return rows.map(mapUniqueItemRow);
+  }
+
+  upsertUniqueItem(item: Omit<UniqueItemRecord, 'updatedAt'>): UniqueItemRecord {
+    const now = this.clock.nowMs();
+    this.db
+      .prepare<[string, string, string, number, string | null, string, string, number, number]>(
+        `INSERT INTO unique_items (
+          id, name, description, is_unique, current_holder_id, holder_history_json,
+          location, last_chapter_index, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          description = excluded.description,
+          is_unique = excluded.is_unique,
+          current_holder_id = excluded.current_holder_id,
+          holder_history_json = excluded.holder_history_json,
+          location = excluded.location,
+          last_chapter_index = excluded.last_chapter_index,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        item.id,
+        item.name,
+        item.description,
+        item.isUnique ? 1 : 0,
+        item.currentHolderId,
+        item.holderHistoryJson,
+        item.location,
+        item.lastChapterIndex,
+        now
+      );
+    return { ...item, updatedAt: now };
+  }
+
+  deleteUniqueItem(itemId: string): number {
+    return this.db
+      .prepare<[string]>('DELETE FROM unique_items WHERE id = ?')
+      .run(itemId).changes;
   }
 }

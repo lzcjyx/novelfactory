@@ -9,6 +9,7 @@ import {
 import { IPC_CHANNELS } from '@shared/contracts/channels';
 import {
   AddBannedPhraseInputSchema,
+  AdoptChapterSwipeInputSchema,
   AgentRouteConfigSchema,
   ApplyPromptPresetInputSchema,
   ApproveMasterOutlineInputSchema,
@@ -26,18 +27,25 @@ import {
   CreateBookInputSchema,
   CreateChapterInputSchema,
   CreateVolumeInputSchema,
+  DeconstructNarrativeDnaInputSchema,
   DeleteCharacterDraftInputSchema,
   DeleteProviderInputSchema,
   DeleteStyleSampleInputSchema,
+  DeleteUniqueItemInputSchema,
   ExportBookArchiveInputSchema,
+  ExportCharacterV3JsonInputSchema,
+  ExportGitMirrorInputSchema,
   ExportManuscriptInputSchema,
   ExportV2InputSchema,
   ForceApproveChapterInputSchema,
   GenerateBlueprintInputSchema,
+  GenerateChapterSwipesInputSchema,
   GenerateReplanInputSchema,
   GenerateVolumeChaptersInputSchema,
   ImportBookArchiveInputSchema,
   ImportBookFromTextInputSchema,
+  ImportCharacterV3JsonInputSchema,
+  ImportStyleSkillPackJsonInputSchema,
   ImportV2JsonInputSchema,
   ImportV2PngInputSchema,
   ListChaptersByVolumeInputSchema,
@@ -46,8 +54,12 @@ import {
   ListPromptHistoryInputSchema,
   ListPromptTemplatesInputSchema,
   ListReplanProposalsInputSchema,
+  ListUniqueItemsInputSchema,
+  McpStartInputSchema,
+  MountStyleSkillPackInputSchema,
   OpenBookInputSchema,
   OpenExistingBookInputSchema,
+  PackIdInputSchema,
   PartialRewriteInputSchema,
   PausePipelineInputSchema,
   PipelineListRunsSchema,
@@ -87,6 +99,7 @@ import {
   UpsertCharacterInputSchema,
   UpsertForeshadowingInputSchema,
   UpsertStyleSampleInputSchema,
+  UpsertUniqueItemInputSchema,
   VolumePacingInputSchema,
   UpsertLoreInputSchema,
   UsageFilterInputSchema,
@@ -1023,6 +1036,69 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.PROMPT_ROLLBACK, (payload) => {
     const input = RollbackPromptTemplateInputSchema.parse(payload);
     return requireWorkspace().rollbackPromptTemplate(input);
+  });
+  handleSafe(IPC_CHANNELS.DNA_LIST_PACKS, () =>
+    requireWorkspace().listStyleSkillPacks()
+  );
+  handleSafe(IPC_CHANNELS.DNA_DECONSTRUCT, (payload) => {
+    const input = DeconstructNarrativeDnaInputSchema.parse(payload);
+    return requireWorkspace().deconstructNarrativeDna(input);
+  });
+  handleSafe(IPC_CHANNELS.DNA_IMPORT_PACK, (payload) => {
+    const input = ImportStyleSkillPackJsonInputSchema.parse(payload);
+    return requireWorkspace().importStyleSkillPackJson(input.rawJson);
+  });
+  handleSafe(IPC_CHANNELS.DNA_EXPORT_PACK, (payload) => {
+    const input = PackIdInputSchema.parse(payload);
+    return requireWorkspace().exportStyleSkillPackJson(input.packId);
+  });
+  handleSafe(IPC_CHANNELS.DNA_MOUNT_TO_BOOK, (payload) => {
+    const input = MountStyleSkillPackInputSchema.parse(payload);
+    return requireWorkspace().mountStyleSkillPackToBook(input);
+  });
+  handleSafe(IPC_CHANNELS.DNA_DELETE_PACK, (payload) => {
+    const input = PackIdInputSchema.parse(payload);
+    return requireWorkspace().deleteStyleSkillPack(input.packId);
+  });
+  handleSafe(IPC_CHANNELS.ITEM_LIST, (payload) => {
+    const input = ListUniqueItemsInputSchema.parse(payload);
+    return requireWorkspace().listUniqueItems(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.ITEM_UPSERT, (payload) => {
+    const input = UpsertUniqueItemInputSchema.parse(payload);
+    return requireWorkspace().upsertUniqueItem(input.bookId, input.item);
+  });
+  handleSafe(IPC_CHANNELS.ITEM_DELETE, (payload) => {
+    const input = DeleteUniqueItemInputSchema.parse(payload);
+    return requireWorkspace().deleteUniqueItem(input.bookId, input.itemId);
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_IMPORT_V3_JSON, (payload) => {
+    const input = ImportCharacterV3JsonInputSchema.parse(payload);
+    return requireWorkspace().importCharacterV3Json(input);
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_EXPORT_V3_JSON, (payload) => {
+    const input = ExportCharacterV3JsonInputSchema.parse(payload);
+    return requireWorkspace().exportCharacterV3Json(input);
+  });
+  handleSafe(IPC_CHANNELS.MCP_GET_STATUS, () =>
+    requireWorkspace().getMcpServerStatus()
+  );
+  handleSafe(IPC_CHANNELS.MCP_START, (payload) => {
+    const input = McpStartInputSchema.parse(payload);
+    return requireWorkspace().startMcpServer(input?.port ?? 0);
+  });
+  handleSafe(IPC_CHANNELS.MCP_STOP, () => requireWorkspace().stopMcpServer());
+  handleSafe(IPC_CHANNELS.CHAPTER_GENERATE_SWIPES, (payload) => {
+    const input = GenerateChapterSwipesInputSchema.parse(payload);
+    return requireWorkspace().generateChapterSwipes(input);
+  });
+  handleSafe(IPC_CHANNELS.CHAPTER_ADOPT_SWIPE, (payload) => {
+    const input = AdoptChapterSwipeInputSchema.parse(payload);
+    return requireWorkspace().adoptChapterSwipe(input);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_EXPORT_GIT_MIRROR, (payload) => {
+    const input = ExportGitMirrorInputSchema.parse(payload);
+    return requireWorkspace().exportGitMirror(input.bookId);
   });
   handleSafe(IPC_CHANNELS.AI_GET_RUNTIME_SETTINGS, () => {
     const repo = requireGlobalRepo();

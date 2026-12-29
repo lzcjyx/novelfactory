@@ -31,6 +31,7 @@ import {
   cosineSimilarity,
   float32ArrayToBytes
 } from './vectorMath';
+import { VectorIndexCache } from './vectorIndexCache';
 
 export const FTS_FALLBACK_NOTICE =
   '当前启用本地语义增强检索（FTS5 + 实体别名共振）';
@@ -65,6 +66,7 @@ export class HybridRetriever
 {
   private embeddingClient: EmbeddingClientPort | null;
   private rerankerClient: RerankerClientPort | null;
+  private readonly vectorIndexCache = new VectorIndexCache();
 
   constructor(
     private readonly repo: BookRepositoryPort,
@@ -79,6 +81,15 @@ export class HybridRetriever
 
   setEmbeddingClient(client: EmbeddingClientPort | null): void {
     this.embeddingClient = client;
+    this.vectorIndexCache.invalidate();
+  }
+
+  invalidateVectorCache(): void {
+    this.vectorIndexCache.invalidate();
+  }
+
+  getVectorCacheStats() {
+    return this.vectorIndexCache.stats();
   }
 
   setRerankerClient(client: RerankerClientPort | null): void {
@@ -278,6 +289,9 @@ export class HybridRetriever
             batchUpdated += 1;
           }
         });
+        if (batchUpdated > 0) {
+          this.vectorIndexCache.invalidate();
+        }
         updatedChunks += batchUpdated;
       } else {
         failedBatches += 1;
@@ -513,6 +527,7 @@ export class HybridRetriever
               }
             }
           });
+          this.vectorIndexCache.invalidate();
         }
       }
     }
@@ -691,7 +706,9 @@ export class HybridRetriever
     const prepared = await this.prepareTextChunks(input);
     return this.repo.transaction(() => {
       this.repo.deleteMemoryChunksBySource(input.sourceType, input.sourceId);
-      return prepared.map((record) => this.repo.upsertMemoryChunk(record));
+      const saved = prepared.map((record) => this.repo.upsertMemoryChunk(record));
+      this.vectorIndexCache.invalidate();
+      return saved;
     });
   }
 
@@ -871,29 +888,16 @@ export class HybridRetriever
     foreshadowingHints: NonNullable<MemoryRetrievalQuery['foreshadowingHints']>;
     topK: number;
   }): MemoryRetrievalResult {
-    const vectorScored: Array<{ chunkId: string; similarity: number }> = [];
     const normalizedQueryModel = params.queryModel.trim();
-    let embeddedChunkCount = 0;
-    let compatibleChunkCount = 0;
-
-    for (const chunk of params.eligibleChunks) {
-      if (!chunk.embeddingBlob || !chunk.embeddingDim) {
-        continue;
-      }
-      embeddedChunkCount += 1;
-      if ((chunk.embeddingModel ?? '').trim() !== normalizedQueryModel) {
-        continue;
-      }
-      if (chunk.embeddingDim !== params.queryVector.length) {
-        continue;
-      }
-      compatibleChunkCount += 1;
-      const chunkVector = bytesToFloat32Array(chunk.embeddingBlob);
-      const similarity = cosineSimilarity(params.queryVector, chunkVector);
-      if (similarity > 0) {
-        vectorScored.push({ chunkId: chunk.id, similarity });
-      }
-    }
+    const {
+      scored: vectorScored,
+      embeddedChunkCount,
+      compatibleChunkCount
+    } = this.vectorIndexCache.scoreEligibleChunks({
+      eligibleChunks: params.eligibleChunks,
+      queryVector: params.queryVector,
+      queryModel: normalizedQueryModel
+    });
 
     if (embeddedChunkCount > 0 && compatibleChunkCount === 0) {
       const fallback = this.runModeBFallback({

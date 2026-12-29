@@ -770,7 +770,7 @@ export const ExportPlatformPresetSchema = z.enum([
 export const ExportManuscriptInputSchema = z
   .object({
     bookId: z.string().min(1),
-    format: z.enum(['md', 'txt', 'epub', 'bible_md']),
+    format: z.enum(['md', 'txt', 'epub', 'docx', 'bible_md']),
     volumeId: z.string().min(1).optional(),
     includeUnwrittenOutline: z.boolean().optional(),
     splitByVolume: z.boolean().optional(),
@@ -1387,6 +1387,88 @@ export const RollbackPromptTemplateInputSchema = z.object({
   bookId: z.string().min(1).nullable().optional(),
   promptKey: PromptTemplateKeySchema,
   historyId: z.string().min(1)
+});
+
+export const DeconstructNarrativeDnaInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  sourceTitle: z.string().trim().min(1).max(120),
+  genreHint: z.string().trim().max(60).optional(),
+  sourceText: z.string().min(60).max(5_000_000),
+  useLlm: z.boolean().optional(),
+  bookId: z.string().min(1).nullable().optional()
+});
+
+export const ImportStyleSkillPackJsonInputSchema = z.object({
+  rawJson: z.string().min(2).max(2_000_000)
+});
+
+export const PackIdInputSchema = z.object({
+  packId: z.string().min(1)
+});
+
+export const MountStyleSkillPackInputSchema = z.object({
+  bookId: z.string().min(1),
+  packId: z.string().min(1)
+});
+
+export const ListUniqueItemsInputSchema = z.object({
+  bookId: z.string().min(1)
+});
+
+export const UpsertUniqueItemInputSchema = z.object({
+  bookId: z.string().min(1),
+  item: z.object({
+    id: z.string().min(1),
+    name: z.string().trim().min(1).max(120),
+    description: z.string().max(1000).default(''),
+    isUnique: z.boolean().default(true),
+    currentHolderId: z.string().min(1).nullable().default(null),
+    holderHistoryJson: z.string().default('[]'),
+    location: z.string().max(200).default(''),
+    lastChapterIndex: z.number().int().nonnegative().default(0)
+  })
+});
+
+export const DeleteUniqueItemInputSchema = z.object({
+  bookId: z.string().min(1),
+  itemId: z.string().min(1)
+});
+
+export const ImportCharacterV3JsonInputSchema = z.object({
+  bookId: z.string().min(1),
+  rawJson: z.string().min(2).max(5_000_000),
+  unlockedChapterIndex: z.number().int().nonnegative().optional()
+});
+
+export const ExportCharacterV3JsonInputSchema = z.object({
+  bookId: z.string().min(1),
+  characterId: z.string().min(1),
+  includeWorldBook: z.boolean().optional()
+});
+
+export const McpStartInputSchema = z
+  .object({
+    port: z.number().int().min(0).max(65535).optional()
+  })
+  .optional();
+
+export const GenerateChapterSwipesInputSchema = z.object({
+  bookId: z.string().min(1),
+  chapterId: z.string().min(1),
+  nodeType: z.enum(['golden_opening', 'volume_hook', 'critic_repair']),
+  count: z.number().int().min(2).max(3).optional(),
+  instruction: z.string().max(1000).optional()
+});
+
+export const AdoptChapterSwipeInputSchema = z.object({
+  bookId: z.string().min(1),
+  chapterId: z.string().min(1),
+  contentMd: z.string().min(1).max(200_000),
+  modelUsed: z.string().max(120).optional()
+});
+
+export const ExportGitMirrorInputSchema = z.object({
+  bookId: z.string().min(1)
 });
 
 export const SelectArchivePathInputSchema = z

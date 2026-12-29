@@ -17,7 +17,8 @@
     "test:e2e": "playwright test",
     "eval": "node tests/eval/bootstrap.mjs",
     "dist:dir": "npm run build && electron-builder --dir",
-    "dist:win": "npm run build && electron-builder --win"
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:win:signed": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win-signed.ps1"
   },
   "dependencies": {
     "@google/genai": "^3.11.1",

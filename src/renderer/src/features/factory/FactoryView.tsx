@@ -49,6 +49,7 @@ import {
   type ThinkingModeValue
 } from './factoryShared';
 import { LocalStoragePanel } from './LocalStoragePanel';
+import { McpServerPanel } from './McpServerPanel';
 import { PromptLibraryPanel } from './PromptLibraryPanel';
 import { ProvidersPanel } from './ProvidersPanel';
 
@@ -1673,6 +1674,8 @@ export function FactoryView() {
       </section>
 
       <PromptLibraryPanel />
+
+      <McpServerPanel />
 
       <BudgetPricingPanel />
     </div>

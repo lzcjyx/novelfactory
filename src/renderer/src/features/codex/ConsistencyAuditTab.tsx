@@ -22,7 +22,14 @@ const KIND_LABELS: Record<ConsistencyIssueKind, string> = {
   overdue_main_foreshadowing: '超期主线伏笔',
   dead_character_in_future_outline: '亡者误入细纲',
   missing_voice_sample: '缺少声线样本',
-  dead_lore_entry: '无触发词死词条'
+  dead_lore_entry: '无触发词死词条',
+  unique_item_multi_holder: '唯一道具冲突',
+  power_realm_regression: '境界无故倒退',
+  location_teleport: '同日地点瞬移',
+  timeline_regression: '故事时钟倒流',
+  pov_drift_trend: '视角漂移趋势',
+  deus_ex_machina_foreshadowing: '突兀回收伏笔',
+  permanent_trait_contradiction: '伤残设定冲突'
 };
 
 const SEVERITY_META = {
@@ -86,7 +93,11 @@ export function ConsistencyAuditTab({
   };
 
   const handleJump = async (issue: ConsistencyAuditIssue) => {
-    if (issue.kind === 'overdue_main_foreshadowing') {
+    if (
+      issue.kind === 'overdue_main_foreshadowing' ||
+      issue.kind === 'deus_ex_machina_foreshadowing' ||
+      issue.kind === 'timeline_regression'
+    ) {
       onNavigateTab('ledger');
       return;
     }
@@ -94,12 +105,20 @@ export function ConsistencyAuditTab({
       onNavigateTab('lore');
       return;
     }
-    if (issue.kind === 'missing_voice_sample') {
-      selectCharacter(issue.entityId);
+    if (
+      issue.kind === 'missing_voice_sample' ||
+      issue.kind === 'power_realm_regression' ||
+      issue.kind === 'location_teleport' ||
+      issue.kind === 'permanent_trait_contradiction' ||
+      issue.kind === 'unique_item_multi_holder'
+    ) {
+      if (issue.entityType === 'character') {
+        selectCharacter(issue.entityId);
+      }
       onNavigateTab('cards');
       return;
     }
-    if (issue.kind === 'dead_character_in_future_outline' && issue.chapterId) {
+    if (issue.chapterId) {
       if (issue.volumeId) {
         selectVolume(issue.volumeId);
       }
@@ -112,11 +131,20 @@ export function ConsistencyAuditTab({
     switch (issue.kind) {
       case 'overdue_main_foreshadowing':
         return '去伏笔台账';
+      case 'deus_ex_machina_foreshadowing':
+      case 'timeline_regression':
+        return '去伏笔与时间线';
       case 'dead_lore_entry':
         return '去世界书补词';
       case 'missing_voice_sample':
         return '去编辑角色卡';
+      case 'power_realm_regression':
+      case 'location_teleport':
+      case 'permanent_trait_contradiction':
+      case 'unique_item_multi_holder':
+        return '去角色与设定核查';
       case 'dead_character_in_future_outline':
+      case 'pov_drift_trend':
         return '去写作台查看';
     }
   };
@@ -168,7 +196,7 @@ export function ConsistencyAuditTab({
             <Badge tone="ok">零 Token · 本地规则</Badge>
           </div>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            一键扫描超期主线伏笔、亡者误入未来细纲、核心角色缺失声线样本以及无触发词死词条。
+            一键扫描 11 条零 Token 规则：伏笔超期/突兀回收、亡者入纲、声线/死词条、唯一道具多主、境界倒退、同日瞬移、时间倒流、视角漂移与伤残冲突。
           </p>
         </div>
 

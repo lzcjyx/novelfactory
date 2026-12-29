@@ -280,6 +280,88 @@ export interface CharacterRecord {
   updatedAt: number;
 }
 
+export interface AsymmetricBelief {
+  topic: string;
+  beliefState: 'knows' | 'unaware' | 'false_belief';
+  note: string;
+}
+
+export interface UniqueItemRecord {
+  id: string;
+  name: string;
+  description: string;
+  isUnique: boolean;
+  currentHolderId: string | null;
+  holderHistoryJson: string;
+  location: string;
+  lastChapterIndex: number;
+  updatedAt: number;
+}
+
+export interface NarrativeDnaFingerprint {
+  chunkCount: number;
+  totalChars: number;
+  avgSentenceLength: number;
+  sentenceLengthStdDev: number;
+  p50SentenceLength: number;
+  p90SentenceLength: number;
+  dialogueRatio: number;
+  avgParagraphLength: number;
+  longParagraphRatio: number;
+  exclamationRatePer1k: number;
+  questionRatePer1k: number;
+  openingHookScore: number;
+  chapterEndHookRate: number;
+}
+
+export interface NarrativeDnaSkillPack {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  sourceTitle: string;
+  genreHint: string;
+  createdAt: number;
+  fingerprint: NarrativeDnaFingerprint;
+  conflictSkeleton: string[];
+  hookPatterns: string[];
+  suggestedBannedPhrases: string[];
+  topMotifs: Array<{ phrase: string; count: number; chunkCoverage: number }>;
+  samples: Array<{
+    title: string;
+    sceneTag: StyleSampleTag;
+    content: string;
+  }>;
+}
+
+export interface StyleSkillPackRecord {
+  id: string;
+  name: string;
+  sourceTitle: string;
+  genreHint: string;
+  packJson: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface LoreTimingMeta {
+  sticky?: number;
+  cooldown?: number;
+  delay?: number;
+  inclusionGroup?: string;
+  priority?: number;
+  groupWeight?: number;
+  preventRecursion?: boolean;
+  excludeRecursion?: boolean;
+  ignoreNegation?: boolean;
+  caseSensitive?: boolean;
+}
+
+export interface LoreActivationState {
+  lastActivatedChapter: number;
+  stickyUntilChapter?: number;
+  cooldownUntilChapter?: number;
+}
+
 export interface CharacterSnapshotRecord {
   id: string;
   characterId: string;
@@ -290,6 +372,8 @@ export interface CharacterSnapshotRecord {
   inventoryJson: string;
   relationshipsJson: string;
   knownSecretsJson: string;
+  permanentTraitsJson?: string;
+  asymmetricBeliefsJson?: string;
   isAlive: boolean;
   sourceChapterId: string | null;
   createdAt: number;
@@ -348,7 +432,14 @@ export type ConsistencyIssueKind =
   | 'overdue_main_foreshadowing'
   | 'dead_character_in_future_outline'
   | 'missing_voice_sample'
-  | 'dead_lore_entry';
+  | 'dead_lore_entry'
+  | 'unique_item_multi_holder'
+  | 'power_realm_regression'
+  | 'location_teleport'
+  | 'timeline_regression'
+  | 'pov_drift_trend'
+  | 'deus_ex_machina_foreshadowing'
+  | 'permanent_trait_contradiction';
 
 export type ConsistencyIssueSeverity = 'critical' | 'warning' | 'info';
 
@@ -362,7 +453,7 @@ export interface ConsistencyAuditIssue {
   chapterIndex?: number;
   chapterId?: string;
   volumeId?: string;
-  entityType: 'foreshadowing' | 'character' | 'lore' | 'chapter';
+  entityType: 'foreshadowing' | 'character' | 'lore' | 'chapter' | 'item' | 'timeline';
   entityId: string;
   excerpt?: string;
 }
@@ -376,6 +467,13 @@ export interface ConsistencyAuditSummary {
   deadCharacterInOutlineCount: number;
   missingVoiceSampleCount: number;
   deadLoreEntryCount: number;
+  uniqueItemMultiHolderCount?: number;
+  powerRealmRegressionCount?: number;
+  locationTeleportCount?: number;
+  timelineRegressionCount?: number;
+  povDriftTrendCount?: number;
+  deusExMachinaForeshadowingCount?: number;
+  permanentTraitContradictionCount?: number;
 }
 
 export interface ConsistencyAuditReport {
@@ -507,6 +605,8 @@ export interface TimelineEventRecord {
   location: string;
   eventSummary: string;
   participantsJson: string;
+  storyDayOffset?: number | null;
+  timeSlot?: string | null;
 }
 
 export interface ArcChunkSummaryRecord {
@@ -985,6 +1085,26 @@ export interface AiRuntimeSettings {
   betaReader?: BetaReaderSettings;
 }
 
+export interface McpServerStatus {
+  running: boolean;
+  endpoint: string | null;
+  token: string | null;
+  requestCount: number;
+  tools: string[];
+  lastError: string | null;
+}
+
+export type SwipeNodeType = 'golden_opening' | 'volume_hook' | 'critic_repair';
+
+export interface ChapterSwipeCandidate {
+  id: string;
+  label: string;
+  contentMd: string;
+  wordCount: number;
+  modelUsed: string;
+  costUsd: number;
+}
+
 export interface ManuscriptExportResult {
   fileName: string;
   mimeType: string;
@@ -992,7 +1112,7 @@ export interface ManuscriptExportResult {
   byteLength: number;
   chapterCount: number;
   totalWords: number;
-  format: 'md' | 'txt' | 'epub' | 'bible_md';
+  format: 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
   volumeCount?: number;
   fileCount?: number;
   isArchive?: boolean;
@@ -1292,7 +1412,7 @@ export type NovelFactoryApi = {
   }) => Promise<BookRecord>;
   exportManuscript: (input: {
     bookId: string;
-    format: 'md' | 'txt' | 'epub' | 'bible_md';
+    format: 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
     volumeId?: string;
     includeUnwrittenOutline?: boolean;
     splitByVolume?: boolean;
@@ -1689,6 +1809,76 @@ export type NovelFactoryApi = {
     bookId: string;
     sampleId: string;
   }) => Promise<{ ok: true; deletedSampleId: string }>;
+
+  // Narrative DNA skill packs
+  listStyleSkillPacks: () => Promise<StyleSkillPackRecord[]>;
+  deconstructNarrativeDna: (input: {
+    name: string;
+    sourceTitle: string;
+    genreHint?: string;
+    sourceText: string;
+    useLlm?: boolean;
+    bookId?: string | null;
+  }) => Promise<StyleSkillPackRecord>;
+  importStyleSkillPackJson: (input: {
+    rawJson: string;
+  }) => Promise<StyleSkillPackRecord>;
+  exportStyleSkillPackJson: (input: {
+    packId: string;
+  }) => Promise<{ json: string; suggestedFileName: string }>;
+  mountStyleSkillPackToBook: (input: {
+    bookId: string;
+    packId: string;
+  }) => Promise<{ addedSamples: number; mergedBannedPhrases: number }>;
+  deleteStyleSkillPack: (input: {
+    packId: string;
+  }) => Promise<{ ok: true }>;
+
+  // Unique items ledger
+  listUniqueItems: (input: { bookId: string }) => Promise<UniqueItemRecord[]>;
+  upsertUniqueItem: (input: {
+    bookId: string;
+    item: Omit<UniqueItemRecord, 'updatedAt'>;
+  }) => Promise<UniqueItemRecord>;
+  deleteUniqueItem: (input: {
+    bookId: string;
+    itemId: string;
+  }) => Promise<{ ok: true }>;
+
+  // SillyTavern CCv3 character card export/import
+  importCharacterV3Json: (input: {
+    bookId: string;
+    rawJson: string;
+    unlockedChapterIndex?: number;
+  }) => Promise<{ character: CharacterRecord; importedLoreCount: number }>;
+  exportCharacterV3Json: (input: {
+    bookId: string;
+    characterId: string;
+    includeWorldBook?: boolean;
+  }) => Promise<{ json: string; suggestedFileName: string }>;
+
+  // Built-in local MCP Server
+  getMcpServerStatus: () => Promise<McpServerStatus>;
+  startMcpServer: (input?: { port?: number }) => Promise<McpServerStatus>;
+  stopMcpServer: () => Promise<McpServerStatus>;
+
+  // Critical-node multi-candidate Swipes
+  generateChapterSwipes: (input: {
+    bookId: string;
+    chapterId: string;
+    nodeType: SwipeNodeType;
+    count?: number;
+    instruction?: string;
+  }) => Promise<ChapterSwipeCandidate[]>;
+  adoptChapterSwipe: (input: {
+    bookId: string;
+    chapterId: string;
+    contentMd: string;
+    modelUsed?: string;
+  }) => Promise<ChapterVersionRecord>;
+
+  // Git-friendly plain-text mirror archive
+  exportGitMirror: (input: { bookId: string }) => Promise<ManuscriptExportResult>;
   getVolumePacing: (input: {
     bookId: string;
     volumeId: string;

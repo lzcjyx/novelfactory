@@ -6,9 +6,13 @@ import type {
   ConsistencyAuditReport,
   ForeshadowingRecord,
   LoreEntryRecord,
+  PovMode,
+  TimelineEventRecord,
+  UniqueItemRecord,
   VolumeRecord
 } from '@shared/types/domain';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
+import { runExtendedConsistencyLintRules } from './consistencyLintRules';
 
 export interface ConsistencyAuditInput {
   volumes: readonly VolumeRecord[];
@@ -17,6 +21,10 @@ export interface ConsistencyAuditInput {
   snapshots: readonly CharacterSnapshotRecord[];
   loreEntries: readonly LoreEntryRecord[];
   foreshadowing: readonly ForeshadowingRecord[];
+  uniqueItems?: readonly UniqueItemRecord[];
+  timelineEvents?: readonly TimelineEventRecord[];
+  chapterTexts?: Readonly<Record<string, string>>;
+  povMode?: PovMode;
   overdueChapterThreshold?: number;
   nowMs?: number;
 }
@@ -473,6 +481,18 @@ export function auditBookConsistency(
     });
   }
 
+  const extendedIssues = runExtendedConsistencyLintRules({
+    chapters: input.chapters,
+    characters: input.characters,
+    snapshots: input.snapshots,
+    foreshadowing: input.foreshadowing,
+    uniqueItems: input.uniqueItems,
+    timelineEvents: input.timelineEvents,
+    chapterTexts: input.chapterTexts,
+    povMode: input.povMode
+  });
+  issues.push(...extendedIssues);
+
   const severityRank = { critical: 0, warning: 1, info: 2 } as const;
   issues.sort((a, b) => {
     const sDiff = severityRank[a.severity] - severityRank[b.severity];
@@ -498,7 +518,23 @@ export function auditBookConsistency(
     ).length,
     missingVoiceSampleCount: issues.filter((i) => i.kind === 'missing_voice_sample')
       .length,
-    deadLoreEntryCount: issues.filter((i) => i.kind === 'dead_lore_entry').length
+    deadLoreEntryCount: issues.filter((i) => i.kind === 'dead_lore_entry').length,
+    uniqueItemMultiHolderCount: issues.filter(
+      (i) => i.kind === 'unique_item_multi_holder'
+    ).length,
+    powerRealmRegressionCount: issues.filter(
+      (i) => i.kind === 'power_realm_regression'
+    ).length,
+    locationTeleportCount: issues.filter((i) => i.kind === 'location_teleport').length,
+    timelineRegressionCount: issues.filter((i) => i.kind === 'timeline_regression')
+      .length,
+    povDriftTrendCount: issues.filter((i) => i.kind === 'pov_drift_trend').length,
+    deusExMachinaForeshadowingCount: issues.filter(
+      (i) => i.kind === 'deus_ex_machina_foreshadowing'
+    ).length,
+    permanentTraitContradictionCount: issues.filter(
+      (i) => i.kind === 'permanent_trait_contradiction'
+    ).length
   };
 
   return {

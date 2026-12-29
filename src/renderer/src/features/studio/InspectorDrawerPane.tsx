@@ -14,6 +14,7 @@ import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
+import { ChapterSwipesSection } from './ChapterSwipesSection';
 
 type DrawerTab = 'manifest' | 'critic';
 
@@ -654,6 +655,10 @@ export function InspectorDrawerPane() {
                 </button>
               </div>
             </section>
+
+            {activeChapter && (
+              <ChapterSwipesSection bookId={bookId} chapterId={activeChapter.id} />
+            )}
           </div>
         )}
       </div>

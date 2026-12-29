@@ -26,6 +26,7 @@ export const IPC_CHANNELS = {
   BOOK_GET_STATE: 'book:getState',
   BOOK_UPDATE: 'book:update',
   BOOK_EXPORT_MANUSCRIPT: 'book:exportManuscript',
+  BOOK_EXPORT_GIT_MIRROR: 'book:exportGitMirror',
   BOOK_EXPORT_ARCHIVE: 'book:exportArchive',
   BOOK_IMPORT_ARCHIVE: 'book:importArchive',
   BOOK_LIST_BACKUPS: 'book:listBackups',
@@ -40,6 +41,19 @@ export const IPC_CHANNELS = {
   BOOK_GET_VOLUME_PACING: 'book:getVolumePacing',
   BOOK_AUDIT_STYLE_V2: 'book:auditStyleV2',
   BOOK_ADD_BANNED_PHRASE: 'book:addBannedPhrase',
+
+  // Narrative DNA Skill Packs
+  DNA_LIST_PACKS: 'dna:listPacks',
+  DNA_DECONSTRUCT: 'dna:deconstruct',
+  DNA_IMPORT_PACK: 'dna:importPack',
+  DNA_EXPORT_PACK: 'dna:exportPack',
+  DNA_MOUNT_TO_BOOK: 'dna:mountToBook',
+  DNA_DELETE_PACK: 'dna:deletePack',
+
+  // Unique Items Ledger
+  ITEM_LIST: 'item:list',
+  ITEM_UPSERT: 'item:upsert',
+  ITEM_DELETE: 'item:delete',
 
   // Prompt Library
   PROMPT_LIST: 'prompt:list',
@@ -72,6 +86,13 @@ export const IPC_CHANNELS = {
   CHAPTER_RUN_SINGLE: 'chapter:runSingle',
   CHAPTER_PARTIAL_REWRITE: 'chapter:partialRewrite',
   CHAPTER_REEXTRACT_STATE: 'chapter:reextractState',
+  CHAPTER_GENERATE_SWIPES: 'chapter:generateSwipes',
+  CHAPTER_ADOPT_SWIPE: 'chapter:adoptSwipe',
+
+  // Built-in Local MCP Server
+  MCP_GET_STATUS: 'mcp:getStatus',
+  MCP_START: 'mcp:start',
+  MCP_STOP: 'mcp:stop',
 
   // Codex, dual-layer character cards & ledgers
   CHARACTER_LIST: 'character:list',
@@ -83,6 +104,8 @@ export const IPC_CHANNELS = {
   CHARACTER_IMPORT_V2_PNG: 'character:importV2Png',
   CHARACTER_EXPORT_V2_JSON: 'character:exportV2Json',
   CHARACTER_EXPORT_V2_PNG: 'character:exportV2Png',
+  CHARACTER_IMPORT_V3_JSON: 'character:importV3Json',
+  CHARACTER_EXPORT_V3_JSON: 'character:exportV3Json',
   LORE_LIST: 'lore:list',
   LORE_UPSERT: 'lore:upsert',
   LORE_TEST_MATCH: 'lore:testMatch',

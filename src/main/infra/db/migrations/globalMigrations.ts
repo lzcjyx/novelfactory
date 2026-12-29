@@ -153,5 +153,25 @@ export const GLOBAL_MIGRATIONS: readonly SqliteMigration[] = [
           ON prompt_template_history(prompt_key, version_no DESC);
       `);
     }
+  },
+  {
+    version: 3,
+    name: '003_add_style_skill_packs',
+    up(db) {
+      db.exec(`
+        CREATE TABLE style_skill_packs (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          source_title TEXT NOT NULL DEFAULT '',
+          genre_hint TEXT NOT NULL DEFAULT '',
+          pack_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_style_skill_packs_updated
+          ON style_skill_packs(updated_at DESC);
+      `);
+    }
   }
 ];

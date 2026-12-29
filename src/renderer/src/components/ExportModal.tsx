@@ -23,7 +23,7 @@ import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { triggerBase64Download, uint8ArrayToBase64 } from './download';
 
-type ExportFormatId = 'md' | 'txt' | 'epub' | 'bible_md';
+type ExportFormatId = 'md' | 'txt' | 'epub' | 'docx' | 'bible_md';
 
 const FORMAT_OPTIONS: ReadonlyArray<{
   id: ExportFormatId;
@@ -48,6 +48,12 @@ const FORMAT_OPTIONS: ReadonlyArray<{
     title: 'EPUB 3 电子书 (.epub)',
     desc: '含封面图、分卷嵌套目录 (nav.xhtml + toc.ncx) 与卷扉页。',
     icon: BookOpen
+  },
+  {
+    id: 'docx',
+    title: 'Word 文稿 (.docx)',
+    desc: '标准 OOXML 格式，含标题层级与中文首行缩进，适合投稿或编辑批注。',
+    icon: FileText
   },
   {
     id: 'bible_md',
@@ -494,9 +500,32 @@ export function ExportModal() {
         )}
 
         <footer
-          className="flex justify-end gap-2 border-t pt-3"
+          className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
+          <button
+            type="button"
+            disabled={isExporting}
+            data-testid="export-git-mirror-btn"
+            onClick={() => {
+              void (async () => {
+                setIsExporting(true);
+                try {
+                  const res = await getApi().exportGitMirror({ bookId: bookState.book.id });
+                  triggerBase64Download(res.contentBase64, res.fileName, res.mimeType);
+                  pushToast('ok', `已导出 Git 明文镜像 ${res.fileName}（${res.fileCount ?? 0} 个文件）`);
+                } catch (err) {
+                  pushToast('danger', err instanceof Error ? err.message : String(err));
+                } finally {
+                  setIsExporting(false);
+                }
+              })();
+            }}
+            className="nf-btn-ghost px-2.5 py-1.5 text-xs"
+          >
+            Git 明文镜像 (.zip)
+          </button>
+          <div className="flex gap-2">
           <button
             type="button"
             className="nf-btn-secondary px-3.5 py-1.5 text-[12.5px]"
@@ -514,6 +543,7 @@ export function ExportModal() {
             <Download size={14} />
             {isExporting ? '正在打包…' : '生成并导出'}
           </button>
+          </div>
         </footer>
       </div>
     </div>

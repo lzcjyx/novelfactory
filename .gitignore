@@ -21,6 +21,16 @@ userData/
 .env
 .env.*
 !.env.example
+.env.signing*
+
+# Code signing certificates & keys (never push to GitHub)
+certs/
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
 
 # Internal development & planning docs (never push to GitHub)
 _dev_docs/

@@ -23,3 +23,8 @@ export {
   OpenAICompatRerankerClient,
   type RerankerFetchFn
 } from './rerankerClient';
+export {
+  tryLoadSqliteVecAdapter,
+  VectorIndexCache,
+  type OptionalSqliteVecAdapter
+} from './vectorIndexCache';

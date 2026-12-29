@@ -74,6 +74,33 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.PROMPT_LIST_HISTORY, input),
   rollbackPromptTemplate: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROMPT_ROLLBACK, input),
+  listStyleSkillPacks: () => ipcRenderer.invoke(IPC_CHANNELS.DNA_LIST_PACKS),
+  deconstructNarrativeDna: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DNA_DECONSTRUCT, input),
+  importStyleSkillPackJson: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DNA_IMPORT_PACK, input),
+  exportStyleSkillPackJson: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DNA_EXPORT_PACK, input),
+  mountStyleSkillPackToBook: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DNA_MOUNT_TO_BOOK, input),
+  deleteStyleSkillPack: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DNA_DELETE_PACK, input),
+  listUniqueItems: (input) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_LIST, input),
+  upsertUniqueItem: (input) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_UPSERT, input),
+  deleteUniqueItem: (input) => ipcRenderer.invoke(IPC_CHANNELS.ITEM_DELETE, input),
+  importCharacterV3Json: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_IMPORT_V3_JSON, input),
+  exportCharacterV3Json: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_EXPORT_V3_JSON, input),
+  getMcpServerStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GET_STATUS),
+  startMcpServer: (input) => ipcRenderer.invoke(IPC_CHANNELS.MCP_START, input),
+  stopMcpServer: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_STOP),
+  generateChapterSwipes: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_GENERATE_SWIPES, input),
+  adoptChapterSwipe: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_ADOPT_SWIPE, input),
+  exportGitMirror: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BOOK_EXPORT_GIT_MIRROR, input),
   onVectorIndexProgress: (listener) => {
     const wrapped = (
       _event: IpcRendererEvent,

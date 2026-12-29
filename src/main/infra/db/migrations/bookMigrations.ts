@@ -334,5 +334,31 @@ export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
           ON book_prompt_history(prompt_key, version_no DESC);
       `);
     }
+  },
+  {
+    version: 8,
+    name: '008_add_structured_state_machine',
+    up(db) {
+      db.exec(`
+        ALTER TABLE character_snapshots ADD COLUMN permanent_traits_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE character_snapshots ADD COLUMN asymmetric_beliefs_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE timeline_events ADD COLUMN story_day_offset INTEGER;
+        ALTER TABLE timeline_events ADD COLUMN time_slot TEXT;
+
+        CREATE TABLE unique_items (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          is_unique INTEGER NOT NULL DEFAULT 1,
+          current_holder_id TEXT REFERENCES characters(id) ON DELETE SET NULL,
+          holder_history_json TEXT NOT NULL DEFAULT '[]',
+          location TEXT NOT NULL DEFAULT '',
+          last_chapter_index INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX idx_unique_items_holder ON unique_items(current_holder_id);
+      `);
+    }
   }
 ];

@@ -23,6 +23,8 @@ export function RelationshipGraphTab() {
   const [asOfChapter, setAsOfChapter] = useState(maxChapter);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [layoutMode, setLayoutMode] = useState<'ring' | 'cluster'>('ring');
 
   useEffect(() => {
     setAsOfChapter(maxChapter);
@@ -76,6 +78,34 @@ export function RelationshipGraphTab() {
   const radius = Math.min(width, height) * 0.33;
 
   const nodes = useMemo(() => {
+    if (layoutMode === 'cluster') {
+      const tiers = ['protagonist', 'major', 'antagonist', 'supporting'] as const;
+      const tierRadius: Record<string, number> = {
+        protagonist: 0,
+        major: radius * 0.56,
+        antagonist: radius * 0.85,
+        supporting: radius * 1.05
+      };
+      const placed: Array<{ id: string; name: string; tier: string; x: number; y: number }> = [];
+      for (const tier of tiers) {
+        const group = characters.filter((c) => c.roleTier === tier);
+        group.forEach((char, idx) => {
+          const r = group.length === 1 && tier === 'protagonist' ? 0 : tierRadius[tier] ?? radius;
+          const angle =
+            (2 * Math.PI * idx) / Math.max(group.length, 1) -
+            Math.PI / 2 +
+            (tier === 'antagonist' ? 0.5 : 0);
+          placed.push({
+            id: char.id,
+            name: char.name,
+            tier: char.roleTier,
+            x: cx + r * Math.cos(angle),
+            y: cy + r * Math.sin(angle)
+          });
+        });
+      }
+      return placed;
+    }
     return characters.map((char, idx) => {
       const angle = (2 * Math.PI * idx) / Math.max(characters.length, 1) - Math.PI / 2;
       return {
@@ -86,7 +116,7 @@ export function RelationshipGraphTab() {
         y: characters.length === 1 ? cy : cy + radius * Math.sin(angle)
       };
     });
-  }, [characters, cx, cy, radius]);
+  }, [characters, cx, cy, radius, layoutMode]);
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
@@ -103,7 +133,41 @@ export function RelationshipGraphTab() {
             点击节点高亮关联边；颜色表示态度分值
           </p>
         </div>
-        <div className="flex items-center gap-3 text-xs" style={{ color: 'var(--text-secondary)' }}>
+        <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+          <button
+            type="button"
+            onClick={() => setLayoutMode((m) => (m === 'ring' ? 'cluster' : 'ring'))}
+            data-testid="graph-layout-toggle-btn"
+            className="nf-btn-secondary px-2 py-0.5 text-[11px]"
+          >
+            {layoutMode === 'ring' ? '势力聚簇' : '环形布局'}
+          </button>
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+              className="nf-btn-ghost px-1.5 py-0.5 text-[11px]"
+              aria-label="缩小"
+            >
+              -
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              className="font-mono-data px-1 text-[10.5px]"
+              title="重置缩放"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
+              className="nf-btn-ghost px-1.5 py-0.5 text-[11px]"
+              aria-label="放大"
+            >
+              +
+            </button>
+          </div>
           <span>章号</span>
           <input
             type="range"
@@ -111,7 +175,7 @@ export function RelationshipGraphTab() {
             max={maxChapter}
             value={asOfChapter}
             onChange={(e) => setAsOfChapter(Number(e.target.value))}
-            className="nf-range w-36"
+            className="nf-range w-28"
           />
           <span className="font-mono-data w-8 text-right">#{asOfChapter}</span>
         </div>
@@ -128,7 +192,8 @@ export function RelationshipGraphTab() {
         >
           <svg
             viewBox={`0 0 ${width} ${height}`}
-            className="mx-auto block w-full max-w-4xl"
+            className="mx-auto block w-full max-w-4xl origin-center transition-transform duration-150"
+            style={{ transform: `scale(${zoom})` }}
             role="img"
             aria-label="人物关系图"
             data-testid="relationship-graph-svg"

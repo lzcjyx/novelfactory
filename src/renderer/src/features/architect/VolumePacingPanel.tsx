@@ -466,6 +466,124 @@ export function VolumePacingPanel({
           ))}
         </div>
       )}
+
+      {/* 2D Chapter × Character / Foreshadowing / Beta Heatmap Matrix */}
+      <div
+        className="space-y-2 rounded-lg border p-3.5"
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-rail)' }}
+        data-testid="pacing-matrix-grid"
+      >
+        <div className="flex items-center justify-between text-[11.5px]">
+          <span className="font-medium">二维规划矩阵（章节 × 字数 / 伏笔 / 追读力热力图）</span>
+          <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+            悬停格子查看详情，点击章号直跳写作台
+          </span>
+        </div>
+        <div className="pane-scroll overflow-x-auto">
+          <table className="w-full min-w-[480px] border-collapse text-[10.5px]">
+            <thead>
+              <tr style={{ color: 'var(--text-muted)' }}>
+                <th className="py-1 pr-2 text-left font-medium">维度</th>
+                {pts.map((p) => (
+                  <th key={p.chapterId} className="px-0.5 py-1 text-center font-mono-data font-normal">
+                    <button
+                      type="button"
+                      onClick={() => void jumpToChapter(p.chapterId)}
+                      className="hover:underline"
+                    >
+                      {p.chapterIndex}
+                    </button>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="py-1 pr-2 font-medium" style={{ color: 'var(--text-secondary)' }}>字数</td>
+                {pts.map((p) => {
+                  const alpha = Math.min(0.85, Math.max(0.08, p.wordRatio * 0.65));
+                  return (
+                    <td key={p.chapterId} className="px-0.5 py-1 text-center">
+                      <span
+                        title={`第${p.chapterIndex}章 ${p.wordCount}字`}
+                        className="inline-block h-4 w-5 rounded-sm"
+                        style={{
+                          background: p.wordCount > 0 ? `color-mix(in srgb, var(--accent) ${Math.round(alpha * 100)}%, transparent)` : 'var(--bg-surface-active)'
+                        }}
+                      />
+                    </td>
+                  );
+                })}
+              </tr>
+              <tr>
+                <td className="py-1 pr-2 font-medium" style={{ color: 'var(--text-secondary)' }}>质检</td>
+                {pts.map((p) => {
+                  const bg =
+                    p.criticScore === null
+                      ? 'var(--bg-surface-active)'
+                      : p.criticScore >= 85
+                        ? 'var(--status-ok)'
+                        : p.criticScore >= 75
+                          ? 'var(--status-info)'
+                          : 'var(--status-warn)';
+                  return (
+                    <td key={p.chapterId} className="px-0.5 py-1 text-center">
+                      <span
+                        title={`第${p.chapterIndex}章 质检 ${p.criticScore ?? '—'}`}
+                        className="inline-block h-4 w-5 rounded-sm"
+                        style={{ background: bg, opacity: p.criticScore === null ? 0.5 : 0.8 }}
+                      />
+                    </td>
+                  );
+                })}
+              </tr>
+              <tr>
+                <td className="py-1 pr-2 font-medium" style={{ color: 'var(--text-secondary)' }}>追读</td>
+                {pts.map((p) => {
+                  const s = p.betaReaderScore ?? null;
+                  const bg =
+                    s === null
+                      ? 'var(--bg-surface-active)'
+                      : s >= 80
+                        ? 'var(--status-ok)'
+                        : s >= 65
+                          ? 'var(--status-warn)'
+                          : 'var(--status-danger)';
+                  return (
+                    <td key={p.chapterId} className="px-0.5 py-1 text-center">
+                      <span
+                        title={`第${p.chapterIndex}章 Beta追读 ${s ?? '—'}`}
+                        className="inline-block h-4 w-5 rounded-sm"
+                        style={{ background: bg, opacity: s === null ? 0.5 : 0.8 }}
+                      />
+                    </td>
+                  );
+                })}
+              </tr>
+              <tr>
+                <td className="py-1 pr-2 font-medium" style={{ color: 'var(--text-secondary)' }}>伏笔</td>
+                {pts.map((p) => {
+                  const total = p.foreshadowingPlanted + p.foreshadowingResolved;
+                  return (
+                    <td key={p.chapterId} className="px-0.5 py-1 text-center font-mono-data">
+                      <span
+                        title={`埋 ${p.foreshadowingPlanted} / 收 ${p.foreshadowingResolved}`}
+                        className="inline-flex h-4 w-5 items-center justify-center rounded-sm text-[9px]"
+                        style={{
+                          background: total > 0 ? 'var(--mark-warm-soft)' : 'var(--bg-surface-active)',
+                          color: total > 0 ? 'var(--mark-warm)' : 'var(--text-muted)'
+                        }}
+                      >
+                        {total > 0 ? total : '·'}
+                      </span>
+                    </td>
+                  );
+                })}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }
