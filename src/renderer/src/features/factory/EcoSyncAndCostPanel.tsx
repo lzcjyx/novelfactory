@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Clock, Cloud, Database, FileJson2, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { ArrowDownCircle, Clock, Cloud, Database, FileJson2, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type {
+  AppUpdateStatus,
   BatchJobRecord,
   GeminiContextCacheRecord,
   OffPeakWindowStatus,
@@ -31,21 +32,46 @@ export function EcoSyncAndCostPanel() {
   });
   const [webdavPassword, setWebdavPassword] = useState('');
   const [remoteFiles, setRemoteFiles] = useState<WebDavSyncFileInfo[]>([]);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
   const loadAll = async () => {
     try {
-      const [op, c, bj, wd] = await Promise.all([
+      const [op, c, bj, wd, upd] = await Promise.all([
         getApi().getOffPeakStatus(),
         getApi().listGeminiCaches(bookId ? { bookId } : undefined),
         getApi().listBatchJobs(bookId ? { bookId } : undefined),
-        getApi().getWebDavConfig()
+        getApi().getWebDavConfig(),
+        getApi().getUpdateStatus()
       ]);
       setOffPeak(op);
       setCaches(c);
       setBatchJobs(bj);
       setWebdav(wd);
+      setUpdateStatus(upd);
       if (!batchVolId && volumes[0]) setBatchVolId(volumes[0].id);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    setIsBusy(true);
+    try {
+      const next = await getApi().checkForUpdates();
+      setUpdateStatus(next);
+      pushToast(next.state === 'error' ? 'warn' : 'info', next.message);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    try {
+      const res = await getApi().installUpdateNow();
+      pushToast(res.ok ? 'ok' : 'warn', res.message);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     }
@@ -338,6 +364,60 @@ export function EcoSyncAndCostPanel() {
             远端文件：{remoteFiles.slice(0, 5).map((f) => f.name).join('、')}
           </div>
         )}
+      </div>
+
+      {/* Windows x64 auto-updater */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-xs"
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+        data-testid="windows-updater-card"
+      >
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2 font-medium">
+            <ArrowDownCircle size={13} />
+            <span>Windows 客户端更新（v{updateStatus?.currentVersion ?? '0.7.0'}）</span>
+            <Badge
+              tone={
+                updateStatus?.state === 'available' || updateStatus?.state === 'downloaded'
+                  ? 'accent'
+                  : 'neutral'
+              }
+            >
+              {updateStatus?.state === 'downloaded'
+                ? '待重启安装'
+                : updateStatus?.state === 'available'
+                  ? '有新版本'
+                  : updateStatus?.state === 'up_to_date'
+                    ? '已是最新'
+                    : updateStatus?.state === 'dev_disabled'
+                      ? '开发模式'
+                      : '就绪'}
+            </Badge>
+          </div>
+          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            {updateStatus?.message ?? '仅维护 Windows x64 安装版，更新源指向 GitHub Releases。'}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleCheckUpdate()}
+            data-testid="check-update-btn"
+            className="nf-btn-secondary px-2.5 py-1 text-[11px]"
+          >
+            检查更新
+          </button>
+          {updateStatus?.state === 'downloaded' && (
+            <button
+              type="button"
+              onClick={() => void handleInstallUpdate()}
+              className="nf-btn-primary px-2.5 py-1 text-[11px]"
+            >
+              立即重启安装
+            </button>
+          )}
+        </div>
       </div>
     </section>
   );

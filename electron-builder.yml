@@ -25,7 +25,11 @@ asarUnpack:
   - node_modules/better-sqlite3/**
 
 npmRebuild: false
-publish: null
+publish:
+  provider: github
+  owner: lzcjyx
+  repo: novelfactory
+  releaseType: prerelease
 
 win:
   icon: build/icon.ico

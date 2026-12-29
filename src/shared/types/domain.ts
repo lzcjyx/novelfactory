@@ -1202,6 +1202,13 @@ export interface ImageGenResult {
   note: string;
 }
 
+export interface AppUpdateStatus {
+  state: 'dev_disabled' | 'idle' | 'checking' | 'available' | 'up_to_date' | 'downloaded' | 'error';
+  currentVersion: string;
+  availableVersion: string | null;
+  message: string;
+}
+
 export interface ManuscriptExportResult {
   fileName: string;
   mimeType: string;
@@ -2075,6 +2082,11 @@ export type NovelFactoryApi = {
     label: string;
     attitudeScore: number;
   }) => Promise<CharacterSnapshotRecord>;
+
+  // V6 P3: Windows auto-updater (electron-updater)
+  getUpdateStatus: () => Promise<AppUpdateStatus>;
+  checkForUpdates: () => Promise<AppUpdateStatus>;
+  installUpdateNow: () => Promise<{ ok: boolean; message: string }>;
   ghostCompleteProse: (input: {
     bookId: string;
     chapterId: string;

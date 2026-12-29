@@ -128,6 +128,9 @@ const api: NovelFactoryApi = {
   generateImageAsset: (input) => ipcRenderer.invoke(IPC_CHANNELS.IMAGE_GEN_ASSET, input),
   updateCharacterRelationship: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_SNAPSHOT_UPDATE_REL, input),
+  getUpdateStatus: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATUS),
+  checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
+  installUpdateNow: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL),
   ghostCompleteProse: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.STUDIO_GHOST_COMPLETE, input),
   onVectorIndexProgress: (listener) => {

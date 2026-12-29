@@ -76,7 +76,7 @@ test.describe('V5 P1: Prompt Library, Off-Peak, Reranker, Beta Reader & StyleAud
 
       // Factory P1 checks
       await window.getByTestId('nav-factory').click();
-      await expect(window.getByText('v0.6.0')).toBeVisible();
+      await expect(window.getByText('v0.7.0')).toBeVisible();
       await expect(window.getByTestId('deepseek-offpeak-badge')).toBeVisible();
       await expect(window.getByTestId('reranker-binding-section')).toBeVisible();
       await expect(window.getByTestId('beta-reader-settings-row')).toBeVisible();

@@ -162,6 +162,11 @@ export interface IpcServices {
   revealPath?: (targetPath: string) => Promise<void> | void;
   setWindowTheme?: (theme: 'dark' | 'light') => void;
   renderHtmlToPdf?: (html: string) => Promise<Buffer>;
+  autoUpdateService?: {
+    getStatus: () => import('@shared/types/domain').AppUpdateStatus;
+    checkForUpdates: () => Promise<import('@shared/types/domain').AppUpdateStatus>;
+    quitAndInstall: () => Promise<{ ok: boolean; message: string }>;
+  };
 }
 
 import type { VectorIndexRebuildProgressEvent } from '@shared/types/domain';
@@ -1212,6 +1217,34 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.CHARACTER_SNAPSHOT_UPDATE_REL, (payload) => {
     const input = UpdateCharacterRelationshipInputSchema.parse(payload);
     return requireWorkspace().updateCharacterRelationship(input);
+  });
+  handleSafe(IPC_CHANNELS.UPDATE_GET_STATUS, () => {
+    if (!services.autoUpdateService) {
+      return {
+        state: 'dev_disabled' as const,
+        currentVersion: '0.0.0',
+        availableVersion: null,
+        message: '未启用自动更新服务'
+      };
+    }
+    return services.autoUpdateService.getStatus();
+  });
+  handleSafe(IPC_CHANNELS.UPDATE_CHECK, () => {
+    if (!services.autoUpdateService) {
+      return {
+        state: 'dev_disabled' as const,
+        currentVersion: '0.0.0',
+        availableVersion: null,
+        message: '未启用自动更新服务'
+      };
+    }
+    return services.autoUpdateService.checkForUpdates();
+  });
+  handleSafe(IPC_CHANNELS.UPDATE_INSTALL, () => {
+    if (!services.autoUpdateService) {
+      return { ok: false, message: '未启用自动更新服务' };
+    }
+    return services.autoUpdateService.quitAndInstall();
   });
   handleSafe(IPC_CHANNELS.STUDIO_GHOST_COMPLETE, (payload) => {
     const input = GhostCompleteProseInputSchema.parse(payload);

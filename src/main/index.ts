@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import { app, BrowserWindow, dialog, session, shell } from 'electron';
 import { BookWorkspaceManager } from '@main/app/bookWorkspaceManager';
 import { HealthService } from '@main/app/healthService';
+import { AutoUpdateService } from '@main/app/autoUpdateService';
 import {
   createPipelineBroadcaster,
   createVectorIndexProgressBroadcaster,
@@ -141,12 +142,14 @@ app.whenReady().then(async () => {
     clock,
     runtime: new ElectronRuntimeInfoAdapter()
   });
+  const autoUpdateService = new AutoUpdateService();
 
   registerIpcHandlers({
     healthService,
     workspaceManager,
     globalRepo,
     modelRouter,
+    autoUpdateService,
     selectFolder: async (options) => {
       const targetWin = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
       const dialogOptions: Electron.OpenDialogOptions = {
