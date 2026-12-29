@@ -21,6 +21,10 @@ import type {
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import {
+  EMPTY_LORE_CANDIDATES,
+  EMPTY_LORE_ENTRIES
+} from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
@@ -47,8 +51,8 @@ export function LorebookTab() {
   const focusLoreId = useAppStore((s) => s.focusLoreId);
   const setFocusLoreId = useAppStore((s) => s.setFocusLoreId);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const loreEntries = useWorkspaceStore((s) => s.bookState?.loreEntries ?? []);
-  const loreCandidates = useWorkspaceStore((s) => s.bookState?.loreCandidates ?? []);
+  const loreEntries = useWorkspaceStore((s) => s.bookState?.loreEntries ?? EMPTY_LORE_ENTRIES);
+  const loreCandidates = useWorkspaceStore((s) => s.bookState?.loreCandidates ?? EMPTY_LORE_CANDIDATES);
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | LoreCategory>('all');

@@ -4,6 +4,10 @@ import type { CharacterRelationship } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import {
+  EMPTY_CHAPTERS,
+  EMPTY_CHARACTERS
+} from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 
 interface GraphEdge {
@@ -99,8 +103,8 @@ function runForceLayout(
 export function RelationshipGraphTab() {
   const pushToast = useAppStore((s) => s.pushToast);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const characters = useWorkspaceStore((s) => s.bookState?.characters ?? []);
-  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
+  const characters = useWorkspaceStore((s) => s.bookState?.characters ?? EMPTY_CHARACTERS);
+  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? EMPTY_CHAPTERS);
 
   const maxChapter = useMemo(() => {
     return Math.max(1, ...(chapters.length > 0 ? chapters.map((c) => c.chapterIndex) : [1]));

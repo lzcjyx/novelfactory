@@ -8,6 +8,10 @@ import { Badge } from '@renderer/components/Badge';
 import { DiffViewer } from '@renderer/components/DiffViewer';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import {
+  EMPTY_CHAPTERS,
+  EMPTY_REPLAN_PROPOSALS
+} from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 
 function parseItems(raw: string): ReplanProposalItem[] {
@@ -41,8 +45,8 @@ export function RollingReplanPanel({
   volumeId: string;
 }) {
   const pushToast = useAppStore((s) => s.pushToast);
-  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
-  const replanProposals = useWorkspaceStore((s) => s.bookState?.replanProposals ?? []);
+  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? EMPTY_CHAPTERS);
+  const replanProposals = useWorkspaceStore((s) => s.bookState?.replanProposals ?? EMPTY_REPLAN_PROPOSALS);
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
 
   const [instruction, setInstruction] = useState('');

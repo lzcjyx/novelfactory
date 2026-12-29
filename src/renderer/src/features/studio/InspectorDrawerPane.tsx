@@ -13,6 +13,7 @@ import type { BetaReaderReport, ContextManifest } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import { EMPTY_PIPELINE_RUNS } from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 import { ChapterSwipesSection } from './ChapterSwipesSection';
 
@@ -32,7 +33,7 @@ export function InspectorDrawerPane() {
   const requestEditorJump = useAppStore((s) => s.requestEditorJump);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const pipelineRuns = useWorkspaceStore((s) => s.bookState?.pipelineRuns ?? []);
+  const pipelineRuns = useWorkspaceStore((s) => s.bookState?.pipelineRuns ?? EMPTY_PIPELINE_RUNS);
   const chapterDetail = useWorkspaceStore((s) => s.chapterDetail);
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
   const refreshChapterDetail = useWorkspaceStore((s) => s.refreshChapterDetail);

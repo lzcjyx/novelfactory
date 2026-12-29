@@ -12,6 +12,7 @@ import type { PartialRewriteMode, TokenUsage } from '@shared/types/domain';
 import { DiffViewer } from '@renderer/components/DiffViewer';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import { EMPTY_CHAPTERS } from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 import {
   REWRITE_MODE_OPTIONS,
@@ -42,7 +43,7 @@ export function ProseEditorPane() {
   const setStudioShowInspector = useAppStore((s) => s.setStudioShowInspector);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const allChapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
+  const allChapters = useWorkspaceStore((s) => s.bookState?.chapters ?? EMPTY_CHAPTERS);
   const targetChapterWords = useWorkspaceStore((s) => s.bookState?.book.targetChapterWords ?? 5500);
   const povMode = useWorkspaceStore((s) => s.bookState?.book.povMode ?? 'third_limited');
   const chapterDetail = useWorkspaceStore((s) => s.chapterDetail);

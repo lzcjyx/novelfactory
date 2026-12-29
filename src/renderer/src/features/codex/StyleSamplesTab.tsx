@@ -4,6 +4,7 @@ import type { StyleSampleRecord, StyleSampleTag } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import { EMPTY_STYLE_SAMPLES } from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 import { StyleAuditV2Panel } from './StyleAuditV2Panel';
 import { NarrativeDnaPanel } from './NarrativeDnaPanel';
@@ -32,7 +33,7 @@ const ALL_TAGS: readonly StyleSampleTag[] = [
 export function StyleSamplesTab() {
   const pushToast = useAppStore((s) => s.pushToast);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const samples = useWorkspaceStore((s) => s.bookState?.styleSamples ?? []);
+  const samples = useWorkspaceStore((s) => s.bookState?.styleSamples ?? EMPTY_STYLE_SAMPLES);
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
 
   const [filterTag, setFilterTag] = useState<'all' | StyleSampleTag>('all');

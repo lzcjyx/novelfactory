@@ -4,6 +4,7 @@ import type { WorkshopChatMessage, WorkshopChatMode } from '@shared/types/domain
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import { EMPTY_CHARACTERS } from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 
 export function WorkshopChatDrawer({
@@ -18,7 +19,7 @@ export function WorkshopChatDrawer({
   onClose: () => void;
 }) {
   const pushToast = useAppStore((s) => s.pushToast);
-  const characters = useWorkspaceStore((s) => s.bookState?.characters ?? []);
+  const characters = useWorkspaceStore((s) => s.bookState?.characters ?? EMPTY_CHARACTERS);
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
 
   const [mode, setMode] = useState<WorkshopChatMode>('brainstorm');

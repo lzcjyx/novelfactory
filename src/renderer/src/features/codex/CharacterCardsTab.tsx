@@ -25,6 +25,10 @@ import {
 } from '@renderer/components/download';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import {
+  EMPTY_CHAPTERS,
+  EMPTY_CHARACTERS
+} from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 
@@ -65,8 +69,8 @@ export function CharacterCardsTab() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const characters = useWorkspaceStore((s) => s.bookState?.characters ?? []);
-  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
+  const characters = useWorkspaceStore((s) => s.bookState?.characters ?? EMPTY_CHARACTERS);
+  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? EMPTY_CHAPTERS);
   const timelineCount = useWorkspaceStore((s) => s.bookState?.timelineEvents.length ?? 0);
   const selectedCharacterId = useWorkspaceStore((s) => s.selectedCharacterId);
   const selectCharacter = useWorkspaceStore((s) => s.selectCharacter);

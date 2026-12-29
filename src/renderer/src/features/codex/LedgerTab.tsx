@@ -7,6 +7,12 @@ import type {
 import { Badge, ForeshadowingStatusBadge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import {
+  EMPTY_CHAPTERS,
+  EMPTY_FORESHADOWING,
+  EMPTY_TIMELINE_EVENTS,
+  EMPTY_VOLUMES
+} from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import { UniqueItemsPanel } from './UniqueItemsPanel';
@@ -14,10 +20,10 @@ import { UniqueItemsPanel } from './UniqueItemsPanel';
 export function LedgerTab() {
   const pushToast = useAppStore((s) => s.pushToast);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? []);
-  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
-  const foreshadowing = useWorkspaceStore((s) => s.bookState?.foreshadowing ?? []);
-  const timelineEvents = useWorkspaceStore((s) => s.bookState?.timelineEvents ?? []);
+  const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? EMPTY_VOLUMES);
+  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? EMPTY_CHAPTERS);
+  const foreshadowing = useWorkspaceStore((s) => s.bookState?.foreshadowing ?? EMPTY_FORESHADOWING);
+  const timelineEvents = useWorkspaceStore((s) => s.bookState?.timelineEvents ?? EMPTY_TIMELINE_EVENTS);
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
 
   const [title, setTitle] = useState('');

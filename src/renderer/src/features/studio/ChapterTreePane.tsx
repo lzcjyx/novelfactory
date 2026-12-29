@@ -17,6 +17,7 @@ import {
 import { ApprovalBadge, ChapterStatusBadge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
+import { EMPTY_CHAPTERS, EMPTY_VOLUMES } from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 
 function parseBeats(beatsJson: string): SceneBeat[] {
@@ -34,8 +35,8 @@ export function ChapterTreePane() {
   const selectVolume = useWorkspaceStore((s) => s.selectVolume);
 
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? []);
-  const allChapters = useWorkspaceStore((s) => s.bookState?.chapters ?? []);
+  const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? EMPTY_VOLUMES);
+  const allChapters = useWorkspaceStore((s) => s.bookState?.chapters ?? EMPTY_CHAPTERS);
   const selectedChapterId = useWorkspaceStore((s) => s.selectedChapterId);
   const isPipelineRunning = useWorkspaceStore((s) => s.liveRun?.status === 'running');
   const selectChapter = useWorkspaceStore((s) => s.selectChapter);
