@@ -1118,7 +1118,7 @@ export class BookWorkspaceManager {
     return {
       globalRepo: this.deps.globalRepo,
       clock: this.clock,
-      appVersion: this.deps.appVersion ?? '0.5.0',
+      appVersion: this.deps.appVersion ?? '0.6.0',
       opened: this.opened,
       locks: {
         restoringBooks: this.restoringBooks,

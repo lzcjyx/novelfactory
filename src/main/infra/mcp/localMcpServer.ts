@@ -239,7 +239,7 @@ export class LocalMcpServer {
           id,
           result: {
             protocolVersion: '2025-03-26',
-            serverInfo: { name: 'ai-novel-factory-mcp', version: '0.5.0' },
+            serverInfo: { name: 'ai-novel-factory-mcp', version: '0.6.0' },
             capabilities: { tools: {} }
           }
         });
