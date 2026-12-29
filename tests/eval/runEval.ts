@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { OpenAICompatAdapter } from '../../src/main/infra/ai/openAiCompatAdapter';
+import { lookupDefaultModelPricing } from '../../src/shared/contracts/ai';
+import type { ProviderType } from '../../src/shared/types/domain';
 import {
   buildBetaReaderPrompt,
   buildCriticPrompt,
@@ -100,19 +102,27 @@ async function runRealMode(): Promise<EvalChapterSampleInput[]> {
   const apiKey = process.env['EVAL_API_KEY'];
   const baseUrl = process.env['EVAL_BASE_URL'] ?? 'https://api.deepseek.com';
   const model = process.env['EVAL_MODEL'] ?? 'deepseek-chat';
+  const inferredProviderType: ProviderType =
+    (process.env['EVAL_PROVIDER_TYPE'] as ProviderType | undefined) ??
+    (baseUrl.toLowerCase().includes('deepseek.com') ? 'deepseek' : 'openai_compatible');
   if (!apiKey) {
     throw new Error(
-      'Real eval mode requires EVAL_API_KEY (and optional EVAL_BASE_URL, EVAL_MODEL).'
+      'Real eval mode requires EVAL_API_KEY (and optional EVAL_BASE_URL, EVAL_MODEL, EVAL_PROVIDER_TYPE).'
     );
   }
-  const adapter = new OpenAICompatAdapter();
+  const adapter = new OpenAICompatAdapter({
+    pricingLookup: {
+      getPricing: (providerType, modelName) => lookupDefaultModelPricing(providerType, modelName)
+    }
+  });
+  const timeoutMs = Number(process.env['EVAL_TIMEOUT_MS']) || 300_000;
   const provider = {
     id: 'eval-provider',
     name: 'Eval Provider',
-    providerType: 'openai_compatible' as const,
+    providerType: inferredProviderType,
     baseUrl,
     apiKey,
-    timeoutMs: 120_000,
+    timeoutMs,
     extraHeaders: {},
     isEnabled: true
   };

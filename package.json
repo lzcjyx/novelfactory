@@ -17,6 +17,7 @@
     "test:e2e": "playwright test",
     "eval": "node tests/eval/bootstrap.mjs",
     "eval:matrix": "node tests/eval/bootstrapMatrix.mjs",
+    "bench:vector": "node tests/eval/bootstrapBench.mjs",
     "dist:dir": "npm run build && electron-builder --dir",
     "dist:win": "npm run build && electron-builder --win --publish never",
     "dist:win:signed": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win-signed.ps1"

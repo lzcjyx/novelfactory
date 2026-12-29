@@ -320,6 +320,78 @@ export const DEFAULT_MODEL_PRICING: readonly DefaultPricingEntry[] = [
     }
   },
   {
+    providerType: 'openai_compatible',
+    modelPattern: 'deepseek-flash',
+    pricing: {
+      inputPerMillionUsd: 0.3,
+      outputPerMillionUsd: 1.2,
+      cachedInputPerMillionUsd: 0.006
+    }
+  },
+  {
+    providerType: 'openai_compatible',
+    modelPattern: 'deepseek-v4-pro',
+    pricing: {
+      inputPerMillionUsd: 1.32,
+      outputPerMillionUsd: 3.96,
+      cachedInputPerMillionUsd: 0.044
+    }
+  },
+  {
+    providerType: 'openai_compatible',
+    modelPattern: 'deepseek-chat',
+    pricing: {
+      inputPerMillionUsd: 0.27,
+      outputPerMillionUsd: 1.1,
+      cachedInputPerMillionUsd: 0.07
+    }
+  },
+  {
+    providerType: 'openai_compatible',
+    modelPattern: 'deepseek-reasoner',
+    pricing: {
+      inputPerMillionUsd: 0.55,
+      outputPerMillionUsd: 2.19,
+      cachedInputPerMillionUsd: 0.14
+    }
+  },
+  {
+    providerType: 'openai_compatible',
+    modelPattern: 'gemini-4-carbon',
+    pricing: {
+      inputPerMillionUsd: 2.0,
+      outputPerMillionUsd: 12.0,
+      cachedInputPerMillionUsd: 0.5
+    }
+  },
+  {
+    providerType: 'openai_compatible',
+    modelPattern: 'gemini-4-neon',
+    pricing: {
+      inputPerMillionUsd: 1.25,
+      outputPerMillionUsd: 10.0,
+      cachedInputPerMillionUsd: 0.31
+    }
+  },
+  {
+    providerType: 'openai_compatible',
+    modelPattern: 'gemini-2.5-pro',
+    pricing: {
+      inputPerMillionUsd: 1.25,
+      outputPerMillionUsd: 10.0,
+      cachedInputPerMillionUsd: 0.3125
+    }
+  },
+  {
+    providerType: 'openai_compatible',
+    modelPattern: 'gemini-2.5-flash',
+    pricing: {
+      inputPerMillionUsd: 0.3,
+      outputPerMillionUsd: 2.5,
+      cachedInputPerMillionUsd: 0.075
+    }
+  },
+  {
     providerType: 'siliconflow',
     modelPattern: 'BAAI/bge-m3',
     pricing: {
@@ -509,3 +581,56 @@ export const DEFAULT_MODEL_PRICING: readonly DefaultPricingEntry[] = [
     }
   }
 ];
+
+function matchPricingRows(
+  entries: readonly DefaultPricingEntry[],
+  normalizedModel: string
+): ModelPricing | null {
+  const exact = entries.find((e) => e.modelPattern.toLowerCase() === normalizedModel);
+  if (exact) {
+    return exact.pricing;
+  }
+  const prefixMatches = entries
+    .filter((e) => e.modelPattern !== '*')
+    .map((e) => {
+      const raw = e.modelPattern.trim().toLowerCase();
+      const prefix = raw.endsWith('*') ? raw.slice(0, -1) : raw;
+      return { entry: e, prefix };
+    })
+    .filter(({ prefix }) => prefix.length > 0 && normalizedModel.startsWith(prefix))
+    .sort((a, b) => b.prefix.length - a.prefix.length);
+  if (prefixMatches.length > 0) {
+    return prefixMatches[0]!.entry.pricing;
+  }
+  const wildcard = entries.find((e) => e.modelPattern === '*');
+  return wildcard ? wildcard.pricing : null;
+}
+
+/**
+ * Resolves default reference USD pricing using exact -> longest-prefix -> wildcard matching.
+ * Used by Eval harnesses and offline cost calculators so reports do not silently show $0.0000.
+ */
+export function lookupDefaultModelPricing(
+  providerType: ProviderType,
+  model: string
+): ModelPricing {
+  const normalizedModel = model.trim().toLowerCase();
+  if (!normalizedModel) {
+    return { inputPerMillionUsd: 0, outputPerMillionUsd: 0, cachedInputPerMillionUsd: 0 };
+  }
+  const scoped = DEFAULT_MODEL_PRICING.filter((e) => e.providerType === providerType);
+  const direct = matchPricingRows(scoped, normalizedModel);
+  if (direct) {
+    return direct;
+  }
+  if (providerType === 'openai_compatible') {
+    const cross = matchPricingRows(
+      DEFAULT_MODEL_PRICING.filter((e) => e.modelPattern !== '*'),
+      normalizedModel
+    );
+    if (cross) {
+      return cross;
+    }
+  }
+  return { inputPerMillionUsd: 0, outputPerMillionUsd: 0, cachedInputPerMillionUsd: 0 };
+}

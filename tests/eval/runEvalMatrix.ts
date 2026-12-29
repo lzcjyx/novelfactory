@@ -1,117 +1,369 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { extractNarrativeDnaZeroToken } from '../../src/main/domain/style/narrativeDna';
-import { analyzeStyle } from '../../src/main/domain/style';
+import { analyzeStyle, countProseWords } from '../../src/main/domain/style';
+import {
+  buildBetaReaderPrompt,
+  buildCriticPrompt,
+  buildProseWriterPrompt
+} from '../../src/main/domain/prompts';
+import { OpenAICompatAdapter } from '../../src/main/infra/ai/openAiCompatAdapter';
+import { lookupDefaultModelPricing } from '../../src/shared/contracts/ai';
+import {
+  BetaReaderReportSchema,
+  CriticReportSchema,
+  normalizeCriticReportPayload
+} from '../../src/shared/contracts/pipeline';
+import type { ProviderType } from '../../src/shared/types/domain';
 import { EVAL_BOOK_FIXTURE } from './fixture';
+
+interface MatrixVariantRow {
+  variant: string;
+  avgSentenceLength: number;
+  sentenceLengthStdDev: number;
+  dialogueRatio: number;
+  bannedHits: number;
+  similarityToTarget: number;
+  criticAvgScore: number | null;
+  betaAvgScore: number | null;
+  cacheHitRate: number | null;
+  totalWords: number;
+  costUsd: number;
+  avgDurationMs: number;
+}
+
+const REFERENCE_DNA_TEXT = [
+  '雨夜钟声敲过三响。沈烬合上旧账，指尖压着残页。',
+  '“这笔银子，昨晚谁动过？”他抬眼问。',
+  '掌柜喉结一滚：“没人敢碰北街的死账。”',
+  '灯芯噼啪炸亮，窗外骤然多出一道湿漉漉的影子。'
+].join('\n');
+
+const BANNED_PHRASES = ['不由得', '空气仿佛凝固了', '嘴角勾起一抹弧度', '眼神微眯'];
 
 function computeStyleDistance(
   target: { avgSentenceLength: number; dialogueRatio: number },
   actual: { avgSentenceLength: number; dialogueRatio: number }
 ): number {
-  const lenDiff = Math.abs(target.avgSentenceLength - actual.avgSentenceLength) / Math.max(10, target.avgSentenceLength);
+  const lenDiff =
+    Math.abs(target.avgSentenceLength - actual.avgSentenceLength) /
+    Math.max(10, target.avgSentenceLength);
   const dialDiff = Math.abs(target.dialogueRatio - actual.dialogueRatio);
   return Number(Math.max(0, 1 - Math.min(1, lenDiff * 0.6 + dialDiff * 0.4)).toFixed(3));
 }
 
-async function main(): Promise<void> {
-  const mode = process.argv.includes('--real') ? 'real' : 'mock';
-  const refText = [
-    '雨夜钟声敲过三响。沈烬合上旧账，指尖压着残页。',
-    '“这笔银子，昨晚谁动过？”他抬眼问。',
-    '掌柜喉结一滚：“没人敢碰北街的死账。”',
-    '灯芯噼啪炸亮，窗外骤然多出一道湿漉漉的影子。'
-  ].join('\n');
+async function withTransientRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      const retryable = Boolean(
+        err && typeof err === 'object' && 'retryable' in err && (err as { retryable?: unknown }).retryable
+      );
+      if (!retryable || attempt === 3) {
+        throw err;
+      }
+      console.warn(`[eval:matrix] transient error on ${label} (${attempt}/3), retrying...`);
+      await new Promise((r) => setTimeout(r, attempt * 2000));
+    }
+  }
+  throw new Error(`Unreachable retry exit for ${label}`);
+}
 
+async function runRealVariant(params: {
+  label: string;
+  adapter: OpenAICompatAdapter;
+  provider: {
+    id: string;
+    name: string;
+    providerType: ProviderType;
+    baseUrl: string;
+    apiKey: string;
+    timeoutMs: number;
+    extraHeaders: Record<string, string>;
+    isEnabled: boolean;
+  };
+  model: string;
+  dnaStyleBlock: string;
+  dnaBanned: readonly string[];
+  targetFp: { avgSentenceLength: number; dialogueRatio: number };
+}): Promise<MatrixVariantRow> {
+  const binding = { providerId: params.provider.id, model: params.model, temperature: 0.7 };
+  const mergedBanned = Array.from(new Set([...BANNED_PHRASES, ...params.dnaBanned]));
+  const drafts: string[] = [];
+  let prevTail = '';
+  let criticSum = 0;
+  let betaSum = 0;
+  let promptTokens = 0;
+  let cachedTokens = 0;
+  let costUsd = 0;
+  let durationSum = 0;
+
+  for (const ch of EVAL_BOOK_FIXTURE.chapters) {
+    const start = Date.now();
+    const writerPrompt = buildProseWriterPrompt({
+      povMode: EVAL_BOOK_FIXTURE.book.povMode,
+      bannedPhrasesList: mergedBanned.join('、'),
+      minWords: 700,
+      maxWords: 1100,
+      styleFewShotSamples: params.dnaStyleBlock,
+      p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
+      p2TriggeredLore: '',
+      p1CharacterCardsAndSnapshots: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
+      p2RollingSummaries: '',
+      p3RagMemories: '',
+      p1OpenForeshadowing: '',
+      prevChapterTailProse: prevTail,
+      chapterIndex: ch.chapterIndex,
+      chapterTitle: ch.title,
+      chapterBeatsFormatted: ch.outlineBrief
+    });
+    console.log(`[eval:matrix] ${params.label} · ch${ch.chapterIndex} (${params.model})...`);
+    const draft = await withTransientRetry(`${params.label}:ch${ch.chapterIndex}:write`, () =>
+      params.adapter.generateText(params.provider, binding, {
+        systemPrompt: writerPrompt.systemPrompt,
+        userPrompt: writerPrompt.userPrompt,
+        maxOutputTokens: 4096
+      })
+    );
+    const criticPrompt = buildCriticPrompt({
+      passThreshold: 75,
+      povMode: EVAL_BOOK_FIXTURE.book.povMode,
+      worldAndLoreFacts: EVAL_BOOK_FIXTURE.book.worldRulesJson,
+      characterSnapshotsFacts: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
+      chapterBeatsFormatted: ch.outlineBrief,
+      prevChapterTailSummary: prevTail.slice(-200),
+      localRuleWarnings: '无',
+      chapterIndex: ch.chapterIndex,
+      draftProse: draft.text
+    });
+    const critic = await withTransientRetry(`${params.label}:ch${ch.chapterIndex}:critic`, () =>
+      params.adapter.generateStructuredJson(params.provider, binding, {
+        systemPrompt: criticPrompt.systemPrompt,
+        userPrompt: criticPrompt.userPrompt,
+        schema: CriticReportSchema,
+        normalize: normalizeCriticReportPayload
+      })
+    );
+    const betaPrompt = buildBetaReaderPrompt({
+      chapterIndex: ch.chapterIndex,
+      chapterTitle: ch.title,
+      platformTaste: 'qidian',
+      prevChapterSummary: prevTail.slice(-200),
+      draftProse: draft.text
+    });
+    const beta = await withTransientRetry(`${params.label}:ch${ch.chapterIndex}:beta`, () =>
+      params.adapter.generateStructuredJson(params.provider, binding, {
+        systemPrompt: betaPrompt.systemPrompt,
+        userPrompt: betaPrompt.userPrompt,
+        schema: BetaReaderReportSchema
+      })
+    );
+    drafts.push(draft.text);
+    prevTail = draft.text.slice(-500);
+    criticSum += critic.data.total_score;
+    betaSum += beta.data.total_score;
+    promptTokens += draft.usage.promptTokens + critic.usage.promptTokens + beta.usage.promptTokens;
+    cachedTokens += draft.usage.cachedTokens + critic.usage.cachedTokens + beta.usage.cachedTokens;
+    costUsd += draft.costUsd + critic.costUsd + beta.costUsd;
+    durationSum += Date.now() - start;
+  }
+
+  const combinedProse = drafts.join('\n\n');
+  const styleStats = analyzeStyle({
+    prose: combinedProse,
+    povMode: 'third_limited',
+    customBannedPhrases: mergedBanned,
+    targetChapterWords: EVAL_BOOK_FIXTURE.book.targetChapterWords
+  });
+  const fp = extractNarrativeDnaZeroToken({
+    id: `eval-${params.label}`,
+    name: params.label,
+    sourceTitle: params.label,
+    sourceText: combinedProse,
+    nowMs: Date.now()
+  }).fingerprint;
+  const n = Math.max(1, EVAL_BOOK_FIXTURE.chapters.length);
+
+  return {
+    variant: params.label,
+    avgSentenceLength: Number(fp.avgSentenceLength.toFixed(2)),
+    sentenceLengthStdDev: Number(fp.sentenceLengthStdDev.toFixed(2)),
+    dialogueRatio: Number(fp.dialogueRatio.toFixed(2)),
+    bannedHits: styleStats.bannedPhraseHits.reduce((a, b) => a + b.count, 0),
+    similarityToTarget: computeStyleDistance(params.targetFp, {
+      avgSentenceLength: fp.avgSentenceLength,
+      dialogueRatio: fp.dialogueRatio
+    }),
+    criticAvgScore: Number((criticSum / n).toFixed(1)),
+    betaAvgScore: Number((betaSum / n).toFixed(1)),
+    cacheHitRate: promptTokens > 0 ? Number((cachedTokens / promptTokens).toFixed(3)) : 0,
+    totalWords: countProseWords(combinedProse),
+    costUsd: Number(costUsd.toFixed(6)),
+    avgDurationMs: Math.round(durationSum / n)
+  };
+}
+
+function buildDnaStyleDirective(dna: ReturnType<typeof extractNarrativeDnaZeroToken>): string {
+  const sampleText = dna.samples.map((s) => s.content).join('\n\n') || REFERENCE_DNA_TEXT;
+  return [
+    `【Narrative DNA 目标文风指纹】均句长≈${dna.fingerprint.avgSentenceLength.toFixed(1)}字，对话占比≈${Math.round(dna.fingerprint.dialogueRatio * 100)}%，句长标准差≈${dna.fingerprint.sentenceLengthStdDev.toFixed(1)}。`,
+    `【参考范本（学习句式节奏与冷峻白描，禁止照抄剧情或人名）】\n${sampleText}`
+  ].join('\n');
+}
+
+async function main(): Promise<void> {
+  const isReal = process.argv.includes('--real') || process.argv.includes('--mode=real');
+  const mode = isReal ? 'real' : 'mock';
   const dna = extractNarrativeDnaZeroToken({
     id: 'eval-dna-pack',
     name: '冷峻短句悬疑',
     sourceTitle: '参考样卷',
     genreHint: 'mystery',
-    sourceText: refText,
+    sourceText: REFERENCE_DNA_TEXT,
     nowMs: Date.now()
   });
-
-  const baselineProse = EVAL_BOOK_FIXTURE.chapters.map((c) => c.mockDraft).join('\n\n');
-  const dnaGuidedProse = [
-    '门栓落响。林渊按住剑柄，冷眼扫过廊下残雪。',
-    '“谁让你进来的？”他压低声音。',
-    '来人掀开斗笠：“旧账欠了三年，今晚该结了。”',
-    '檐角冰棱啪地断落，正砸在青石门槛上。'
-  ].join('\n');
-
-  const baseStats = analyzeStyle({
-    prose: baselineProse,
-    povMode: 'third_limited',
-    customBannedPhrases: ['不由得', '空气仿佛凝固了'],
-    targetChapterWords: 900
-  });
-  const dnaStats = analyzeStyle({
-    prose: dnaGuidedProse,
-    povMode: 'third_limited',
-    customBannedPhrases: ['不由得', '空气仿佛凝固了'],
-    targetChapterWords: 900
-  });
-  const baseFp = extractNarrativeDnaZeroToken({
-    id: 'eval-base',
-    name: 'baseline',
-    sourceTitle: 'baseline',
-    sourceText: baselineProse,
-    nowMs: Date.now()
-  }).fingerprint;
-  const dnaFp = extractNarrativeDnaZeroToken({
-    id: 'eval-guided',
-    name: 'guided',
-    sourceTitle: 'guided',
-    sourceText: dnaGuidedProse,
-    nowMs: Date.now()
-  }).fingerprint;
-
   const targetFp = {
     avgSentenceLength: dna.fingerprint.avgSentenceLength,
     dialogueRatio: dna.fingerprint.dialogueRatio
   };
-  const baseSim = computeStyleDistance(targetFp, {
-    avgSentenceLength: baseFp.avgSentenceLength,
-    dialogueRatio: baseFp.dialogueRatio
-  });
-  const dnaSim = computeStyleDistance(targetFp, {
-    avgSentenceLength: dnaFp.avgSentenceLength,
-    dialogueRatio: dnaFp.dialogueRatio
-  });
 
-  const rows = [
-    {
-      variant: 'Baseline (无 DNA 技能包)',
-      avgSentenceLength: Number(baseFp.avgSentenceLength.toFixed(2)),
-      dialogueRatio: Number(baseFp.dialogueRatio.toFixed(2)),
-      bannedHits: baseStats.bannedPhraseHits.reduce((a, b) => a + b.count, 0),
-      similarityToTarget: baseSim
-    },
-    {
-      variant: 'DNA Mounted (挂载冷峻短句 DNA)',
-      avgSentenceLength: Number(dnaFp.avgSentenceLength.toFixed(2)),
-      dialogueRatio: Number(dnaFp.dialogueRatio.toFixed(2)),
-      bannedHits: dnaStats.bannedPhraseHits.reduce((a, b) => a + b.count, 0),
-      similarityToTarget: dnaSim
+  let rows: MatrixVariantRow[];
+  let modelLabel = 'offline-mock';
+
+  if (isReal) {
+    const apiKey = process.env['EVAL_API_KEY'];
+    const baseUrl = process.env['EVAL_BASE_URL'] ?? 'https://api.deepseek.com';
+    const model = process.env['EVAL_MODEL'] ?? 'deepseek-flash';
+    const providerType: ProviderType =
+      (process.env['EVAL_PROVIDER_TYPE'] as ProviderType | undefined) ??
+      (baseUrl.toLowerCase().includes('deepseek.com') ? 'deepseek' : 'openai_compatible');
+    if (!apiKey) {
+      throw new Error(
+        'Real matrix A/B requires EVAL_API_KEY (optional: EVAL_BASE_URL, EVAL_MODEL, EVAL_PROVIDER_TYPE).'
+      );
     }
-  ];
+    modelLabel = `${providerType}:${model}`;
+    const adapter = new OpenAICompatAdapter({
+      pricingLookup: {
+        getPricing: (pt, m) => lookupDefaultModelPricing(pt, m)
+      }
+    });
+    const timeoutMs = Number(process.env['EVAL_TIMEOUT_MS']) || 300_000;
+    const provider = {
+      id: 'eval-matrix-provider',
+      name: 'Eval Matrix Provider',
+      providerType,
+      baseUrl,
+      apiKey,
+      timeoutMs,
+      extraHeaders: {},
+      isEnabled: true
+    };
+    const baseRow = await runRealVariant({
+      label: 'Baseline (无 DNA 技能包)',
+      adapter,
+      provider,
+      model,
+      dnaStyleBlock: '',
+      dnaBanned: [],
+      targetFp
+    });
+    const dnaRow = await runRealVariant({
+      label: 'DNA Mounted (挂载冷峻短句 DNA)',
+      adapter,
+      provider,
+      model,
+      dnaStyleBlock: buildDnaStyleDirective(dna),
+      dnaBanned: dna.suggestedBannedPhrases,
+      targetFp
+    });
+    rows = [baseRow, dnaRow];
+  } else {
+    const baselineProse = EVAL_BOOK_FIXTURE.chapters.map((c) => c.mockDraft).join('\n\n');
+    const dnaGuidedProse = [
+      '门栓落响。林渊按住剑柄，冷眼扫过廊下残雪。',
+      '“谁让你进来的？”他压低声音。',
+      '来人掀开斗笠：“旧账欠了三年，今晚该结了。”',
+      '檐角冰棱啪地断落，正砸在青石门槛上。'
+    ].join('\n');
+    const baseStats = analyzeStyle({
+      prose: baselineProse,
+      povMode: 'third_limited',
+      customBannedPhrases: BANNED_PHRASES,
+      targetChapterWords: 900
+    });
+    const dnaStats = analyzeStyle({
+      prose: dnaGuidedProse,
+      povMode: 'third_limited',
+      customBannedPhrases: BANNED_PHRASES,
+      targetChapterWords: 900
+    });
+    const baseFp = extractNarrativeDnaZeroToken({
+      id: 'eval-base',
+      name: 'baseline',
+      sourceTitle: 'baseline',
+      sourceText: baselineProse,
+      nowMs: Date.now()
+    }).fingerprint;
+    const dnaFp = extractNarrativeDnaZeroToken({
+      id: 'eval-guided',
+      name: 'guided',
+      sourceTitle: 'guided',
+      sourceText: dnaGuidedProse,
+      nowMs: Date.now()
+    }).fingerprint;
+    rows = [
+      {
+        variant: 'Baseline (无 DNA 技能包)',
+        avgSentenceLength: Number(baseFp.avgSentenceLength.toFixed(2)),
+        sentenceLengthStdDev: Number(baseFp.sentenceLengthStdDev.toFixed(2)),
+        dialogueRatio: Number(baseFp.dialogueRatio.toFixed(2)),
+        bannedHits: baseStats.bannedPhraseHits.reduce((a, b) => a + b.count, 0),
+        similarityToTarget: computeStyleDistance(targetFp, baseFp),
+        criticAvgScore: null,
+        betaAvgScore: null,
+        cacheHitRate: null,
+        totalWords: countProseWords(baselineProse),
+        costUsd: 0,
+        avgDurationMs: 0
+      },
+      {
+        variant: 'DNA Mounted (挂载冷峻短句 DNA)',
+        avgSentenceLength: Number(dnaFp.avgSentenceLength.toFixed(2)),
+        sentenceLengthStdDev: Number(dnaFp.sentenceLengthStdDev.toFixed(2)),
+        dialogueRatio: Number(dnaFp.dialogueRatio.toFixed(2)),
+        bannedHits: dnaStats.bannedPhraseHits.reduce((a, b) => a + b.count, 0),
+        similarityToTarget: computeStyleDistance(targetFp, dnaFp),
+        criticAvgScore: null,
+        betaAvgScore: null,
+        cacheHitRate: null,
+        totalWords: countProseWords(dnaGuidedProse),
+        costUsd: 0,
+        avgDurationMs: 0
+      }
+    ];
+  }
 
+  const baseSim = rows[0]!.similarityToTarget;
+  const dnaSim = rows[1]!.similarityToTarget;
   const md = [
     `# Eval Matrix & Narrative DNA A/B Report (${mode})`,
     '',
+    `- 模型：\`${modelLabel}\``,
     `- 参考 DNA 指纹：均句长 \`${targetFp.avgSentenceLength}\`，对话比 \`${Math.round(targetFp.dialogueRatio * 100)}%\``,
     `- 生成时间：\`${new Date().toISOString()}\``,
     '',
-    '| 变体 | 均句长 | 对话比 | 禁词命中 | 与目标 DNA 相似度 |',
-    '| :--- | :---: | :---: | :---: | :---: |',
+    '| 变体 | 总字数 | 均句长 | 句长标准差 | 对话比 | 禁词 | DNA 相似度 | Critic | Beta | 缓存命中 | 费用(USD) | 平均耗时 |',
+    '| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |',
     ...rows.map(
       (r) =>
-        `| ${r.variant} | ${r.avgSentenceLength} | ${Math.round(r.dialogueRatio * 100)}% | ${r.bannedHits} | **${r.similarityToTarget}** |`
+        `| ${r.variant} | ${r.totalWords} | ${r.avgSentenceLength} | ${r.sentenceLengthStdDev} | ${Math.round(r.dialogueRatio * 100)}% | ${r.bannedHits} | **${r.similarityToTarget}** | ${r.criticAvgScore ?? '—'} | ${r.betaAvgScore ?? '—'} | ${r.cacheHitRate !== null ? `${(r.cacheHitRate * 100).toFixed(1)}%` : '—'} | $${r.costUsd.toFixed(4)} | ${r.avgDurationMs > 0 ? `${(r.avgDurationMs / 1000).toFixed(1)}s` : '—'} |`
     ),
     '',
     `> A/B 结论：挂载 Narrative DNA 后相似度变化 **${dnaSim >= baseSim ? '+' : ''}${(dnaSim - baseSim).toFixed(3)}**。`,
     mode === 'mock'
-      ? '> 注：当前为离线 Mock 基线验证；传入 `EVAL_API_KEY` + `npm run eval -- --mode=real` 可生成真实跨模型对比报告。'
+      ? '> 注：当前为离线 Mock 基线验证；传入 `EVAL_API_KEY` + `npm run eval:matrix -- --real` 可生成真实 API DNA A/B 对比报告（自动套用默认定价表）。'
       : ''
   ]
     .filter(Boolean)
@@ -123,7 +375,7 @@ async function main(): Promise<void> {
   const mdPath = resolve(outDir, `matrix-${mode}-${stamp}.md`);
   const jsonPath = resolve(outDir, `matrix-${mode}-${stamp}.json`);
   writeFileSync(mdPath, md, 'utf8');
-  writeFileSync(jsonPath, JSON.stringify({ mode, targetFp, rows }, null, 2), 'utf8');
+  writeFileSync(jsonPath, JSON.stringify({ mode, model: modelLabel, targetFp, rows }, null, 2), 'utf8');
 
   console.log(md);
   console.log(`\nSaved Matrix MD:   ${mdPath}\nSaved Matrix JSON: ${jsonPath}`);

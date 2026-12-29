@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { DEFAULT_MODEL_PRICING } from '@shared/contracts/ai';
+import {
+  DEFAULT_MODEL_PRICING,
+  lookupDefaultModelPricing
+} from '@shared/contracts/ai';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
 import {
   CriticReportSchema,
@@ -317,6 +320,19 @@ describe('JSON repair & usage pricing', () => {
         cachedInputPerMillionUsd: 0.075
       });
     }
+    expect(lookupDefaultModelPricing('deepseek', 'deepseek-flash').inputPerMillionUsd).toBe(0.3);
+    expect(lookupDefaultModelPricing('openai_compatible', 'deepseek-flash').inputPerMillionUsd).toBe(0.3);
+    expect(lookupDefaultModelPricing('openai_compatible', 'deepseek-v4-pro').outputPerMillionUsd).toBe(3.96);
+    expect(lookupDefaultModelPricing('openai_compatible', 'gemini-4-hydrogen-high')).toEqual({
+      inputPerMillionUsd: 1.5,
+      outputPerMillionUsd: 7.5,
+      cachedInputPerMillionUsd: 0.075
+    });
+    expect(lookupDefaultModelPricing('openai_compatible', 'unknown-custom-model')).toEqual({
+      inputPerMillionUsd: 0,
+      outputPerMillionUsd: 0,
+      cachedInputPerMillionUsd: 0
+    });
   });
 
   it('formats corner-quoted titles without double nesting and handles unbalanced edge cases', () => {
