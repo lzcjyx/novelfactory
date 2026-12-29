@@ -439,6 +439,8 @@ describe('RetryPolicy', () => {
       new Error('unexpected EOF'),
       new Error('premature close'),
       new Error('connection closed before response'),
+      new TypeError('terminated'),
+      new Error('other side closed'),
       Object.assign(new Error('read error'), { code: 'ECONNABORTED' })
     ]) {
       const classified = classifyAiError(err);

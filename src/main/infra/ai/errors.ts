@@ -431,7 +431,7 @@ export function classifyAiError(
       'UND_ERR_CONNECT_TIMEOUT',
       'UND_ERR_SOCKET'
     ].includes(errCodeStr) ||
-    /\bfetch failed\b|\bsocket hang up\b|\bnetwork\b|\bunexpected eof\b|\bpremature close\b|\bconnection reset\b|\bconnection closed\b|\bbroken pipe\b/i.test(
+    /\bfetch failed\b|\bsocket hang up\b|\bnetwork\b|\bunexpected eof\b|\bpremature close\b|\bconnection reset\b|\bconnection closed\b|\bbroken pipe\b|\bother side closed\b|\bterminated\b/i.test(
       rawMessage
     )
   ) {

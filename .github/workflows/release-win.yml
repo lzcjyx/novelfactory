@@ -1,0 +1,108 @@
+name: Release Windows (Signed)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build (optional, defaults to current ref)'
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-and-sign-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      HAS_AZURE_SIGNING: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
+      HAS_PFX_SIGNING: ${{ secrets.WIN_CSC_LINK != '' && secrets.WIN_CSC_KEY_PASSWORD != '' }}
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_PROJECT_SLUG != '' && secrets.SIGNPATH_SIGNING_POLICY_SLUG != '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify typecheck & tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build Windows x64 installers (commercial PFX if configured)
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          npm run dist:win
+
+      - name: Azure Login (OIDC) for Azure Trusted Signing
+        if: ${{ env.HAS_PFX_SIGNING != 'true' && env.HAS_AZURE_SIGNING == 'true' }}
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign Windows installers with Azure Trusted Signing
+        if: ${{ env.HAS_PFX_SIGNING != 'true' && env.HAS_AZURE_SIGNING == 'true' }}
+        uses: azure/trusted-signing-action@v0.5.3
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files-folder: release
+          files-folder-filter: 'exe'
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify Authenticode signatures & compute SHA256 checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path release -File -Filter '*.exe'
+          if ($files.Count -eq 0) { throw 'No built .exe installers found in release/' }
+          $lines = @()
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $f.FullName
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $line = "{0}  {1}  (Status={2}, Signer={3})" -f $hash, $f.Name, $sig.Status, $sig.SignerCertificate.Subject
+            Write-Host $line
+            $lines += $line
+          }
+          $lines | Set-Content -Path release\SHA256SUMS.txt -Encoding UTF8
+          $mode = if ($env:HAS_PFX_SIGNING -eq 'true') { 'commercial-pfx' }
+            elseif ($env:HAS_AZURE_SIGNING -eq 'true') { 'azure-trusted-signing' }
+            elseif ($env:HAS_SIGNPATH -eq 'true') { 'signpath-pending-upload' }
+            else { 'unsigned-preview' }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('### Windows Release Signing Backend: `' + $mode + '`')
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($lines | ForEach-Object { '- `' + $_ + '`' })
+
+      - name: Upload built installers as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers-${{ github.ref_name }}
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+            release/SHA256SUMS.txt
+          retention-days: 30

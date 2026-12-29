@@ -78,6 +78,24 @@ async function runMockMode(): Promise<EvalChapterSampleInput[]> {
   return samples;
 }
 
+async function withTransientRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      const retryable = Boolean(
+        err && typeof err === 'object' && 'retryable' in err && (err as { retryable?: unknown }).retryable
+      );
+      if (!retryable || attempt === 3) {
+        throw err;
+      }
+      console.warn(`[eval] transient error on ${label} (attempt ${attempt}/3), retrying in ${attempt * 2}s...`);
+      await new Promise((r) => setTimeout(r, attempt * 2000));
+    }
+  }
+  throw new Error(`Unreachable retry exit for ${label}`);
+}
+
 async function runRealMode(): Promise<EvalChapterSampleInput[]> {
   const apiKey = process.env['EVAL_API_KEY'];
   const baseUrl = process.env['EVAL_BASE_URL'] ?? 'https://api.deepseek.com';
@@ -121,11 +139,14 @@ async function runRealMode(): Promise<EvalChapterSampleInput[]> {
       chapterTitle: ch.title,
       chapterBeatsFormatted: ch.outlineBrief
     });
-    const draft = await adapter.generateText(provider, binding, {
-      systemPrompt: writerPrompt.systemPrompt,
-      userPrompt: writerPrompt.userPrompt,
-      maxOutputTokens: 4096
-    });
+    console.log(`[eval] running ch${ch.chapterIndex} (${model})...`);
+    const draft = await withTransientRetry(`ch${ch.chapterIndex}:write`, () =>
+      adapter.generateText(provider, binding, {
+        systemPrompt: writerPrompt.systemPrompt,
+        userPrompt: writerPrompt.userPrompt,
+        maxOutputTokens: 4096
+      })
+    );
     const criticPrompt = buildCriticPrompt({
       passThreshold: 75,
       povMode: EVAL_BOOK_FIXTURE.book.povMode,
@@ -137,12 +158,14 @@ async function runRealMode(): Promise<EvalChapterSampleInput[]> {
       chapterIndex: ch.chapterIndex,
       draftProse: draft.text
     });
-    const critic = await adapter.generateStructuredJson(provider, binding, {
-      systemPrompt: criticPrompt.systemPrompt,
-      userPrompt: criticPrompt.userPrompt,
-      schema: CriticReportSchema,
-      normalize: normalizeCriticReportPayload
-    });
+    const critic = await withTransientRetry(`ch${ch.chapterIndex}:critic`, () =>
+      adapter.generateStructuredJson(provider, binding, {
+        systemPrompt: criticPrompt.systemPrompt,
+        userPrompt: criticPrompt.userPrompt,
+        schema: CriticReportSchema,
+        normalize: normalizeCriticReportPayload
+      })
+    );
     const betaPrompt = buildBetaReaderPrompt({
       chapterIndex: ch.chapterIndex,
       chapterTitle: ch.title,
@@ -150,11 +173,13 @@ async function runRealMode(): Promise<EvalChapterSampleInput[]> {
       prevChapterSummary: prevTail.slice(-200),
       draftProse: draft.text
     });
-    const beta = await adapter.generateStructuredJson(provider, binding, {
-      systemPrompt: betaPrompt.systemPrompt,
-      userPrompt: betaPrompt.userPrompt,
-      schema: BetaReaderReportSchema
-    });
+    const beta = await withTransientRetry(`ch${ch.chapterIndex}:beta`, () =>
+      adapter.generateStructuredJson(provider, binding, {
+        systemPrompt: betaPrompt.systemPrompt,
+        userPrompt: betaPrompt.userPrompt,
+        schema: BetaReaderReportSchema
+      })
+    );
     prevTail = draft.text.slice(-500);
     samples.push({
       chapterIndex: ch.chapterIndex,
