@@ -165,8 +165,20 @@ export function ProseEditorPane() {
   }, [isStreaming, streamingBuffer]);
 
   useEffect(() => {
-    if (!editorJumpRequest || !activeChapter || editorJumpRequest.chapterId !== activeChapter.id) return;
+    if (
+      !editorJumpRequest ||
+      isLoadingChapter ||
+      !activeChapter ||
+      editorJumpRequest.chapterId !== activeChapter.id
+    ) {
+      return;
+    }
+    const expectedContent = activeVersion?.contentMd ?? '';
+    if (!draft && expectedContent.length > 0) {
+      return;
+    }
     const rawQuote = editorJumpRequest.quote.trim();
+    const quickFixInstruction = editorJumpRequest.quickFixInstruction?.trim() ?? '';
     clearEditorJumpRequest();
     if (!rawQuote) return;
     const text = draft;
@@ -185,18 +197,40 @@ export function ProseEditorPane() {
       pushToast('warn', `未在正文中精确找到引文：“${rawQuote.slice(0, 24)}”`);
       return;
     }
+    const end = start + len;
     if (editorMode === 'cm6' && cmRef.current) {
-      cmRef.current.setSelectionAndScroll(start, start + len);
-      return;
+      cmRef.current.setSelectionAndScroll(start, end);
+    } else if (textareaRef.current) {
+      const textarea = textareaRef.current;
+      textarea.focus();
+      textarea.setSelectionRange(start, end);
+      const linesBefore = text.slice(0, start).split('\n').length;
+      const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight) || 28;
+      textarea.scrollTop = Math.max(0, (linesBefore - 4) * lineHeight);
     }
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    textarea.focus();
-    textarea.setSelectionRange(start, start + len);
-    const linesBefore = text.slice(0, start).split('\n').length;
-    const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight) || 28;
-    textarea.scrollTop = Math.max(0, (linesBefore - 4) * lineHeight);
-  }, [editorJumpRequest, activeChapter, draft, clearEditorJumpRequest, pushToast, editorMode]);
+    if (quickFixInstruction) {
+      setSelection({
+        start,
+        end,
+        text: text.slice(start, end),
+        anchor: { top: 64, left: 24 }
+      });
+      setRewriteMode('rewrite');
+      setRewriteInstruction(quickFixInstruction);
+      setRewriteResult(null);
+      setRewriteMeta(null);
+      setRewritePopoverOpen(true);
+    }
+  }, [
+    editorJumpRequest,
+    isLoadingChapter,
+    activeChapter,
+    activeVersion?.contentMd,
+    draft,
+    clearEditorJumpRequest,
+    pushToast,
+    editorMode
+  ]);
 
   const isStreamingRepairWait = Boolean(isStreaming && streamingProgress?.isRepairPass && !streamingBuffer);
   const displayedText = isStreaming && !isStreamingRepairWait ? (streamingBuffer ?? '') : draft;

@@ -45,10 +45,28 @@ export function InspectorDrawerPane() {
   const activeVersion = chapterDetail?.activeVersion ?? null;
   const activeChapter = chapterDetail?.chapter ?? null;
 
-  const manifest = useMemo(
-    () => safeParseJson<ContextManifest>(activeVersion?.contextManifestJson),
+  const rawManifestMeta = useMemo(
+    () => safeParseJson<Record<string, unknown>>(activeVersion?.contextManifestJson),
     [activeVersion?.contextManifestJson]
   );
+
+  const manifest = useMemo<ContextManifest | null>(() => {
+    if (
+      !rawManifestMeta ||
+      typeof rawManifestMeta !== 'object' ||
+      !rawManifestMeta.tierUsage ||
+      !rawManifestMeta.rollingSummaries ||
+      !Array.isArray(rawManifestMeta.includedCharacterSnapshots) ||
+      !Array.isArray(rawManifestMeta.triggeredLoreEntries) ||
+      !Array.isArray(rawManifestMeta.ragChunks) ||
+      !Array.isArray(rawManifestMeta.droppedItems)
+    ) {
+      return null;
+    }
+    return rawManifestMeta as unknown as ContextManifest;
+  }, [rawManifestMeta]);
+
+  const isBatchImportedManifest = rawManifestMeta?.source === 'batch_jsonl';
 
   const criticReport = useMemo(
     () =>
@@ -228,7 +246,9 @@ export function InspectorDrawerPane() {
               className="px-2 py-8 text-center text-[11.5px] leading-relaxed"
               style={{ color: 'var(--text-muted)' }}
             >
-              当前版本暂无上下文审计清单。执行流水线生成后，此处展示 P0–P3 Token 分布、角色快照、激活词条与召回切片。
+              {isBatchImportedManifest
+                ? '本版本由异步 Batch JSONL 队列回填生成（无在线流水线 P0–P3 审计清单）。'
+                : '当前版本暂无上下文审计清单。执行流水线生成后，此处展示 P0–P3 Token 分布、角色快照、激活词条与召回切片。'}
             </p>
           ) : (
             <div className="animate-nf-in space-y-5" data-testid="context-manifest-panel">

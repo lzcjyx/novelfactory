@@ -38,6 +38,18 @@ const SEVERITY_META = {
   info: { label: '提示', tone: 'info' as const }
 };
 
+function extractAuditQuote(excerpt?: string): string {
+  if (!excerpt) return '';
+  const quoted = excerpt.match(/[「“『"]([^」”』"]{2,80})[」”』"]/);
+  if (quoted?.[1]) {
+    return quoted[1].trim();
+  }
+  return excerpt
+    .replace(/^(?:原文|片段|命中词|引文)[：:]\s*/, '')
+    .trim()
+    .slice(0, 60);
+}
+
 export function ConsistencyAuditTab({
   onNavigateTab
 }: {
@@ -45,6 +57,7 @@ export function ConsistencyAuditTab({
 }) {
   const pushToast = useAppStore((s) => s.pushToast);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const requestEditorJump = useAppStore((s) => s.requestEditorJump);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
   const selectCharacter = useWorkspaceStore((s) => s.selectCharacter);
   const selectVolume = useWorkspaceStore((s) => s.selectVolume);
@@ -92,7 +105,27 @@ export function ConsistencyAuditTab({
     }
   };
 
+  const canJumpInlineToEditor = (issue: ConsistencyAuditIssue): boolean =>
+    Boolean(
+      issue.chapterId &&
+        issue.kind !== 'missing_voice_sample' &&
+        issue.kind !== 'dead_lore_entry' &&
+        issue.kind !== 'overdue_main_foreshadowing'
+    );
+
   const handleJump = async (issue: ConsistencyAuditIssue) => {
+    if (canJumpInlineToEditor(issue) && issue.chapterId) {
+      if (issue.volumeId) {
+        selectVolume(issue.volumeId);
+      }
+      const quote = extractAuditQuote(issue.excerpt);
+      await selectChapter(issue.chapterId);
+      if (quote) {
+        requestEditorJump(issue.chapterId, quote, issue.suggestion);
+      }
+      setActiveView('studio');
+      return;
+    }
     if (
       issue.kind === 'overdue_main_foreshadowing' ||
       issue.kind === 'deus_ex_machina_foreshadowing' ||
@@ -128,6 +161,9 @@ export function ConsistencyAuditTab({
   };
 
   const jumpLabel = (issue: ConsistencyAuditIssue): string => {
+    if (canJumpInlineToEditor(issue)) {
+      return extractAuditQuote(issue.excerpt) ? '定位并修补' : '去写作台定位';
+    }
     switch (issue.kind) {
       case 'overdue_main_foreshadowing':
         return '去伏笔台账';
@@ -392,6 +428,7 @@ export function ConsistencyAuditTab({
 
                       <button
                         type="button"
+                        data-testid={`audit-jump-${issue.kind}`}
                         onClick={() => void handleJump(issue)}
                         className="nf-btn-secondary inline-flex shrink-0 items-center gap-1 px-2.5 py-1 text-[11px]"
                       >

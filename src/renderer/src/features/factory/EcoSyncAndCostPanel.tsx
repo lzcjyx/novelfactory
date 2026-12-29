@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowDownCircle, Clock, Cloud, Database, FileJson2, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowDownCircle, Clock, Cloud, Database, ExternalLink, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type {
   AppUpdateStatus,
   BatchJobRecord,
@@ -8,22 +8,24 @@ import type {
   OffPeakWindowStatus,
   ProviderProfileMeta,
   UsageLogRecord,
-  VolumeRecord,
   WebDavConfigMeta,
   WebDavSyncFileInfo
 } from '@shared/types/domain';
+import { EMPTY_CHAPTERS, EMPTY_VOLUMES } from '@renderer/lib/emptyBookArrays';
 import { detectProxyZeroCacheWarnings } from '@shared/utils/proxyCacheHealth';
+import { GITHUB_RELEASES_LATEST_URL } from '@shared/utils/updateFormatting';
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
-
-const EMPTY_VOLUMES: readonly VolumeRecord[] = [];
+import { BatchJsonlWizard } from './BatchJsonlWizard';
 
 export function EcoSyncAndCostPanel() {
   const pushToast = useAppStore((s) => s.pushToast);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
   const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? EMPTY_VOLUMES);
+  const chapters = useWorkspaceStore((s) => s.bookState?.chapters ?? EMPTY_CHAPTERS);
+  const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
 
   const [offPeak, setOffPeak] = useState<OffPeakWindowStatus | null>(null);
   const [caches, setCaches] = useState<GeminiContextCacheRecord[]>([]);
@@ -44,7 +46,6 @@ export function EcoSyncAndCostPanel() {
   const [providers, setProviders] = useState<ProviderProfileMeta[]>([]);
   const [usageLogs, setUsageLogs] = useState<UsageLogRecord[]>([]);
   const [isBusy, setIsBusy] = useState(false);
-  const batchImportInputRef = useRef<HTMLInputElement | null>(null);
 
   const proxyZeroCacheWarnings = useMemo(
     () => detectProxyZeroCacheWarnings(providers, usageLogs),
@@ -107,17 +108,16 @@ export function EcoSyncAndCostPanel() {
     }
   };
 
-  const handleImportBatchResult = async (file: File) => {
+  const handleImportBatchResult = async (rawJsonl: string, jobId?: string) => {
     if (!bookId) return;
     setIsBusy(true);
     try {
-      const rawJsonl = await file.text();
       const res = await getApi().importBatchResultJsonl({
         bookId,
         rawJsonl,
-        jobId: batchJobs[0]?.id
+        jobId
       });
-      await loadAll();
+      await Promise.all([loadAll(), refreshActiveBook()]);
       pushToast(
         res.importedCount > 0 ? 'ok' : 'warn',
         `回填完成：导入 ${res.importedCount} 章，跳过 ${res.skippedCount} 行`
@@ -126,7 +126,6 @@ export function EcoSyncAndCostPanel() {
       pushToast('danger', err instanceof Error ? err.message : String(err));
     } finally {
       setIsBusy(false);
-      if (batchImportInputRef.current) batchImportInputRef.current.value = '';
     }
   };
 
@@ -352,87 +351,20 @@ export function EcoSyncAndCostPanel() {
         </div>
       </div>
 
-      {/* Batch JSONL export */}
-      <div
-        className="space-y-2 rounded-md border p-3 text-xs"
-        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <FileJson2 size={13} />
-            异步 Batch API 队列导出（.jsonl · 隔夜半价批跑）
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              value={batchVolId}
-              onChange={(e) => setBatchVolId(e.target.value)}
-              className="nf-input px-2 py-1 text-[11px]"
-              disabled={!bookId || volumes.length === 0}
-            >
-              {volumes.length === 0 ? (
-                <option value="">（当前无分卷）</option>
-              ) : (
-                volumes.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    第{v.volumeIndex}卷 {v.title}
-                  </option>
-                ))
-              )}
-            </select>
-            <select
-              value={batchProvider}
-              onChange={(e) => setBatchProvider(e.target.value as 'openai' | 'gemini')}
-              className="nf-input px-2 py-1 text-[11px]"
-            >
-              <option value="openai">OpenAI Batch</option>
-              <option value="gemini">Gemini Batch</option>
-            </select>
-            <button
-              type="button"
-              disabled={isBusy || !bookId || !batchVolId}
-              onClick={() => void handleExportBatch()}
-              data-testid="export-batch-jsonl-btn"
-              className="nf-btn-secondary px-2.5 py-1 text-[11px]"
-            >
-              生成 JSONL
-            </button>
-            <input
-              ref={batchImportInputRef}
-              type="file"
-              accept=".jsonl,.txt"
-              className="sr-only"
-              data-testid="import-batch-jsonl-input"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleImportBatchResult(f);
-              }}
-            />
-            <button
-              type="button"
-              disabled={isBusy || !bookId}
-              onClick={() => batchImportInputRef.current?.click()}
-              data-testid="import-batch-jsonl-btn"
-              className="nf-btn-ghost px-2 py-1 text-[11px]"
-            >
-              回填结果 JSONL
-            </button>
-          </div>
-        </div>
-        {batchJobs.length > 0 && (
-          <div className="space-y-1 pt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-            {batchJobs.slice(0, 3).map((j) => (
-              <div key={j.id} className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono-data truncate">
-                  {j.id} · {j.providerType} · {j.chapterCount}章
-                </span>
-                <span className="font-mono-data" style={{ color: 'var(--text-muted)' }}>
-                  预估 ${j.estimatedCostUsd.toFixed(4)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* Batch JSONL visual wizard */}
+      <BatchJsonlWizard
+        bookId={bookId}
+        volumes={volumes}
+        chapters={chapters}
+        batchJobs={batchJobs}
+        batchVolId={batchVolId}
+        setBatchVolId={setBatchVolId}
+        batchProvider={batchProvider}
+        setBatchProvider={setBatchProvider}
+        isBusy={isBusy}
+        onExportBatch={() => void handleExportBatch()}
+        onConfirmImport={handleImportBatchResult}
+      />
 
       {/* WebDAV encrypted sync */}
       <div
@@ -522,55 +454,87 @@ export function EcoSyncAndCostPanel() {
 
       {/* Windows x64 auto-updater */}
       <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-xs"
+        className="space-y-2 rounded-md border p-3 text-xs"
         style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
         data-testid="windows-updater-card"
       >
-        <div className="min-w-0 space-y-0.5">
-          <div className="flex items-center gap-2 font-medium">
-            <ArrowDownCircle size={13} />
-            <span>Windows 客户端更新（v{updateStatus?.currentVersion ?? '0.8.0'}）</span>
-            <Badge
-              tone={
-                updateStatus?.state === 'available' || updateStatus?.state === 'downloaded'
-                  ? 'accent'
-                  : 'neutral'
-              }
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2 font-medium">
+              <ArrowDownCircle size={13} />
+              <span>Windows 客户端更新（v{updateStatus?.currentVersion ?? '0.8.0'}）</span>
+              <Badge
+                tone={
+                  updateStatus?.state === 'available' || updateStatus?.state === 'downloaded'
+                    ? 'accent'
+                    : 'neutral'
+                }
+              >
+                {updateStatus?.state === 'downloaded'
+                  ? '待重启安装'
+                  : updateStatus?.state === 'available'
+                    ? '有新版本'
+                    : updateStatus?.state === 'up_to_date'
+                      ? '已是最新'
+                      : updateStatus?.state === 'dev_disabled'
+                        ? '开发模式'
+                        : '就绪'}
+              </Badge>
+            </div>
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {updateStatus?.message ?? '仅维护 Windows x64 安装版，更新源指向 GitHub Releases。'}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <a
+              href={updateStatus?.releaseUrl || GITHUB_RELEASES_LATEST_URL}
+              target="_blank"
+              rel="noreferrer"
+              data-testid="updater-manual-download-link"
+              className="nf-btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11px]"
             >
-              {updateStatus?.state === 'downloaded'
-                ? '待重启安装'
-                : updateStatus?.state === 'available'
-                  ? '有新版本'
-                  : updateStatus?.state === 'up_to_date'
-                    ? '已是最新'
-                    : updateStatus?.state === 'dev_disabled'
-                      ? '开发模式'
-                      : '就绪'}
-            </Badge>
-          </div>
-          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            {updateStatus?.message ?? '仅维护 Windows x64 安装版，更新源指向 GitHub Releases。'}
-          </div>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => void handleCheckUpdate()}
-            data-testid="check-update-btn"
-            className="nf-btn-secondary px-2.5 py-1 text-[11px]"
-          >
-            检查更新
-          </button>
-          {updateStatus?.state === 'downloaded' && (
+              <ExternalLink size={11} />
+              前往 GitHub Release 手动下载
+            </a>
             <button
               type="button"
-              onClick={() => void handleInstallUpdate()}
-              className="nf-btn-primary px-2.5 py-1 text-[11px]"
+              disabled={isBusy}
+              onClick={() => void handleCheckUpdate()}
+              data-testid="check-update-btn"
+              className="nf-btn-secondary px-2.5 py-1 text-[11px]"
             >
-              立即重启安装
+              检查更新
             </button>
-          )}
+            {updateStatus?.state === 'downloaded' && (
+              <button
+                type="button"
+                onClick={() => void handleInstallUpdate()}
+                className="nf-btn-primary px-2.5 py-1 text-[11px]"
+              >
+                立即重启安装
+              </button>
+            )}
+          </div>
+        </div>
+        {updateStatus?.releaseNotes && (
+          <div
+            className="whitespace-pre-wrap rounded border px-2.5 py-2 text-[11px] leading-relaxed"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+              color: 'var(--text-secondary)'
+            }}
+            data-testid="updater-release-notes"
+          >
+            {updateStatus.releaseNotes}
+          </div>
+        )}
+        <div
+          className="font-mono-data text-[10.5px]"
+          style={{ color: 'var(--text-muted)' }}
+          data-testid="updater-checksum-hint"
+        >
+          {updateStatus?.checksumHint ?? '完整性校验：下载后可对照 Release 附带的 latest.yml 核验 SHA256/SHA512'}
         </div>
       </div>
     </section>

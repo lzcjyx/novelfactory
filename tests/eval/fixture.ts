@@ -129,3 +129,115 @@ export const EVAL_BOOK_FIXTURE: {
     }
   ]
 };
+
+export const EVAL_LONG_CONTINUATION_CHAPTERS: EvalFixtureChapter[] = [
+  {
+    chapterIndex: 4,
+    title: '黑水渡口',
+    sceneType: 'action',
+    outlineBrief: '黑水驿封渡追查第七营副牌，林渊借货船雾气脱身并留暗记。',
+    mockDraft: [
+      '浓雾压在黑水渡口上，巡检锣声隔着水面闷闷滚来。林渊贴着湿滑的栈桥挪步，袖中指腹仍抵着那片带赤铁粉的冷边。',
+      '“所有离岸货船一律开舱！”官兵的长戟横在跳板前，火把照亮舱口堆积如山的麻袋。',
+      '林渊没硬闯，把一块碎银滑进船夫掌心。“借你的桐油桶挡个风。”',
+      '下一刻船底暗舱轻轻磕碰码头木桩，他听见岸上有人低声报出“第七营”三字。'
+    ].join('\n\n')
+  },
+  {
+    chapterIndex: 5,
+    title: '七营旧档',
+    sceneType: 'intrigue',
+    outlineBrief: '潜入军需库翻阅旧档，确认三年前寒铁亏空与北街死账同源。',
+    mockDraft: [
+      '军需库里弥漫着霉纸与桐油气味。林渊举起火折子，借微弱青焰一页页翻过发脆的入库底簿。',
+      '每逢冬至前后，寒铁关都要额外报损三千斤胚铁，签押栏里盖的都是同一枚模糊的赤印。',
+      '“这笔损耗，比边军账面多出一倍。”苏砚压低声音站在门缝旁放风，“谁敢连年动军需？”',
+      '林渊合上旧档，把夹在页间的干涸血纸收进怀里。门外巡夜人的灯笼骤然停在窗棂下。'
+    ].join('\n\n')
+  },
+  {
+    chapterIndex: 6,
+    title: '封关夜审',
+    sceneType: 'action',
+    outlineBrief: '周虎连夜提审驿站伙计逼问铜印去向，林渊借证物反咬拖延封关。',
+    mockDraft: [
+      '铁链哗啦落地。周虎把炭盆踹翻半寸，火星溅上青砖。“黑水驿昨晚漏了人，谁帮他藏了东西？”',
+      '大堂侧门被风推开，林渊缓步走入，手里托着半截断掉的木闩。“周军爷查的是逃犯，还是怕人查清北街的私铁？”',
+      '四下甲士握紧刀柄。周虎瞳孔微缩，声音压得像冰下流水：“你哪来的胆子？”',
+      '林渊把那张染着姜汁污痕的草单拍上案桌，正好压在官印旁。'
+    ].join('\n\n')
+  },
+  {
+    chapterIndex: 7,
+    title: '冰裂寒潭',
+    sceneType: 'action',
+    outlineBrief: '追踪私运车辙至冰裂寒潭，发现寒铁并未出关而是沉藏潭底暗仓。',
+    mockDraft: [
+      '雪线之上风声如割。林渊蹲在冻结的潭沿，手指抠出冰缝里的细碎铁屑，色泽比关内官铁深了三分。',
+      '车辙在这里戛然而止，只有两条湿漉漉的绞索痕迹直通冰面中央的裂口。',
+      '“寒铁根本没卖去关外。”林渊望向潭心幽暗的旋涡，“有人在借边关名义屯私甲。”',
+      '脚下冰层忽地发出一声清脆裂响，对岸松林里闪出三点幽绿冷箭反光。'
+    ].join('\n\n')
+  },
+  {
+    chapterIndex: 8,
+    title: '暗桩反水',
+    sceneType: 'intrigue',
+    outlineBrief: '苏砚交出暗账换取林渊护她脱险，回收第一章老铜秤与暗红印泥伏笔。',
+    mockDraft: [
+      '破屋炭火噼啪炸裂。林渊取出第1章那杆被他藏进柴捆的老铜秤，翻转秤砣底部，姜汤冲刷后的暗红印泥仍清晰刺眼。',
+      '“这枚印泥掺了赤铁矿粉，全寒铁关只有主将印匣用得起。”他盯着苏砚，“你第1章泼那碗姜汤，早就认出它是谁的印。”',
+      '苏砚沉默良久，解开腰囊推过半本缺页账册。“我再不交底，今晚沉进寒潭的就是我。”',
+      '门板外传来轻促叩响，暗号三短一长——正是周虎的亲卫。'
+    ].join('\n\n')
+  },
+  {
+    chapterIndex: 9,
+    title: '赤铁炉心',
+    sceneType: 'action',
+    outlineBrief: '夜袭潭底暗仓销毁私铸炉心，当场比对第1章缺角副牌与军需官印。',
+    mockDraft: [
+      '赤铁炉心的热浪蒸得石壁渗水。林渊踹开铁闸，把缺角副牌狠狠拍进铸模凹槽——断口严丝合缝。',
+      '“第1章秤砣夹铅、暗红印泥、副牌失踪，全在这里接上了！”林渊短刀挑断绞盘麻绳，千斤铸锤轰然砸碎暗仓铁门。',
+      '周虎提刀拦在火光中，嘶声吼道：“毁了炉子你也活不出寒铁关！”',
+      '林渊踏过滚烫碎炭，左掌灼疤发烫，引火境仅存的一线热流顺刃口骤然炸开。'
+    ].join('\n\n')
+  },
+  {
+    chapterIndex: 10,
+    title: '破晓回执',
+    sceneType: 'intrigue',
+    outlineBrief: '天明开关于监军面前呈上老铜秤、暗红印泥与副牌铁证，留下更高层悬念。',
+    mockDraft: [
+      '破晓号角吹散关口残雾。林渊将老铜秤、染着暗红印泥的蜡封与缺角副牌一并摆上监军长案，字字清晰报出三千斤寒铁去向。',
+      '监军指节叩响桌面，扫过那份与北街死账严丝合缝的旧档，脸色骤冷。“周虎即刻收押。”',
+      '人群散去后，苏砚把一张盖着京城私章的回执塞进林渊掌心。“寒铁关只是第一站，真正的买家还在南面。”',
+      '林渊收好回执，抬眼望向远方雪原尽头缓缓升起的黑色旗帜。'
+    ].join('\n\n')
+  }
+];
+
+export const EVAL_FORESHADOWING_SEEDS = [
+  {
+    id: 'fs-copper-scale',
+    title: '老铜秤与暗红印泥',
+    keywords: ['老铜秤', '暗红印泥', '秤砣'],
+    plantedChapterIndex: 1,
+    expectedRecallMinChapter: 8
+  },
+  {
+    id: 'fs-badge-half',
+    title: '缺角副牌',
+    keywords: ['副牌', '缺角'],
+    plantedChapterIndex: 1,
+    expectedRecallMinChapter: 8
+  }
+] as const;
+
+export function getEvalChapters(count = 3): EvalFixtureChapter[] {
+  const safeCount = Math.max(1, Math.min(10, Math.floor(count)));
+  return [...EVAL_BOOK_FIXTURE.chapters, ...EVAL_LONG_CONTINUATION_CHAPTERS].slice(
+    0,
+    safeCount
+  );
+}

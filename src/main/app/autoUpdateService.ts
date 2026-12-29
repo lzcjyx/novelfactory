@@ -1,5 +1,10 @@
 import { app } from 'electron';
 import type { AppUpdateStatus } from '@shared/types/domain';
+import {
+  GITHUB_RELEASES_LATEST_URL,
+  buildGitHubReleaseTagUrl,
+  normalizeReleaseNotesSummary
+} from '@shared/utils/updateFormatting';
 
 export class AutoUpdateService {
   private readonly currentVersion: string;
@@ -13,6 +18,9 @@ export class AutoUpdateService {
       state: app.isPackaged && process.platform === 'win32' ? 'idle' : 'dev_disabled',
       currentVersion: this.currentVersion,
       availableVersion: null,
+      releaseNotes: null,
+      releaseUrl: GITHUB_RELEASES_LATEST_URL,
+      checksumHint: 'Windows 安装包校验：可通过 latest.yml 与 SHA256/SHA512 核验完整性',
       message:
         app.isPackaged && process.platform === 'win32'
           ? '就绪（仅 Windows x64 安装版启用 GitHub Releases 检查）'
@@ -31,11 +39,17 @@ export class AutoUpdateService {
         this.status = { ...this.status, state: 'checking', message: '正在检查新版本…' };
       });
       updater.on('update-available', (info) => {
+        const firstHash = info.files?.[0]?.sha512;
         this.status = {
           ...this.status,
           state: 'available',
           availableVersion: info.version,
-          message: `发现新版本 v${info.version}，可前往下载更新。`
+          releaseNotes: normalizeReleaseNotesSummary(info.releaseNotes),
+          releaseUrl: buildGitHubReleaseTagUrl(info.version),
+          checksumHint: firstHash
+            ? `SHA512 摘要：${String(firstHash).slice(0, 24)}…（以 latest.yml 为准）`
+            : '请核对 GitHub Release 附带的 latest.yml 与安装包校验值',
+          message: `发现新版本 v${info.version}，可查看更新摘要或前往下载。`
         };
       });
       updater.on('update-not-available', () => {
@@ -43,14 +57,22 @@ export class AutoUpdateService {
           ...this.status,
           state: 'up_to_date',
           availableVersion: null,
+          releaseNotes: null,
+          releaseUrl: buildGitHubReleaseTagUrl(this.currentVersion),
           message: `当前已是最新版本 v${this.currentVersion}`
         };
       });
       updater.on('update-downloaded', (info) => {
+        const firstHash = info.files?.[0]?.sha512;
         this.status = {
           ...this.status,
           state: 'downloaded',
           availableVersion: info.version,
+          releaseNotes: normalizeReleaseNotesSummary(info.releaseNotes) ?? this.status.releaseNotes,
+          releaseUrl: buildGitHubReleaseTagUrl(info.version),
+          checksumHint: firstHash
+            ? `SHA512 校验通过：${String(firstHash).slice(0, 24)}…`
+            : this.status.checksumHint,
           message: `v${info.version} 已下载就绪，重启后完成安装。`
         };
       });
@@ -58,7 +80,8 @@ export class AutoUpdateService {
         this.status = {
           ...this.status,
           state: 'error',
-          message: `检查更新失败：${err instanceof Error ? err.message : String(err)}`
+          releaseUrl: GITHUB_RELEASES_LATEST_URL,
+          message: `检查更新失败：${err instanceof Error ? err.message : String(err)}（如遇未签名或网络限制，可手动前往 GitHub Release 下载）`
         };
       });
       this.initialized = true;

@@ -491,7 +491,21 @@ export function auditBookConsistency(
     chapterTexts: input.chapterTexts,
     povMode: input.povMode
   });
-  issues.push(...extendedIssues);
+  const chapterByIndex = new Map(input.chapters.map((ch) => [ch.chapterIndex, ch]));
+  for (const issue of extendedIssues) {
+    if (!issue.chapterId && issue.chapterIndex !== undefined) {
+      const target = chapterByIndex.get(issue.chapterIndex);
+      if (target) {
+        issues.push({
+          ...issue,
+          chapterId: target.id,
+          volumeId: issue.volumeId ?? target.volumeId
+        });
+        continue;
+      }
+    }
+    issues.push(issue);
+  }
 
   const severityRank = { critical: 0, warning: 1, info: 2 } as const;
   issues.sort((a, b) => {

@@ -1207,6 +1207,9 @@ export interface AppUpdateStatus {
   currentVersion: string;
   availableVersion: string | null;
   message: string;
+  releaseNotes?: string | null;
+  releaseUrl?: string | null;
+  checksumHint?: string | null;
 }
 
 export interface OffPeakScheduleStatus {
