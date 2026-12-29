@@ -489,7 +489,7 @@ export function EcoSyncAndCostPanel() {
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2 font-medium">
             <ArrowDownCircle size={13} />
-            <span>Windows 客户端更新（v{updateStatus?.currentVersion ?? '0.7.0'}）</span>
+            <span>Windows 客户端更新（v{updateStatus?.currentVersion ?? '0.8.0'}）</span>
             <Badge
               tone={
                 updateStatus?.state === 'available' || updateStatus?.state === 'downloaded'

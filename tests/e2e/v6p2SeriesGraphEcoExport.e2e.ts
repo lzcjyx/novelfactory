@@ -94,7 +94,7 @@ test.describe('V6 P2: Series Universe, Force Graph, Eco/Sync Panel & PDF/OPML Ex
       );
       expect(overflowFactory).toBe(false);
       await window.getByTestId('eco-sync-cost-panel').scrollIntoViewIfNeeded();
-      await expect(window.getByTestId('windows-updater-card')).toContainText('v0.7.0');
+      await expect(window.getByTestId('windows-updater-card')).toContainText('v0.8.0');
       await window.screenshot({ path: resolve(SCREENSHOT_DIR, 'v6p2-eco-sync-1080.png') });
 
       // Export Modal PDF & OPML options + AI cover fallback
