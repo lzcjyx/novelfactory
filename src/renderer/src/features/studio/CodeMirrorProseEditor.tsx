@@ -32,6 +32,16 @@ export interface CmSelectionInfo {
   rect: { top: number; left: number };
 }
 
+export interface CmQuickFixInfo {
+  kind: 'critic' | 'banned';
+  start: number;
+  end: number;
+  quote: string;
+  instruction: string;
+}
+
+const quickFixHandlerMap = new WeakMap<EditorView, (info: CmQuickFixInfo) => void>();
+
 export interface CodeMirrorProseEditorHandle {
   focus(): void;
   setSelectionAndScroll(start: number, end: number): void;
@@ -221,6 +231,31 @@ const nfHoverTooltip = hoverTooltip((view, pos) => {
   const cfg = view.state.field(highlightConfigField);
   const text = view.state.doc.toString();
 
+  const buildFixDom = (
+    message: string,
+    info: CmQuickFixInfo
+  ): HTMLElement => {
+    const dom = document.createElement('div');
+    dom.className = 'cm-nf-tooltip';
+    const msgEl = document.createElement('div');
+    msgEl.textContent = message;
+    dom.appendChild(msgEl);
+    if (quickFixHandlerMap.has(view)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cm-nf-tooltip-fix-btn';
+      btn.setAttribute('data-testid', 'cm6-tooltip-quickfix-btn');
+      btn.textContent = '一键定向修补';
+      btn.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        quickFixHandlerMap.get(view)?.(info);
+      });
+      dom.appendChild(btn);
+    }
+    return dom;
+  };
+
   for (const issue of cfg.critic) {
     const q = issue.quote.trim().replace(/^[“「『"']|[”」』"']$/g, '').trim();
     if (q.length < 2) continue;
@@ -230,12 +265,15 @@ const nfHoverTooltip = hoverTooltip((view, pos) => {
         pos: start,
         end: start + q.length,
         above: true,
-        create: () => {
-          const dom = document.createElement('div');
-          dom.className = 'cm-nf-tooltip';
-          dom.textContent = issue.message;
-          return { dom };
-        }
+        create: () => ({
+          dom: buildFixDom(issue.message, {
+            kind: 'critic',
+            start,
+            end: start + q.length,
+            quote: q,
+            instruction: issue.message.replace(/\n+/g, '；')
+          })
+        })
       };
     }
   }
@@ -249,12 +287,15 @@ const nfHoverTooltip = hoverTooltip((view, pos) => {
           pos: start,
           end: start + clean.length,
           above: true,
-          create: () => {
-            const dom = document.createElement('div');
-            dom.className = 'cm-nf-tooltip';
-            dom.textContent = `禁词 / AI 套话命中：「${clean}」`;
-            return { dom };
-          }
+          create: () => ({
+            dom: buildFixDom(`禁词 / AI 套话命中：「${clean}」`, {
+              kind: 'banned',
+              start,
+              end: start + clean.length,
+              quote: clean,
+              instruction: `去除套话「${clean}」，改为具体动作或感官细节。`
+            })
+          })
         };
       }
     }
@@ -371,6 +412,18 @@ function buildEditorTheme(fontClass: 'serif' | 'sans', fontSize: number) {
       lineHeight: '1.5',
       maxWidth: '300px',
       whiteSpace: 'pre-wrap'
+    },
+    '.cm-nf-tooltip-fix-btn': {
+      display: 'inline-block',
+      marginTop: '6px',
+      padding: '2px 8px',
+      fontSize: '11px',
+      fontWeight: '500',
+      borderRadius: '4px',
+      border: '1px solid var(--accent-border)',
+      backgroundColor: 'var(--accent)',
+      color: 'var(--accent-ink)',
+      cursor: 'pointer'
     }
   });
 }
@@ -388,6 +441,7 @@ export interface CodeMirrorProseEditorProps {
   onChange: (nextValue: string) => void;
   onSelectionChange?: (sel: CmSelectionInfo | null) => void;
   onRequestGhostText?: () => void;
+  onQuickFix?: (info: CmQuickFixInfo) => void;
 }
 
 export const CodeMirrorProseEditor = forwardRef<
@@ -406,7 +460,8 @@ export const CodeMirrorProseEditor = forwardRef<
     codexEntities = [],
     onChange,
     onSelectionChange,
-    onRequestGhostText
+    onRequestGhostText,
+    onQuickFix
   },
   ref
 ) {
@@ -417,12 +472,14 @@ export const CodeMirrorProseEditor = forwardRef<
   const onChangeRef = useRef(onChange);
   const onSelectionRef = useRef(onSelectionChange);
   const onGhostRef = useRef(onRequestGhostText);
+  const onQuickFixRef = useRef(onQuickFix);
   const typewriterRef = useRef(typewriterMode);
   const applyingExternalRef = useRef(false);
 
   onChangeRef.current = onChange;
   onSelectionRef.current = onSelectionChange;
   onGhostRef.current = onRequestGhostText;
+  onQuickFixRef.current = onQuickFix;
   typewriterRef.current = typewriterMode;
 
   useImperativeHandle(ref, () => ({
@@ -556,8 +613,12 @@ export const CodeMirrorProseEditor = forwardRef<
 
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
+    quickFixHandlerMap.set(view, (info) => {
+      onQuickFixRef.current?.(info);
+    });
 
     return () => {
+      quickFixHandlerMap.delete(view);
       view.destroy();
       viewRef.current = null;
     };

@@ -1599,6 +1599,38 @@ export const UpdateCharacterRelationshipInputSchema = z.object({
   attitudeScore: z.number().int().min(-100).max(100)
 });
 
+export const ImportCharacterCharxInputSchema = z.object({
+  bookId: z.string().min(1),
+  base64: z.string().min(1).max(48_000_000),
+  unlockedChapterIndex: z.number().int().min(0).optional()
+});
+
+export const ExportCharacterCharxInputSchema = z.object({
+  bookId: z.string().min(1),
+  characterId: z.string().min(1),
+  includeWorldBook: z.boolean().optional()
+});
+
+export const SetCharacterAvatarInputSchema = z.object({
+  bookId: z.string().min(1),
+  characterId: z.string().min(1),
+  pngBase64: z.string().min(1).max(14_000_000)
+});
+
+export const AsymmetricBeliefSchema = z.object({
+  topic: z.string().trim().min(1).max(80),
+  beliefState: z.enum(['knows', 'unaware', 'false_belief']),
+  note: z.string().trim().max(300)
+});
+
+export const UpdateCharacterSnapshotMetaInputSchema = z.object({
+  bookId: z.string().min(1),
+  characterId: z.string().min(1),
+  effectiveChapterIndex: z.number().int().min(0),
+  permanentTraits: z.array(z.string().trim().min(1).max(80)).max(40),
+  asymmetricBeliefs: z.array(AsymmetricBeliefSchema).max(40)
+});
+
 export const SelectArchivePathInputSchema = z
   .object({
     title: z.string().trim().max(120).optional(),

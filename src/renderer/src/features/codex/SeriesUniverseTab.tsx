@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Globe, Link2, Plus, RefreshCw, Trash2, Unlink } from 'lucide-react';
 import type { BookIndexRecord, SeriesWithBooks } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
+import { SeriesTimelineEditor } from './SeriesTimelineEditor';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
@@ -267,6 +268,8 @@ export function SeriesUniverseTab() {
                   关联作品
                 </button>
               </div>
+
+              <SeriesTimelineEditor series={s} books={books} onSaved={loadAll} />
             </div>
           ))}
         </div>

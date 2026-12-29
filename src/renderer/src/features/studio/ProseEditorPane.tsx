@@ -1270,6 +1270,20 @@ export function ProseEditorPane() {
                     });
                   }}
                   onRequestGhostText={() => void handleRequestGhostText()}
+                  onQuickFix={(info) => {
+                    cmRef.current?.setSelectionAndScroll(info.start, info.end);
+                    setSelection({
+                      start: info.start,
+                      end: info.end,
+                      text: info.quote,
+                      anchor: { top: 64, left: 24 }
+                    });
+                    setRewriteMode(info.kind === 'banned' ? 'polish' : 'rewrite');
+                    setRewriteInstruction(info.instruction);
+                    setRewriteResult(null);
+                    setRewriteMeta(null);
+                    setRewritePopoverOpen(true);
+                  }}
                 />
               ) : (
                 <textarea

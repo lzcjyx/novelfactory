@@ -37,8 +37,10 @@ import {
 import {
   charaCardV2ToInternal,
   exportBookManuscript,
+  exportCharacterToCharx,
   exportCharacterV2ToPng,
   importCharaCardV2PngToBook,
+  importCharxToBook,
   internalToCharaCardV2,
   parseCharaCardV2Json
 } from '@main/infra/formats';
@@ -2249,8 +2251,114 @@ export class BookWorkspaceManager {
       relationshipsJson: JSON.stringify(rels),
       knownSecretsJson: existing?.knownSecretsJson ?? '[]',
       asymmetricBeliefsJson: existing?.asymmetricBeliefsJson ?? '[]',
+      permanentTraitsJson: existing?.permanentTraitsJson ?? '[]',
       isAlive: existing?.isAlive ?? true,
       sourceChapterId: existing?.sourceChapterId ?? null
+    });
+  }
+
+  importCharacterCharx(input: {
+    bookId: string;
+    base64: string;
+    unlockedChapterIndex?: number;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    const bytes = Buffer.from(input.base64, 'base64');
+    return importCharxToBook(ctx.repo, bytes, {
+      unlockedChapterIndex: input.unlockedChapterIndex
+    });
+  }
+
+  exportCharacterCharx(input: {
+    bookId: string;
+    characterId: string;
+    includeWorldBook?: boolean;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    const character = ctx.repo.getCharacter(input.characterId);
+    if (!character) {
+      throw new PipelineStateError(`Character "${input.characterId}" not found.`);
+    }
+    const loreEntries = ctx.repo.listLoreEntriesByCharacter(character.id);
+    const out = exportCharacterToCharx({
+      character,
+      loreEntries,
+      includeWorldBook: input.includeWorldBook ?? true
+    });
+    return {
+      base64: out.buffer.toString('base64'),
+      suggestedFileName: out.suggestedFileName,
+      byteLength: out.buffer.byteLength
+    };
+  }
+
+  setCharacterAvatar(input: {
+    bookId: string;
+    characterId: string;
+    pngBase64: string;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    const existing = ctx.repo.getCharacter(input.characterId);
+    if (!existing) {
+      throw new PipelineStateError(`Character "${input.characterId}" not found.`);
+    }
+    const buf = Buffer.from(input.pngBase64, 'base64');
+    const isPng =
+      buf.byteLength >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a;
+    if (!isPng) {
+      throw new PipelineStateError('头像必须是有效的 PNG 图片字节流。');
+    }
+    return ctx.repo.upsertCharacter({
+      ...existing,
+      avatarPng: new Uint8Array(buf)
+    });
+  }
+
+  updateCharacterSnapshotMeta(input: {
+    bookId: string;
+    characterId: string;
+    effectiveChapterIndex: number;
+    permanentTraits: string[];
+    asymmetricBeliefs: Array<{
+      topic: string;
+      beliefState: 'knows' | 'unaware' | 'false_belief';
+      note: string;
+    }>;
+  }) {
+    const ctx = this.ensureOpened(input.bookId);
+    const existingChar = ctx.repo.getCharacter(input.characterId);
+    if (!existingChar) {
+      throw new PipelineStateError(`Character "${input.characterId}" not found.`);
+    }
+    const chIdx = Math.max(0, input.effectiveChapterIndex);
+    const allSnaps = ctx.repo.listCharacterSnapshots(input.characterId);
+    const exact = allSnaps.find((s) => s.effectiveChapterIndex === chIdx);
+    const fallback = allSnaps
+      .filter((s) => s.effectiveChapterIndex <= chIdx)
+      .sort((a, b) => b.effectiveChapterIndex - a.effectiveChapterIndex)[0];
+    const base = exact ?? fallback;
+    return ctx.repo.upsertCharacterSnapshot({
+      id: exact?.id ?? `snap-${randomUUID().slice(0, 12)}`,
+      characterId: input.characterId,
+      effectiveChapterIndex: chIdx,
+      location: base?.location ?? '',
+      powerRealm: base?.powerRealm ?? '',
+      physicalMentalStatus: base?.physicalMentalStatus ?? '',
+      inventoryJson: base?.inventoryJson ?? '[]',
+      relationshipsJson: base?.relationshipsJson ?? '[]',
+      knownSecretsJson: base?.knownSecretsJson ?? '[]',
+      permanentTraitsJson: JSON.stringify(input.permanentTraits),
+      asymmetricBeliefsJson: JSON.stringify(input.asymmetricBeliefs),
+      isAlive: base?.isAlive ?? true,
+      sourceChapterId: exact?.sourceChapterId ?? null
     });
   }
 

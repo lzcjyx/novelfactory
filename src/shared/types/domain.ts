@@ -2083,6 +2083,30 @@ export type NovelFactoryApi = {
     attitudeScore: number;
   }) => Promise<CharacterSnapshotRecord>;
 
+  // V7 P0 Batch 1: CharX UI, Character avatar PNG & traits/beliefs snapshot CRUD
+  importCharacterCharx: (input: {
+    bookId: string;
+    base64: string;
+    unlockedChapterIndex?: number;
+  }) => Promise<{ character: CharacterRecord; importedLoreCount: number; hasAvatar: boolean }>;
+  exportCharacterCharx: (input: {
+    bookId: string;
+    characterId: string;
+    includeWorldBook?: boolean;
+  }) => Promise<{ base64: string; suggestedFileName: string; byteLength: number }>;
+  setCharacterAvatar: (input: {
+    bookId: string;
+    characterId: string;
+    pngBase64: string;
+  }) => Promise<CharacterRecord>;
+  updateCharacterSnapshotMeta: (input: {
+    bookId: string;
+    characterId: string;
+    effectiveChapterIndex: number;
+    permanentTraits: string[];
+    asymmetricBeliefs: AsymmetricBelief[];
+  }) => Promise<CharacterSnapshotRecord>;
+
   // V6 P3: Windows auto-updater (electron-updater)
   getUpdateStatus: () => Promise<AppUpdateStatus>;
   checkForUpdates: () => Promise<AppUpdateStatus>;

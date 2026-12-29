@@ -15,6 +15,10 @@ import {
 import type { CharacterSnapshotRecord, RoleTier } from '@shared/types/domain';
 import { Badge, RoleTierBadge } from '@renderer/components/Badge';
 import {
+  CharacterAvatarPortraitBar,
+  CharacterTraitsBeliefsEditor
+} from './CharacterStateAndAvatarPanel';
+import {
   triggerBase64Download,
   triggerTextDownload,
   uint8ArrayToBase64
@@ -287,7 +291,17 @@ export function CharacterCardsTab() {
     setIsBusy(true);
     try {
       const lower = file.name.toLowerCase();
-      if (lower.endsWith('.png')) {
+      if (lower.endsWith('.charx')) {
+        const buffer = await file.arrayBuffer();
+        const base64 = uint8ArrayToBase64(new Uint8Array(buffer));
+        const res = await getApi().importCharacterCharx({ bookId, base64 });
+        await refreshActiveBook();
+        selectCharacter(res.character.id);
+        pushToast(
+          'ok',
+          `已导入 CharX 角色卡${formatCornerQuotedTitle(res.character.name)}（同步 ${res.importedLoreCount} 条私有世界书${res.hasAvatar ? ' · 含头像' : ''}）`
+        );
+      } else if (lower.endsWith('.png')) {
         const buffer = await file.arrayBuffer();
         const pngBase64 = uint8ArrayToBase64(new Uint8Array(buffer));
         const res = await getApi().importCharacterV2Png({ bookId, pngBase64 });
@@ -316,7 +330,7 @@ export function CharacterCardsTab() {
           `已导入 ${isV3 ? 'CCv3' : 'V2'} JSON 角色卡${formatCornerQuotedTitle(res.character.name)}（同步 ${res.importedLoreCount} 条私有世界书）`
         );
       } else {
-        pushToast('warn', '仅支持导入 SillyTavern V2 .png 或 .json 角色卡文件');
+        pushToast('warn', '仅支持导入 SillyTavern .png / .json / .charx 角色卡文件');
       }
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
@@ -326,12 +340,20 @@ export function CharacterCardsTab() {
     }
   };
 
-  const handleExport = async (kind: 'png' | 'json' | 'v3') => {
+  const handleExport = async (kind: 'png' | 'json' | 'v3' | 'charx') => {
     if (!activeChar) return;
     setIsBusy(true);
     try {
       const asOfChapterIndex = subTab === 'timeline' ? sliderChapter + 1 : undefined;
-      if (kind === 'png') {
+      if (kind === 'charx') {
+        const res = await getApi().exportCharacterCharx({
+          bookId,
+          characterId: activeChar.id,
+          includeWorldBook: true
+        });
+        triggerBase64Download(res.base64, res.suggestedFileName, 'application/zip');
+        pushToast('ok', `已导出${formatCornerQuotedTitle(activeChar.name)} CharX (.charx) 归档`);
+      } else if (kind === 'png') {
         const res = await getApi().exportCharacterV2Png({
           bookId,
           characterId: activeChar.id,
@@ -387,14 +409,14 @@ export function CharacterCardsTab() {
           data-testid="chara-card-dropzone"
         >
           <Upload size={15} className="mx-auto mb-1" style={{ color: 'var(--text-muted)' }} />
-          <p className="text-[12px] font-medium">拖入 V2 PNG / JSON</p>
+          <p className="text-[12px] font-medium">拖入 V2/V3 PNG / JSON / CharX</p>
           <p className="mt-0.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
             自动解析 tEXt(chara) 与私有词条
           </p>
           <input
             ref={fileInputRef}
             type="file"
-            accept=".png,.json"
+            accept=".png,.json,.charx"
             data-testid="chara-card-file-input"
             className="sr-only"
             onChange={(e) => {
@@ -561,6 +583,16 @@ export function CharacterCardsTab() {
               <button
                 type="button"
                 disabled={isBusy}
+                onClick={() => void handleExport('charx')}
+                data-testid="export-char-charx-btn"
+                className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+              >
+                <Package size={11} />
+                CharX
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
                 onClick={() => void handleExport('png')}
                 data-testid="export-char-png-btn"
                 className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
@@ -641,6 +673,13 @@ export function CharacterCardsTab() {
         <div className="flex-1 overflow-y-auto">
           {subTab === 'static' ? (
             <div className="space-y-4">
+              {activeChar && (
+                <CharacterAvatarPortraitBar
+                  bookId={bookId}
+                  character={activeChar}
+                  onUpdated={refreshActiveBook}
+                />
+              )}
               <div className="grid gap-3 md:grid-cols-3">
                 <div className="space-y-1">
                   <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
@@ -772,8 +811,8 @@ export function CharacterCardsTab() {
               </div>
 
               {!effectiveSnapshot ? (
-                <p className="py-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  截至第 {sliderChapter} 章暂无动态状态快照。章节流水线抽取后会自动写入版本化快照。
+                <p className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                  截至第 {sliderChapter} 章暂无动态状态快照。可在下方手动登记持久伤残或非对称认知创建快照。
                 </p>
               ) : (
                 <div className="space-y-5">
@@ -909,6 +948,28 @@ export function CharacterCardsTab() {
                     </div>
                   </div>
                 </div>
+              )}
+
+              {activeChar && (
+                <CharacterTraitsBeliefsEditor
+                  bookId={bookId}
+                  characterId={activeChar.id}
+                  chapterIndex={sliderChapter}
+                  snapshot={effectiveSnapshot}
+                  onSaved={(updated) => {
+                    setSnapshots((prev) => {
+                      const idx = prev.findIndex((s) => s.id === updated.id);
+                      if (idx >= 0) {
+                        const next = [...prev];
+                        next[idx] = updated;
+                        return next;
+                      }
+                      return [...prev, updated].sort(
+                        (a, b) => a.effectiveChapterIndex - b.effectiveChapterIndex
+                      );
+                    });
+                  }}
+                />
               )}
             </div>
           )}

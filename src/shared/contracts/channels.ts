@@ -174,6 +174,10 @@ export const IPC_CHANNELS = {
   WEBDAV_LIST_FILES: 'webdav:listFiles',
   IMAGE_GEN_ASSET: 'imagegen:generateAsset',
   CHARACTER_SNAPSHOT_UPDATE_REL: 'character:updateRelationship',
+  CHARACTER_IMPORT_CHARX: 'character:importCharx',
+  CHARACTER_EXPORT_CHARX: 'character:exportCharx',
+  CHARACTER_SET_AVATAR: 'character:setAvatar',
+  CHARACTER_SNAPSHOT_UPDATE_META: 'character:updateSnapshotMeta',
   UPDATE_GET_STATUS: 'update:getStatus',
   UPDATE_CHECK: 'update:check',
   UPDATE_INSTALL: 'update:install'

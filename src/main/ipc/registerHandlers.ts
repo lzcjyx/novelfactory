@@ -110,9 +110,13 @@ import {
   SeriesIdInputSchema,
   SeriesLinkBookInputSchema,
   SeriesSyncEntitiesInputSchema,
+  ExportCharacterCharxInputSchema,
+  ImportCharacterCharxInputSchema,
   SeriesUnlinkBookInputSchema,
   SeriesUpsertInputSchema,
+  SetCharacterAvatarInputSchema,
   UpdateCharacterRelationshipInputSchema,
+  UpdateCharacterSnapshotMetaInputSchema,
   WebDavSaveConfigInputSchema,
   WebDavUploadBookInputSchema,
   WorkshopChatSendInputSchema,
@@ -1217,6 +1221,22 @@ export function registerIpcHandlers(services: IpcServices): void {
   handleSafe(IPC_CHANNELS.CHARACTER_SNAPSHOT_UPDATE_REL, (payload) => {
     const input = UpdateCharacterRelationshipInputSchema.parse(payload);
     return requireWorkspace().updateCharacterRelationship(input);
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_IMPORT_CHARX, (payload) => {
+    const input = ImportCharacterCharxInputSchema.parse(payload);
+    return requireWorkspace().importCharacterCharx(input);
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_EXPORT_CHARX, (payload) => {
+    const input = ExportCharacterCharxInputSchema.parse(payload);
+    return requireWorkspace().exportCharacterCharx(input);
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_SET_AVATAR, (payload) => {
+    const input = SetCharacterAvatarInputSchema.parse(payload);
+    return requireWorkspace().setCharacterAvatar(input);
+  });
+  handleSafe(IPC_CHANNELS.CHARACTER_SNAPSHOT_UPDATE_META, (payload) => {
+    const input = UpdateCharacterSnapshotMetaInputSchema.parse(payload);
+    return requireWorkspace().updateCharacterSnapshotMeta(input);
   });
   handleSafe(IPC_CHANNELS.UPDATE_GET_STATUS, () => {
     if (!services.autoUpdateService) {
