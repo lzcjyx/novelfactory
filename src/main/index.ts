@@ -138,11 +138,12 @@ app.whenReady().then(async () => {
     onVectorIndexProgress: broadcastVectorProgress
   });
 
+  const runtimeInfo = new ElectronRuntimeInfoAdapter();
   const healthService = new HealthService({
     clock,
-    runtime: new ElectronRuntimeInfoAdapter()
+    runtime: runtimeInfo
   });
-  const autoUpdateService = new AutoUpdateService();
+  const autoUpdateService = new AutoUpdateService(runtimeInfo.getAppMeta().version);
 
   registerIpcHandlers({
     healthService,

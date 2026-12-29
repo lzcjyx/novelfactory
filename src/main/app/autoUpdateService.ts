@@ -2,17 +2,23 @@ import { app } from 'electron';
 import type { AppUpdateStatus } from '@shared/types/domain';
 
 export class AutoUpdateService {
-  private status: AppUpdateStatus = {
-    state: app.isPackaged && process.platform === 'win32' ? 'idle' : 'dev_disabled',
-    currentVersion: app.getVersion(),
-    availableVersion: null,
-    message:
-      app.isPackaged && process.platform === 'win32'
-        ? '就绪（仅 Windows x64 安装版启用 GitHub Releases 检查）'
-        : '开发/未打包模式已禁用自动更新检查'
-  };
+  private readonly currentVersion: string;
+  private status: AppUpdateStatus;
   private initialized = false;
   private updaterRef: typeof import('electron-updater').autoUpdater | null = null;
+
+  constructor(currentVersion?: string) {
+    this.currentVersion = currentVersion ?? app.getVersion();
+    this.status = {
+      state: app.isPackaged && process.platform === 'win32' ? 'idle' : 'dev_disabled',
+      currentVersion: this.currentVersion,
+      availableVersion: null,
+      message:
+        app.isPackaged && process.platform === 'win32'
+          ? '就绪（仅 Windows x64 安装版启用 GitHub Releases 检查）'
+          : '开发/未打包模式已禁用自动更新检查'
+    };
+  }
 
   private async ensureUpdater() {
     if (this.updaterRef) return this.updaterRef;
@@ -37,7 +43,7 @@ export class AutoUpdateService {
           ...this.status,
           state: 'up_to_date',
           availableVersion: null,
-          message: `当前已是最新版本 v${app.getVersion()}`
+          message: `当前已是最新版本 v${this.currentVersion}`
         };
       });
       updater.on('update-downloaded', (info) => {
