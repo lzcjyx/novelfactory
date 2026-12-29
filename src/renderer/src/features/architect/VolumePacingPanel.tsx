@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, RefreshCw } from 'lucide-react';
 import type { VolumePacingReport } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
@@ -27,6 +27,18 @@ export function VolumePacingPanel({
   const setActiveView = useAppStore((s) => s.setActiveView);
   const selectChapter = useWorkspaceStore((s) => s.selectChapter);
   const selectVolume = useWorkspaceStore((s) => s.selectVolume);
+  const allChapters = useWorkspaceStore((s) => s.bookState?.chapters);
+  const povMode = useWorkspaceStore((s) => s.bookState?.book.povMode ?? 'third_limited');
+  const chapterMetaById = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof allChapters>[number]>();
+    if (!allChapters) return map;
+    for (const c of allChapters) {
+      if (c.volumeId === volumeId) {
+        map.set(c.id, c);
+      }
+    }
+    return map;
+  }, [allChapters, volumeId]);
   const chaptersVersionKey = useWorkspaceStore(
     (s) =>
       `${s.bookState?.chapters.length ?? 0}:${s.bookState?.foreshadowing.length ?? 0}:${
@@ -575,6 +587,54 @@ export function VolumePacingPanel({
                         }}
                       >
                         {total > 0 ? total : '·'}
+                      </span>
+                    </td>
+                  );
+                })}
+              </tr>
+              <tr>
+                <td className="py-1 pr-2 font-medium" style={{ color: 'var(--text-secondary)' }}>角色</td>
+                {pts.map((p) => {
+                  const ch = chapterMetaById.get(p.chapterId);
+                  let names: string[] = [];
+                  try {
+                    const parsed = JSON.parse(ch?.featuredCharactersJson ?? '[]');
+                    if (Array.isArray(parsed)) names = parsed.filter((s): s is string => typeof s === 'string');
+                  } catch {
+                    names = [];
+                  }
+                  return (
+                    <td key={p.chapterId} className="px-0.5 py-1 text-center font-mono-data">
+                      <span
+                        title={names.length > 0 ? `出场：${names.join('、')}` : '未登记出场角色'}
+                        className="inline-flex h-4 w-5 items-center justify-center rounded-sm text-[9px]"
+                        style={{
+                          background: names.length > 0 ? 'var(--status-info-soft, var(--bg-surface-active))' : 'var(--bg-surface-active)',
+                          color: names.length > 0 ? 'var(--status-info)' : 'var(--text-muted)'
+                        }}
+                      >
+                        {names.length > 0 ? names.length : '·'}
+                      </span>
+                    </td>
+                  );
+                })}
+              </tr>
+              <tr>
+                <td className="py-1 pr-2 font-medium" style={{ color: 'var(--text-secondary)' }}>视角</td>
+                {pts.map((p) => {
+                  const povShort =
+                    povMode === 'first_person' ? '一' : povMode === 'third_omniscient' ? '全' : '限';
+                  return (
+                    <td key={p.chapterId} className="px-0.5 py-1 text-center">
+                      <span
+                        title={`视角模式：${povMode}`}
+                        className="inline-flex h-4 w-5 items-center justify-center rounded-sm text-[9px]"
+                        style={{
+                          background: 'var(--bg-surface-active)',
+                          color: 'var(--text-secondary)'
+                        }}
+                      >
+                        {povShort}
                       </span>
                     </td>
                   );

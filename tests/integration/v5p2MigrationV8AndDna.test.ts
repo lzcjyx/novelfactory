@@ -50,8 +50,8 @@ describe('V5 P2: Migration v8/v3 & Narrative DNA persistence/mounting', () => {
       });
 
       const applied = runSqliteMigrations(db, BOOK_MIGRATIONS);
-      expect(applied.map((m) => m.version)).toEqual([8]);
-      expect(getSchemaVersion(db)).toBe(8);
+      expect(applied.map((m) => m.version)).toContain(8);
+      expect(getSchemaVersion(db)).toBe(BOOK_MIGRATIONS.length);
 
       const snap = repo.upsertCharacterSnapshot({
         id: 's1',

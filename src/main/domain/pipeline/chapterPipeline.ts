@@ -410,6 +410,7 @@ export class ChapterPipeline {
               `${chapter.title}\n${chapter.outlineBrief}\n${JSON.stringify(beats)}`
             ),
             totalInputBudgetTokens: inputBudgetTokens,
+            persistLoreActivationState: true,
             abortSignal: input.abortSignal
           });
 
@@ -452,6 +453,7 @@ export class ChapterPipeline {
             `${chapter.title}\n${chapter.outlineBrief}\n${JSON.stringify(beats)}`
           ),
           totalInputBudgetTokens: inputBudgetTokens,
+          persistLoreActivationState: true,
           abortSignal: input.abortSignal
         });
       }
@@ -596,6 +598,7 @@ export class ChapterPipeline {
             `${chapter.title}\n${chapter.outlineBrief}\n${JSON.stringify(beats)}`
           ),
           totalInputBudgetTokens: inputBudgetTokens,
+          persistLoreActivationState: true,
           abortSignal: input.abortSignal
         });
       }

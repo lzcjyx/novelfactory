@@ -423,23 +423,41 @@ export class RollingReplanner {
           .listReplanProposals()
           .filter((p) => p.id !== proposal.id && p.status === 'pending');
         for (const otherProp of otherProposals) {
-          const otherItems = parseProposalItems(otherProp.itemsJson);
+          const rawOtherItems = parseProposalItems(otherProp.itemsJson);
           let propChanged = false;
-          for (const oi of otherItems) {
+          const nextOtherItems: ReplanProposalItem[] = [];
+          for (const oi of rawOtherItems) {
+            if (
+              delta === -1 &&
+              removedChapterIndex !== undefined &&
+              oi.chapterIndex === removedChapterIndex
+            ) {
+              propChanged = true;
+              continue;
+            }
             if (oi.chapterIndex > afterChapterIndex) {
               oi.chapterIndex += delta;
               propChanged = true;
             }
+            nextOtherItems.push(oi);
           }
           if (propChanged) {
-            otherItems.sort((a, b) => a.chapterIndex - b.chapterIndex);
-            const otherRange = computeProposalIndexRange(otherItems);
-            repo.upsertReplanProposal({
-              ...otherProp,
-              startChapterIndex: otherRange.startChapterIndex,
-              endChapterIndex: otherRange.endChapterIndex,
-              itemsJson: JSON.stringify(otherItems)
-            });
+            if (nextOtherItems.length === 0) {
+              repo.upsertReplanProposal({
+                ...otherProp,
+                itemsJson: '[]',
+                status: 'rejected'
+              });
+            } else {
+              nextOtherItems.sort((a, b) => a.chapterIndex - b.chapterIndex);
+              const otherRange = computeProposalIndexRange(nextOtherItems);
+              repo.upsertReplanProposal({
+                ...otherProp,
+                startChapterIndex: otherRange.startChapterIndex,
+                endChapterIndex: otherRange.endChapterIndex,
+                itemsJson: JSON.stringify(nextOtherItems)
+              });
+            }
           }
         }
       };

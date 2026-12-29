@@ -901,8 +901,66 @@ export class StateExtractor {
           inventoryAdd: delta.inventory_add,
           inventoryRemove: delta.inventory_remove,
           relationshipChanges: validRelChanges,
-          newlyLearnedSecrets: delta.newly_learned_secrets
+          newlyLearnedSecrets: delta.newly_learned_secrets,
+          permanentTraitsAdd: delta.permanent_traits_add ?? [],
+          asymmetricBeliefs: (delta.asymmetric_beliefs ?? []).map((b) => ({
+            topic: b.topic,
+            beliefState: b.belief_state,
+            note: b.note
+          })),
+          uniqueItemTransfers: (delta.unique_item_transfers ?? []).map((t) => ({
+            itemName: t.item_name,
+            action: t.action,
+            description: t.description
+          }))
         });
+
+        // Sync unique_items ledger when Extractor detects unique-item transfers
+        if (
+          input.repo.listUniqueItems &&
+          input.repo.upsertUniqueItem &&
+          delta.unique_item_transfers &&
+          delta.unique_item_transfers.length > 0
+        ) {
+          const existingItems = input.repo.listUniqueItems();
+          for (const transfer of delta.unique_item_transfers) {
+            const cleanName = transfer.item_name.trim();
+            if (!cleanName) continue;
+            const found = existingItems.find((i) => i.name.trim() === cleanName);
+            let history: Array<{ chapterIndex: number; holderId: string | null; action: string }> = [];
+            if (found?.holderHistoryJson) {
+              try {
+                const parsed = JSON.parse(found.holderHistoryJson);
+                if (Array.isArray(parsed)) history = parsed;
+              } catch {
+                history = [];
+              }
+            }
+            const nextHolderId =
+              transfer.action === 'acquire'
+                ? resolvedId
+                : transfer.action === 'lose' && found?.currentHolderId === resolvedId
+                  ? null
+                  : transfer.action === 'transfer'
+                    ? null
+                    : found?.currentHolderId ?? null;
+            history.push({
+              chapterIndex: input.chapter.chapterIndex,
+              holderId: nextHolderId,
+              action: transfer.action
+            });
+            input.repo.upsertUniqueItem({
+              id: found?.id ?? randomUUID(),
+              name: cleanName,
+              description: transfer.description || found?.description || '',
+              isUnique: found?.isUnique ?? true,
+              currentHolderId: nextHolderId,
+              holderHistoryJson: JSON.stringify(history),
+              location: delta.location ?? found?.location ?? '',
+              lastChapterIndex: input.chapter.chapterIndex
+            });
+          }
+        }
       }
 
       const validDeltas = deltaOrder.map((id) => validDeltaByCharId.get(id)!);
@@ -927,7 +985,9 @@ export class StateExtractor {
         storyTimeLabel: extraction.timeline_event.story_time_label || '承接前章',
         location: extraction.timeline_event.location || '',
         eventSummary: extraction.timeline_event.event_summary,
-        participantsJson: JSON.stringify(validParticipants)
+        participantsJson: JSON.stringify(validParticipants),
+        storyDayOffset: extraction.timeline_event.story_day_offset ?? null,
+        timeSlot: extraction.timeline_event.time_slot ?? null
       });
 
       // Foreshadowing updates

@@ -282,7 +282,9 @@ export class LocalMcpServer {
   }
 
   private invokeTool(name: string, args: Record<string, unknown>): unknown {
-    const bookId = this.bookAccess.getBookId();
+    const requestedBookId =
+      typeof args.bookId === 'string' && args.bookId.trim() ? args.bookId.trim() : null;
+    const bookId = requestedBookId ?? this.bookAccess.getBookId();
     if (!bookId) {
       throw new Error('No book is currently open in AI Novel Factory.');
     }

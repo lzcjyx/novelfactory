@@ -15,6 +15,7 @@ import type {
   ForeshadowingStatus,
   GenrePresetId,
   LoreCandidateKind,
+  LoreActivationState,
   LoreCandidateRecord,
   LoreCandidateStatus,
   LoreCategory,
@@ -2777,5 +2778,56 @@ export class BookRepository implements BookRepositoryPort {
     return this.db
       .prepare<[string]>('DELETE FROM unique_items WHERE id = ?')
       .run(itemId).changes;
+  }
+
+  getLoreActivationStateMap(): Record<string, LoreActivationState> {
+    const rows = this.db
+      .prepare<
+        [],
+        {
+          lore_id: string;
+          last_activated_chapter: number;
+          sticky_until_chapter: number | null;
+          cooldown_until_chapter: number | null;
+        }
+      >('SELECT * FROM lore_activation_state')
+      .all();
+    const out: Record<string, LoreActivationState> = {};
+    for (const row of rows) {
+      out[row.lore_id] = {
+        lastActivatedChapter: row.last_activated_chapter,
+        ...(row.sticky_until_chapter !== null
+          ? { stickyUntilChapter: row.sticky_until_chapter }
+          : {}),
+        ...(row.cooldown_until_chapter !== null
+          ? { cooldownUntilChapter: row.cooldown_until_chapter }
+          : {})
+      };
+    }
+    return out;
+  }
+
+  saveLoreActivationStateMap(state: Readonly<Record<string, LoreActivationState>>): void {
+    this.transaction(() => {
+      const stmt = this.db.prepare<
+        [string, number, number | null, number | null]
+      >(
+        `INSERT INTO lore_activation_state (
+          lore_id, last_activated_chapter, sticky_until_chapter, cooldown_until_chapter
+        ) VALUES (?, ?, ?, ?)
+        ON CONFLICT(lore_id) DO UPDATE SET
+          last_activated_chapter = excluded.last_activated_chapter,
+          sticky_until_chapter = excluded.sticky_until_chapter,
+          cooldown_until_chapter = excluded.cooldown_until_chapter`
+      );
+      for (const [loreId, entry] of Object.entries(state)) {
+        stmt.run(
+          loreId,
+          entry.lastActivatedChapter,
+          entry.stickyUntilChapter ?? null,
+          entry.cooldownUntilChapter ?? null
+        );
+      }
+    });
   }
 }

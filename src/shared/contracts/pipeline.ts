@@ -320,6 +320,18 @@ export const RelationshipChangeOutputSchema = z.object({
   reason: z.string().default('')
 });
 
+export const AsymmetricBeliefOutputSchema = z.object({
+  topic: z.string().min(1),
+  belief_state: z.enum(['knows', 'unaware', 'false_belief']),
+  note: z.string().default('')
+});
+
+export const UniqueItemTransferOutputSchema = z.object({
+  item_name: z.string().min(1),
+  action: z.enum(['acquire', 'lose', 'transfer']),
+  description: z.string().default('')
+});
+
 export const CharacterDeltaOutputSchema = z.object({
   character_id: z.string().min(1),
   location: z.string().nullable().optional().default(null),
@@ -329,7 +341,10 @@ export const CharacterDeltaOutputSchema = z.object({
   inventory_add: z.array(z.string().min(1)).default([]),
   inventory_remove: z.array(z.string().min(1)).default([]),
   relationship_changes: z.array(RelationshipChangeOutputSchema).default([]),
-  newly_learned_secrets: z.array(z.string().min(1)).default([])
+  newly_learned_secrets: z.array(z.string().min(1)).default([]),
+  permanent_traits_add: z.array(z.string().min(1)).default([]),
+  asymmetric_beliefs: z.array(AsymmetricBeliefOutputSchema).default([]),
+  unique_item_transfers: z.array(UniqueItemTransferOutputSchema).default([])
 });
 
 export const ForeshadowingUpdateOutputSchema = z.discriminatedUnion('action', [
@@ -357,7 +372,9 @@ export const TimelineEventOutputSchema = z.object({
   story_time_label: z.string().default('承接前章'),
   location: z.string().default(''),
   event_summary: z.string().min(1),
-  participant_character_ids: z.array(z.string().min(1)).default([])
+  participant_character_ids: z.array(z.string().min(1)).default([]),
+  story_day_offset: z.number().int().nullable().optional().default(null),
+  time_slot: z.string().nullable().optional().default(null)
 });
 
 export const NewLoreCandidateSchema = z.object({

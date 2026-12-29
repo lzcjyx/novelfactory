@@ -11,6 +11,7 @@ import type {
   CharacterRecord,
   CharacterSnapshotRecord,
   ForeshadowingRecord,
+  LoreActivationState,
   LoreCandidateRecord,
   LoreCandidateStatus,
   LoreEntryRecord,
@@ -486,6 +487,9 @@ export interface BookRepositoryPort {
     item: Omit<UniqueItemRecord, 'updatedAt'>
   ): UniqueItemRecord;
   deleteUniqueItem?(itemId: string): number;
+
+  getLoreActivationStateMap?(): Record<string, LoreActivationState>;
+  saveLoreActivationStateMap?(state: Readonly<Record<string, LoreActivationState>>): void;
 }
 
 export interface LlmClientPort {

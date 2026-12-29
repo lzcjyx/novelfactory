@@ -360,5 +360,19 @@ export const BOOK_MIGRATIONS: readonly SqliteMigration[] = [
         CREATE INDEX idx_unique_items_holder ON unique_items(current_holder_id);
       `);
     }
+  },
+  {
+    version: 9,
+    name: '009_add_lore_activation_state',
+    up(db) {
+      db.exec(`
+        CREATE TABLE lore_activation_state (
+          lore_id TEXT PRIMARY KEY REFERENCES lore_entries(id) ON DELETE CASCADE,
+          last_activated_chapter INTEGER NOT NULL,
+          sticky_until_chapter INTEGER,
+          cooldown_until_chapter INTEGER
+        );
+      `);
+    }
   }
 ];

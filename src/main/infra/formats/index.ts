@@ -44,6 +44,10 @@ export {
   type CharaCardV3,
   type CharaCardV3Asset
 } from './charaCardV3';
+export {
+  exportCharacterToCharx,
+  importCharxToBook
+} from './charxArchive';
 
 export {
   generateDefaultCoverPng as renderDefaultCoverPng,

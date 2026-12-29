@@ -299,12 +299,21 @@ export function CharacterCardsTab() {
         );
       } else if (lower.endsWith('.json')) {
         const jsonText = await file.text();
-        const res = await getApi().importCharacterV2Json({ bookId, jsonText });
+        let isV3 = false;
+        try {
+          const parsed = JSON.parse(jsonText) as { spec?: unknown };
+          isV3 = parsed?.spec === 'chara_card_v3';
+        } catch {
+          isV3 = false;
+        }
+        const res = isV3
+          ? await getApi().importCharacterV3Json({ bookId, rawJson: jsonText })
+          : await getApi().importCharacterV2Json({ bookId, jsonText });
         await refreshActiveBook();
         selectCharacter(res.character.id);
         pushToast(
           'ok',
-          `已导入 V2 JSON 角色卡${formatCornerQuotedTitle(res.character.name)}（同步 ${res.importedLoreCount} 条私有世界书）`
+          `已导入 ${isV3 ? 'CCv3' : 'V2'} JSON 角色卡${formatCornerQuotedTitle(res.character.name)}（同步 ${res.importedLoreCount} 条私有世界书）`
         );
       } else {
         pushToast('warn', '仅支持导入 SillyTavern V2 .png 或 .json 角色卡文件');
@@ -317,7 +326,7 @@ export function CharacterCardsTab() {
     }
   };
 
-  const handleExport = async (kind: 'png' | 'json') => {
+  const handleExport = async (kind: 'png' | 'json' | 'v3') => {
     if (!activeChar) return;
     setIsBusy(true);
     try {
@@ -329,6 +338,15 @@ export function CharacterCardsTab() {
           asOfChapterIndex
         });
         triggerBase64Download(res.pngBase64, `${activeChar.name}-v2.png`, 'image/png');
+        pushToast('ok', `已导出${formatCornerQuotedTitle(activeChar.name)} V2 PNG 角色卡`);
+      } else if (kind === 'v3') {
+        const res = await getApi().exportCharacterV3Json({
+          bookId,
+          characterId: activeChar.id,
+          includeWorldBook: true
+        });
+        triggerTextDownload(res.json, res.suggestedFileName);
+        pushToast('ok', `已导出${formatCornerQuotedTitle(activeChar.name)} CCv3 JSON 角色卡`);
       } else {
         const res = await getApi().exportCharacterV2Json({
           bookId,
@@ -336,8 +354,8 @@ export function CharacterCardsTab() {
           asOfChapterIndex
         });
         triggerTextDownload(res.jsonText, `${activeChar.name}-v2.json`);
+        pushToast('ok', `已导出${formatCornerQuotedTitle(activeChar.name)} V2 JSON 角色卡`);
       }
-      pushToast('ok', `已导出${formatCornerQuotedTitle(activeChar.name)} V2 ${kind.toUpperCase()} 角色卡`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -529,6 +547,16 @@ export function CharacterCardsTab() {
               >
                 <Download size={11} />
                 导出 JSON
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleExport('v3')}
+                data-testid="export-char-v3-btn"
+                className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+              >
+                <Download size={11} />
+                CCv3 JSON
               </button>
               <button
                 type="button"

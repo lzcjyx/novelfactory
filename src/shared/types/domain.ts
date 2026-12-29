@@ -662,6 +662,8 @@ export interface CharacterDynamicState {
   inventory: string[];
   relationships: CharacterRelationship[];
   knownSecrets: string[];
+  permanentTraits?: string[];
+  asymmetricBeliefs?: AsymmetricBelief[];
   isAlive: boolean;
   sourceChapterId: string | null;
   createdAt: number;
@@ -684,6 +686,13 @@ export interface ChapterCharacterDelta {
   inventoryRemove?: string[];
   relationshipChanges?: RelationshipDeltaInput[];
   newlyLearnedSecrets?: string[];
+  permanentTraitsAdd?: string[];
+  asymmetricBeliefs?: AsymmetricBelief[];
+  uniqueItemTransfers?: Array<{
+    itemName: string;
+    action: 'acquire' | 'lose' | 'transfer';
+    description?: string;
+  }>;
 }
 
 export interface RollbackReport {

@@ -627,6 +627,9 @@ export function buildBeatExpansionPrompt(
 export interface CriticRepairPromptVars {
   povMode: PovMode;
   bannedPhrasesList: string;
+  styleFewShotSamples?: string;
+  p0WorldRules?: string;
+  systemTemplateOverride?: string;
   minWords: number;
   maxWords: number;
   isOverLength?: boolean;
@@ -689,9 +692,12 @@ export function buildCriticRepairPrompt(
 
   return {
     promptId: 'prose_scene_writer_repair',
-    systemPrompt: renderPromptTemplate(P4_SYSTEM, {
-      pov_mode: formatPovLabel(vars.povMode),
-      banned_phrases_list: vars.bannedPhrasesList || '（无）'
+    systemPrompt: buildProseWriterSystemPrompt({
+      povMode: vars.povMode,
+      bannedPhrasesList: vars.bannedPhrasesList,
+      styleFewShotSamples: vars.styleFewShotSamples,
+      p0WorldRules: vars.p0WorldRules,
+      systemTemplateOverride: vars.systemTemplateOverride
     }),
     userPrompt: userParts.join('\n\n')
   };

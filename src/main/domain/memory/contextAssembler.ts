@@ -37,6 +37,7 @@ export interface ContextAssemblyInput {
   recentChapterWindowSize?: number;
   recentArcChunkCount?: number;
   maxRagHits?: number;
+  persistLoreActivationState?: boolean;
   abortSignal?: AbortSignal;
 }
 
@@ -266,13 +267,18 @@ export class ContextAssembler {
       .filter(Boolean)
       .join('\n\n');
 
+    const activationHistory = this.repo.getLoreActivationStateMap?.() ?? undefined;
     const loreMatch = loreMatcher.scan({
       entries: allLore,
       seedText,
       currentChapterIndex: input.chapterIndex,
       characters: allCharacters,
-      maxRecursionDepth: 2
+      maxRecursionDepth: 2,
+      ...(activationHistory ? { activationHistory } : {})
     });
+    if (input.persistLoreActivationState && loreMatch.nextActivationState) {
+      this.repo.saveLoreActivationStateMap?.(loreMatch.nextActivationState);
+    }
 
     const items: ContextManifestItem[] = [];
     const droppedItems: ContextManifestDroppedItem[] = [];

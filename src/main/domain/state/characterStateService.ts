@@ -1,11 +1,35 @@
 import { randomUUID } from 'node:crypto';
 import type { BookRepositoryPort } from '@main/domain/ports';
 import type {
+  AsymmetricBelief,
   ChapterCharacterDelta,
   CharacterDynamicState,
   CharacterRelationship,
   CharacterSnapshotRecord
 } from '@shared/types/domain';
+
+function parseBeliefsJson(raw?: string): AsymmetricBelief[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item): AsymmetricBelief => ({
+        topic: typeof item.topic === 'string' ? item.topic.trim() : '',
+        beliefState:
+          item.beliefState === 'knows' ||
+          item.beliefState === 'unaware' ||
+          item.beliefState === 'false_belief'
+            ? item.beliefState
+            : 'unaware',
+        note: typeof item.note === 'string' ? item.note : ''
+      }))
+      .filter((b) => b.topic.length > 0);
+  } catch {
+    return [];
+  }
+}
 
 function parseStringArrayJson(raw: string): string[] {
   try {
@@ -73,6 +97,8 @@ export function parseCharacterSnapshot(
     inventory: parseStringArrayJson(record.inventoryJson),
     relationships: parseRelationshipsJson(record.relationshipsJson),
     knownSecrets: parseStringArrayJson(record.knownSecretsJson),
+    permanentTraits: parseStringArrayJson(record.permanentTraitsJson ?? '[]'),
+    asymmetricBeliefs: parseBeliefsJson(record.asymmetricBeliefsJson),
     isAlive: record.isAlive,
     sourceChapterId: record.sourceChapterId,
     createdAt: record.createdAt
@@ -238,6 +264,25 @@ export function mergeCharacterDelta(
     ...(delta.newlyLearnedSecrets ?? [])
   ]);
 
+  const nextPermanentTraits = dedupeStrings([
+    ...(baseline?.permanentTraits ?? []),
+    ...(delta.permanentTraitsAdd ?? [])
+  ]);
+
+  const beliefMap = new Map<string, AsymmetricBelief>();
+  for (const b of baseline?.asymmetricBeliefs ?? []) {
+    beliefMap.set(b.topic, { ...b });
+  }
+  for (const b of delta.asymmetricBeliefs ?? []) {
+    if (!b.topic.trim()) continue;
+    beliefMap.set(b.topic.trim(), {
+      topic: b.topic.trim(),
+      beliefState: b.beliefState,
+      note: b.note
+    });
+  }
+  const nextAsymmetricBeliefs = Array.from(beliefMap.values());
+
   const nextId = randomUUID();
   const nextRecord: Omit<CharacterSnapshotRecord, 'createdAt'> = {
     id: nextId,
@@ -249,6 +294,8 @@ export function mergeCharacterDelta(
     inventoryJson: JSON.stringify(nextInventory),
     relationshipsJson: JSON.stringify(nextRelationships),
     knownSecretsJson: JSON.stringify(nextKnownSecrets),
+    permanentTraitsJson: JSON.stringify(nextPermanentTraits),
+    asymmetricBeliefsJson: JSON.stringify(nextAsymmetricBeliefs),
     isAlive: nextIsAlive,
     sourceChapterId
   };

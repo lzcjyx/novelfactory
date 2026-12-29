@@ -9,6 +9,7 @@ import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
+import { UniqueItemsPanel } from './UniqueItemsPanel';
 
 export function LedgerTab() {
   const pushToast = useAppStore((s) => s.pushToast);
@@ -316,6 +317,9 @@ export function LedgerTab() {
           )}
         </div>
       </section>
+      <div className="lg:col-span-2">
+        <UniqueItemsPanel />
+      </div>
     </div>
   );
 }
