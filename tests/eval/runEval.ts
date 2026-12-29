@@ -1,22 +1,31 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { OpenAICompatAdapter } from '../../src/main/infra/ai/openAiCompatAdapter';
 import { lookupDefaultModelPricing } from '../../src/shared/contracts/ai';
-import type { ProviderType } from '../../src/shared/types/domain';
+import type {
+  BetaReaderReport,
+  CharacterSnapshotRecord,
+  ProviderType
+} from '../../src/shared/types/domain';
 import {
   buildBetaReaderPrompt,
   buildCriticPrompt,
   buildProseWriterPrompt
 } from '../../src/main/domain/prompts';
-import { BetaReaderReportSchema } from '../../src/shared/contracts/pipeline';
-import { CriticReportSchema, normalizeCriticReportPayload } from '../../src/shared/contracts/pipeline';
+import { ContextAssembler } from '../../src/main/domain/memory/contextAssembler';
+import { LoreMatcher } from '../../src/main/domain/memory/loreMatcher';
+import { StateExtractor } from '../../src/main/domain/pipeline/stateExtractor';
+import {
+  BetaReaderReportSchema,
+  CriticReportSchema,
+  normalizeCriticReportPayload
+} from '../../src/shared/contracts/pipeline';
 import {
   EVAL_BOOK_FIXTURE,
   EVAL_FORESHADOWING_SEEDS,
   getEvalChapters,
   type EvalFixtureChapter
 } from './fixture';
-import { LoreMatcher } from '../../src/main/domain/memory/loreMatcher';
 import {
   BOOK_MIGRATIONS,
   openSqliteDatabase,
@@ -24,208 +33,38 @@ import {
 } from '../../src/main/infra/db';
 import { BookRepository } from '../../src/main/infra/db/repositories/bookRepository';
 import { HybridRetriever } from '../../src/main/infra/retrieval/hybridRetriever';
-import type {
-  LoreActivationState,
-  LoreEntryRecord
-} from '../../src/shared/types/domain';
+import {
+  EVAL_LORE_ENTRIES,
+  buildFallbackSummary,
+  buildRecallDiagnostics,
+  createOpenAiCompatLlmClient,
+  findTermsInText,
+  generateTextViaStream,
+  loadEvalCheckpoint,
+  replayCompletedChapterIntoDb,
+  saveEvalCheckpointAtomic,
+  seedEvalBookDatabase,
+  validateCheckpointCompatibility,
+  type EvalCheckpointChapterRecord,
+  type EvalCheckpointPayload,
+  type EvalOocIssueDetail,
+  type EvalRecallDiagnostic
+} from './evalHarnessHelpers';
 import {
   computeEvalSummary,
   formatEvalMarkdown,
-  type EvalChapterSampleInput,
   type EvalSummaryReport
 } from './metrics';
-
-interface LongHorizonDiagnostics {
-  chaptersRequested: number;
-  ch1ClueRecallHits: number;
-  ch1ClueRecallChecks: number;
-  ch1ClueRecallRate: number;
-  stickyLoreActivations: number;
-  cooldownSkips: number;
-  budgetTrippedAtChapter: number | null;
-  resumeCheckpointStage: string | null;
-}
-
-const EVAL_LORE_ENTRIES: LoreEntryRecord[] = [
-  {
-    id: 'lore-cold-iron',
-    title: '寒铁关军需制度',
-    category: 'rule',
-    keysJson: JSON.stringify(['寒铁', '军需', '老铜秤']),
-    secondaryKeysJson: '[]',
-    content: '寒铁关军需冬至核账，秤砣若夹铅必涉边军私运。',
-    constant: false,
-    selective: false,
-    insertionOrder: 10,
-    unlockedChapterIndex: 0,
-    tokenEstimate: 30,
-    enabled: true,
-    v2MetaJson: JSON.stringify({
-      extensions: {
-        sticky: 2,
-        cooldown: 1,
-        probability: 100
-      }
-    })
-  }
-];
-
-async function evaluateLongHorizonDiagnostics(
-  chapters: readonly EvalFixtureChapter[],
-  samples: readonly EvalChapterSampleInput[],
-  budgetLimitUsd: number
-): Promise<LongHorizonDiagnostics> {
-  const db = openSqliteDatabase(':memory:');
-  try {
-    runSqliteMigrations(db, BOOK_MIGRATIONS);
-    const repo = new BookRepository(db);
-    repo.createBook({
-      ...EVAL_BOOK_FIXTURE.book,
-      targetChapterWords: EVAL_BOOK_FIXTURE.book.targetChapterWords
-    });
-    repo.createVolume({ ...EVAL_BOOK_FIXTURE.volume, budgetLimitUsd });
-    const retriever = new HybridRetriever(repo);
-    const matcher = new LoreMatcher();
-
-    let stickyLoreActivations = 0;
-    let cooldownSkips = 0;
-    let activationMap: Record<string, LoreActivationState> = {};
-    let ch1ClueRecallChecks = 0;
-    let ch1ClueRecallHits = 0;
-    let cumulativeCost = 0;
-    let budgetTrippedAtChapter: number | null = null;
-    let resumeCheckpointStage: string | null = null;
-
-    for (let i = 0; i < samples.length; i += 1) {
-      const sample = samples[i]!;
-      const fixtureCh = chapters[i]!;
-      cumulativeCost += sample.costUsd;
-      if (budgetTrippedAtChapter === null && cumulativeCost >= budgetLimitUsd) {
-        budgetTrippedAtChapter = sample.chapterIndex;
-        resumeCheckpointStage = 'write';
-      }
-
-      const scan = matcher.scan({
-        entries: EVAL_LORE_ENTRIES,
-        seedText: `${fixtureCh.title}\n${fixtureCh.outlineBrief}\n${sample.prose}`,
-        currentChapterIndex: sample.chapterIndex,
-        maxRecursionDepth: 1,
-        activationHistory: activationMap
-      });
-      if (scan.dynamicEntries.some((t) => t.stickyActive)) {
-        stickyLoreActivations += 1;
-      }
-      if (scan.suppressedByRuleIds?.includes('lore-cold-iron')) {
-        cooldownSkips += 1;
-      }
-      if (scan.nextActivationState) {
-        activationMap = scan.nextActivationState;
-      }
-
-      await retriever.indexTextChunks({
-        sourceType: 'chapter_prose',
-        sourceId: `eval-ch-${sample.chapterIndex}`,
-        chapterIndex: sample.chapterIndex,
-        text: sample.prose,
-        extraTerms: ['老铜秤', '暗红印泥', '副牌', '寒铁关', '第七营']
-      });
-
-      if (sample.chapterIndex >= 8) {
-        for (const seed of EVAL_FORESHADOWING_SEEDS) {
-          ch1ClueRecallChecks += 1;
-          const res = await retriever.retrieve({
-            currentChapterIndex: sample.chapterIndex,
-            queryText: `${seed.title} ${seed.keywords.join(' ')}`,
-            entityTerms: [...seed.keywords],
-            topK: 5
-          });
-          if (res.hits.some((h) => h.chunk.chapterIndex === 1)) {
-            ch1ClueRecallHits += 1;
-          }
-        }
-      }
-    }
-
-    return {
-      chaptersRequested: chapters.length,
-      ch1ClueRecallHits,
-      ch1ClueRecallChecks,
-      ch1ClueRecallRate:
-        ch1ClueRecallChecks > 0
-          ? Number((ch1ClueRecallHits / ch1ClueRecallChecks).toFixed(3))
-          : 0,
-      stickyLoreActivations,
-      cooldownSkips,
-      budgetTrippedAtChapter,
-      resumeCheckpointStage
-    };
-  } finally {
-    db.close();
-  }
-}
 
 function parseArg(name: string, fallback?: string): string | undefined {
   const prefix = `--${name}=`;
   const hit = process.argv.find((arg) => arg.startsWith(prefix));
   if (hit) return hit.slice(prefix.length);
   const idx = process.argv.indexOf(`--${name}`);
-  if (idx >= 0 && process.argv[idx + 1]) return process.argv[idx + 1];
-  return fallback;
-}
-
-async function runMockMode(
-  chapters: readonly EvalFixtureChapter[]
-): Promise<EvalChapterSampleInput[]> {
-  const samples: EvalChapterSampleInput[] = [];
-  for (const ch of chapters) {
-    // Verify prompt builders render cleanly across Golden Three directives + stable prefix.
-    buildProseWriterPrompt({
-      povMode: EVAL_BOOK_FIXTURE.book.povMode,
-      bannedPhrasesList: '嘴角勾起一抹弧度、眼神微眯、空气仿佛凝固了',
-      minWords: 200,
-      maxWords: 1200,
-      styleFewShotSamples: '',
-      p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
-      p2TriggeredLore: '',
-      p1CharacterCardsAndSnapshots: '林渊：冷静隐忍',
-      p2RollingSummaries: '',
-      p3RagMemories: '',
-      p1OpenForeshadowing: '',
-      prevChapterTailProse: '',
-      chapterIndex: ch.chapterIndex,
-      chapterTitle: ch.title,
-      chapterBeatsFormatted: ch.outlineBrief
-    });
-
-    samples.push({
-      chapterIndex: ch.chapterIndex,
-      title: ch.title,
-      targetWords: Math.max(200, ch.mockDraft.replace(/\s+/g, '').length),
-      prose: ch.mockDraft,
-      criticScore: 84 + (ch.chapterIndex % 5),
-      criticPassed: true,
-      oocIssueCount: 0,
-      betaReport: {
-        total_score: 80 + (ch.chapterIndex % 6),
-        platform_taste: 'qidian',
-        is_golden_three: ch.chapterIndex <= 3,
-        drop_off_risk: 'low',
-        dimension_scores: {
-          opening_grip: 21,
-          anticipation_tension: 20,
-          payoff_density: 19,
-          hook_strength: 22
-        },
-        reader_verdict: '开篇切入迅速，人物试探与悬念钩子紧凑。',
-        suggestions: []
-      },
-      promptTokens: 2800 + ch.chapterIndex * 120,
-      cachedTokens: ch.chapterIndex === 1 ? 0 : 1400 + ch.chapterIndex * 60,
-      costUsd: ch.chapterIndex === 1 ? 0.0042 : 0.0029,
-      durationMs: 120 + ch.chapterIndex * 15
-    });
+  if (idx >= 0 && process.argv[idx + 1] && !process.argv[idx + 1]!.startsWith('--')) {
+    return process.argv[idx + 1];
   }
-  return samples;
+  return fallback;
 }
 
 async function withTransientRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
@@ -239,126 +78,450 @@ async function withTransientRetry<T>(label: string, fn: () => Promise<T>): Promi
       if (!retryable || attempt === 3) {
         throw err;
       }
-      console.warn(`[eval] transient error on ${label} (attempt ${attempt}/3), retrying in ${attempt * 2}s...`);
+      console.warn(
+        `[eval] transient error on ${label} (attempt ${attempt}/3), retrying in ${attempt * 2}s...`
+      );
       await new Promise((r) => setTimeout(r, attempt * 2000));
     }
   }
   throw new Error(`Unreachable retry exit for ${label}`);
 }
 
-async function runRealMode(
-  chapters: readonly EvalFixtureChapter[]
-): Promise<EvalChapterSampleInput[]> {
-  const apiKey = process.env['EVAL_API_KEY'];
-  const baseUrl = process.env['EVAL_BASE_URL'] ?? 'https://api.deepseek.com';
-  const model = process.env['EVAL_MODEL'] ?? 'deepseek-chat';
-  const inferredProviderType: ProviderType =
-    (process.env['EVAL_PROVIDER_TYPE'] as ProviderType | undefined) ??
-    (baseUrl.toLowerCase().includes('deepseek.com') ? 'deepseek' : 'openai_compatible');
-  if (!apiKey) {
-    throw new Error(
-      'Real eval mode requires EVAL_API_KEY (and optional EVAL_BASE_URL, EVAL_MODEL, EVAL_PROVIDER_TYPE).'
-    );
+function collectCurrentSnapshots(
+  repo: BookRepository,
+  chapterIndex: number
+): CharacterSnapshotRecord[] {
+  const out: CharacterSnapshotRecord[] = [];
+  for (const c of repo.listCharacters()) {
+    const snaps = repo.listCharacterSnapshots(c.id);
+    const exact = snaps.find((s) => s.effectiveChapterIndex === chapterIndex);
+    if (exact) out.push(exact);
   }
-  const adapter = new OpenAICompatAdapter({
-    pricingLookup: {
-      getPricing: (providerType, modelName) => lookupDefaultModelPricing(providerType, modelName)
-    }
-  });
-  const timeoutMs = Number(process.env['EVAL_TIMEOUT_MS']) || 300_000;
-  const provider = {
-    id: 'eval-provider',
-    name: 'Eval Provider',
-    providerType: inferredProviderType,
-    baseUrl,
-    apiKey,
-    timeoutMs,
-    extraHeaders: {},
-    isEnabled: true
-  };
-  const binding = { providerId: provider.id, model, temperature: 0.7 };
-  const samples: EvalChapterSampleInput[] = [];
-  let prevTail = '';
+  return out;
+}
 
-  for (const ch of chapters) {
-    const start = Date.now();
-    const writerPrompt = buildProseWriterPrompt({
-      povMode: EVAL_BOOK_FIXTURE.book.povMode,
-      bannedPhrasesList: '嘴角勾起一抹弧度、眼神微眯、空气仿佛凝固了',
-      minWords: 700,
-      maxWords: 1100,
-      styleFewShotSamples: '',
-      p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
-      p2TriggeredLore: '',
-      p1CharacterCardsAndSnapshots: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
-      p2RollingSummaries: '',
-      p3RagMemories: '',
-      p1OpenForeshadowing: '',
-      prevChapterTailProse: prevTail,
-      chapterIndex: ch.chapterIndex,
-      chapterTitle: ch.title,
-      chapterBeatsFormatted: ch.outlineBrief
-    });
-    console.log(`[eval] running ch${ch.chapterIndex} (${model})...`);
-    const draft = await withTransientRetry(`ch${ch.chapterIndex}:write`, () =>
-      adapter.generateText(provider, binding, {
-        systemPrompt: writerPrompt.systemPrompt,
-        userPrompt: writerPrompt.userPrompt,
-        maxOutputTokens: 4096
-      })
-    );
-    const criticPrompt = buildCriticPrompt({
-      passThreshold: 75,
-      povMode: EVAL_BOOK_FIXTURE.book.povMode,
-      worldAndLoreFacts: EVAL_BOOK_FIXTURE.book.worldRulesJson,
-      characterSnapshotsFacts: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
-      chapterBeatsFormatted: ch.outlineBrief,
-      prevChapterTailSummary: prevTail.slice(-200),
-      localRuleWarnings: '无',
-      chapterIndex: ch.chapterIndex,
-      draftProse: draft.text
-    });
-    const critic = await withTransientRetry(`ch${ch.chapterIndex}:critic`, () =>
-      adapter.generateStructuredJson(provider, binding, {
-        systemPrompt: criticPrompt.systemPrompt,
-        userPrompt: criticPrompt.userPrompt,
-        schema: CriticReportSchema,
-        normalize: normalizeCriticReportPayload
-      })
-    );
-    const betaPrompt = buildBetaReaderPrompt({
-      chapterIndex: ch.chapterIndex,
-      chapterTitle: ch.title,
-      platformTaste: 'qidian',
-      prevChapterSummary: prevTail.slice(-200),
-      draftProse: draft.text
-    });
-    const beta = await withTransientRetry(`ch${ch.chapterIndex}:beta`, () =>
-      adapter.generateStructuredJson(provider, binding, {
-        systemPrompt: betaPrompt.systemPrompt,
-        userPrompt: betaPrompt.userPrompt,
-        schema: BetaReaderReportSchema
-      })
-    );
-    prevTail = draft.text.slice(-500);
-    samples.push({
-      chapterIndex: ch.chapterIndex,
-      title: ch.title,
-      targetWords: EVAL_BOOK_FIXTURE.book.targetChapterWords,
-      prose: draft.text,
-      criticScore: critic.data.total_score,
-      criticPassed: critic.data.passed,
-      oocIssueCount: critic.data.issues.filter(
-        (i) => i.category === 'ooc' || i.category === 'info_leak'
-      ).length,
-      betaReport: beta.data,
-      promptTokens: draft.usage.promptTokens + critic.usage.promptTokens + beta.usage.promptTokens,
-      cachedTokens: draft.usage.cachedTokens + critic.usage.cachedTokens + beta.usage.cachedTokens,
-      costUsd: draft.costUsd + critic.costUsd + beta.costUsd,
-      durationMs: Date.now() - start
-    });
+async function runClosedLoopEval(params: {
+  mode: 'mock' | 'real';
+  label: string;
+  chapters: readonly EvalFixtureChapter[];
+  budgetLimitUsd: number;
+  checkpointPath: string;
+  resume: boolean;
+  fresh: boolean;
+}): Promise<{
+  modelLabel: string;
+  records: EvalCheckpointChapterRecord[];
+  recallDiagnostics: EvalRecallDiagnostic[];
+  resumedFromChapter: number;
+}> {
+  const { mode, label, chapters, budgetLimitUsd, checkpointPath, resume, fresh } = params;
+  if (fresh && existsSync(checkpointPath)) {
+    rmSync(checkpointPath, { force: true });
   }
-  return samples;
+
+  let adapter: OpenAICompatAdapter | null = null;
+  let provider: {
+    id: string;
+    name: string;
+    providerType: ProviderType;
+    baseUrl: string;
+    apiKey: string;
+    timeoutMs: number;
+    extraHeaders: Record<string, string>;
+    isEnabled: boolean;
+  } | null = null;
+  let model = 'offline-mock';
+  let modelLabel = 'offline-mock';
+
+  if (mode === 'real') {
+    const apiKey = process.env['EVAL_API_KEY'];
+    const baseUrl = process.env['EVAL_BASE_URL'] ?? 'https://api.deepseek.com';
+    model = process.env['EVAL_MODEL'] ?? 'deepseek-chat';
+    const providerType: ProviderType =
+      (process.env['EVAL_PROVIDER_TYPE'] as ProviderType | undefined) ??
+      (baseUrl.toLowerCase().includes('deepseek.com') ? 'deepseek' : 'openai_compatible');
+    if (!apiKey) {
+      throw new Error(
+        'Real eval mode requires EVAL_API_KEY (and optional EVAL_BASE_URL, EVAL_MODEL, EVAL_PROVIDER_TYPE).'
+      );
+    }
+    modelLabel = `${providerType}:${model}`;
+    adapter = new OpenAICompatAdapter({
+      pricingLookup: {
+        getPricing: (pt, m) => lookupDefaultModelPricing(pt, m)
+      }
+    });
+    provider = {
+      id: 'eval-provider',
+      name: 'Eval Provider',
+      providerType,
+      baseUrl,
+      apiKey,
+      timeoutMs: Number(process.env['EVAL_TIMEOUT_MS']) || 300_000,
+      extraHeaders: {},
+      isEnabled: true
+    };
+  }
+
+  const binding = { providerId: 'eval-provider', model, temperature: 0.7 };
+  const existingCkpt = resume ? loadEvalCheckpoint(checkpointPath) : null;
+  const completedRecords: EvalCheckpointChapterRecord[] = [];
+  let resumedFromChapter = 0;
+
+  if (existingCkpt) {
+    validateCheckpointCompatibility(existingCkpt, {
+      mode,
+      model: modelLabel,
+      totalChapters: chapters.length
+    });
+    completedRecords.push(...existingCkpt.completedChapters);
+    resumedFromChapter = completedRecords.length;
+    console.log(
+      `[eval] resumed from checkpoint "${checkpointPath}" (${resumedFromChapter}/${chapters.length} chapters already complete)`
+    );
+  }
+
+  const db = openSqliteDatabase(':memory:');
+  const recallDiagnostics: EvalRecallDiagnostic[] = [];
+
+  try {
+    runSqliteMigrations(db, BOOK_MIGRATIONS);
+    const repo = new BookRepository(db);
+    const { book, volume } = seedEvalBookDatabase(repo, chapters, budgetLimitUsd);
+    const retriever = new HybridRetriever(repo);
+    const assembler = new ContextAssembler(repo, { retriever });
+    const matcher = new LoreMatcher();
+    const stateExtractor =
+      mode === 'real' && adapter && provider
+        ? new StateExtractor(
+            createOpenAiCompatLlmClient(adapter, provider, binding, withTransientRetry),
+            { chunkBuilder: retriever }
+          )
+        : null;
+
+    // Replay already-completed chapters from checkpoint into SQLite + retriever + LoreMatcher state.
+    for (const rec of completedRecords) {
+      await replayCompletedChapterIntoDb(repo, retriever, rec);
+      if (rec.sample.chapterIndex >= 8) {
+        const ch1Prose = completedRecords[0]?.sample.prose ?? '';
+        recallDiagnostics.push(
+          ...(await buildRecallDiagnostics({
+            retriever,
+            ch1Prose,
+            queryChapterIndex: rec.sample.chapterIndex,
+            seeds: EVAL_FORESHADOWING_SEEDS
+          }))
+        );
+      }
+    }
+
+    const persistCheckpoint = (): void => {
+      const payload: EvalCheckpointPayload = {
+        version: 1,
+        label,
+        mode,
+        model: modelLabel,
+        totalChapters: chapters.length,
+        budgetLimitUsd,
+        updatedAt: new Date().toISOString(),
+        completedChapters: completedRecords
+      };
+      saveEvalCheckpointAtomic(checkpointPath, payload);
+    };
+
+    for (let idx = completedRecords.length; idx < chapters.length; idx += 1) {
+      const ch = chapters[idx]!;
+      const chapterRecord = repo.getChapterByIndex(ch.chapterIndex)!;
+      const start = Date.now();
+      const prevTail =
+        idx > 0 ? completedRecords[idx - 1]!.sample.prose.slice(-500) : '';
+
+      const loreHistoryBefore = repo.getLoreActivationStateMap?.() ?? {};
+      const loreScan = matcher.scan({
+        entries: EVAL_LORE_ENTRIES,
+        seedText: `${ch.title}\n${ch.outlineBrief}\n${prevTail}`,
+        currentChapterIndex: ch.chapterIndex,
+        maxRecursionDepth: 1,
+        activationHistory: loreHistoryBefore
+      });
+      const stickyActiveTitles = loreScan.dynamicEntries
+        .filter((d) => d.stickyActive)
+        .map((d) => d.entry.title);
+      const suppressedLoreIds = loreScan.suppressedByRuleIds ?? [];
+
+      // Real ContextAssembler wires P0 rules, P1 dynamic character snapshots + open foreshadowing,
+      // P2 triggered lore + rolling summaries, and P3 anti-spoiler RAG memories!
+      const assembled = await assembler.assemble({
+        bookId: book.id,
+        chapterIndex: ch.chapterIndex,
+        chapterTitle: ch.title,
+        chapterOutlineBrief: ch.outlineBrief,
+        prevChapterTailProse: prevTail,
+        persistLoreActivationState: true,
+        featuredCharacterIds: ['char-lin', 'char-su']
+      });
+      const ragRetrievedChapters = Array.from(
+        new Set(assembled.manifest.ragChunks.map((c) => c.chapterIndex))
+      ).sort((a, b) => a - b);
+      const triggeredLoreTitles = assembled.manifest.triggeredLoreEntries.map(
+        (l) => l.title
+      );
+
+      // Run recall diagnostics BEFORE indexing current chapter so anti-spoiler boundary holds.
+      if (ch.chapterIndex >= 8) {
+        const ch1Prose = completedRecords[0]?.sample.prose ?? '';
+        recallDiagnostics.push(
+          ...(await buildRecallDiagnostics({
+            retriever,
+            ch1Prose,
+            queryChapterIndex: ch.chapterIndex,
+            seeds: EVAL_FORESHADOWING_SEEDS
+          }))
+        );
+      }
+
+      const writerPrompt = buildProseWriterPrompt({
+        povMode: book.povMode,
+        bannedPhrasesList: assembled.promptVariables.banned_phrases_list,
+        minWords: 700,
+        maxWords: 1100,
+        styleFewShotSamples: assembled.promptVariables.style_few_shot_samples,
+        dnaHookProtectionDirective:
+          assembled.promptVariables.dna_hook_protection_directive,
+        p0WorldRules: assembled.promptVariables.p0_world_rules,
+        p2TriggeredLore: assembled.promptVariables.p2_triggered_lore,
+        p1CharacterCardsAndSnapshots:
+          assembled.promptVariables.p1_character_cards_and_snapshots,
+        p2RollingSummaries: assembled.promptVariables.p2_rolling_summaries,
+        p3RagMemories: assembled.promptVariables.p3_rag_memories,
+        p1OpenForeshadowing: assembled.promptVariables.p1_open_foreshadowing,
+        prevChapterTailProse: assembled.promptVariables.prev_chapter_tail_prose,
+        chapterIndex: ch.chapterIndex,
+        chapterTitle: ch.title,
+        chapterBeatsFormatted: ch.outlineBrief
+      });
+
+      let prose = ch.mockDraft;
+      let criticScore = 84 + (ch.chapterIndex % 5);
+      let criticPassed = true;
+      let oocIssues: EvalOocIssueDetail[] = [];
+      let betaReport: BetaReaderReport | null = null;
+      let promptTokens = 2800 + ch.chapterIndex * 120;
+      let cachedTokens = ch.chapterIndex === 1 ? 0 : 1400 + ch.chapterIndex * 60;
+      let costUsd = ch.chapterIndex === 1 ? 0.0042 : 0.0029;
+      let summaryShort = buildFallbackSummary(ch.title, ch.mockDraft);
+      let stateExtractStatus: 'ok' | 'fallback' | 'mock' = 'mock';
+      let stateExtractError: string | undefined;
+
+      if (mode === 'real' && adapter && provider) {
+        console.log(`[eval] running ch${ch.chapterIndex}/${chapters.length} (${model})...`);
+        const draft = await withTransientRetry(`ch${ch.chapterIndex}:write`, () =>
+          generateTextViaStream(adapter!, provider!, binding, {
+            systemPrompt: writerPrompt.systemPrompt,
+            userPrompt: writerPrompt.userPrompt,
+            maxOutputTokens: 4096
+          })
+        );
+        prose = draft.text;
+
+        const criticPrompt = buildCriticPrompt({
+          passThreshold: 75,
+          povMode: book.povMode,
+          worldAndLoreFacts: [
+            assembled.promptVariables.p0_world_rules,
+            assembled.promptVariables.p2_triggered_lore
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          characterSnapshotsFacts:
+            assembled.promptVariables.p1_character_cards_and_snapshots,
+          chapterBeatsFormatted: ch.outlineBrief,
+          prevChapterTailSummary:
+            assembled.promptVariables.p2_rolling_summaries || prevTail.slice(-200),
+          localRuleWarnings: '无',
+          chapterIndex: ch.chapterIndex,
+          draftProse: prose
+        });
+        const critic = await withTransientRetry(`ch${ch.chapterIndex}:critic`, () =>
+          adapter!.generateStructuredJson(provider!, binding, {
+            systemPrompt: criticPrompt.systemPrompt,
+            userPrompt: criticPrompt.userPrompt,
+            schema: CriticReportSchema,
+            normalize: normalizeCriticReportPayload
+          })
+        );
+        const betaPrompt = buildBetaReaderPrompt({
+          chapterIndex: ch.chapterIndex,
+          chapterTitle: ch.title,
+          platformTaste: 'qidian',
+          prevChapterSummary:
+            assembled.promptVariables.p2_rolling_summaries.slice(-300) ||
+            prevTail.slice(-200),
+          draftProse: prose
+        });
+        const beta = await withTransientRetry(`ch${ch.chapterIndex}:beta`, () =>
+          adapter!.generateStructuredJson(provider!, binding, {
+            systemPrompt: betaPrompt.systemPrompt,
+            userPrompt: betaPrompt.userPrompt,
+            schema: BetaReaderReportSchema
+          })
+        );
+
+        criticScore = critic.data.total_score;
+        criticPassed = critic.data.passed;
+        oocIssues = critic.data.issues
+          .filter((i) => i.category === 'ooc' || i.category === 'info_leak')
+          .map((i) => ({
+            chapterIndex: ch.chapterIndex,
+            category: i.category,
+            severity: i.severity,
+            quote: i.quote.slice(0, 80),
+            explanation: i.explanation.slice(0, 140)
+          }));
+        betaReport = beta.data;
+        promptTokens =
+          draft.usage.promptTokens + critic.usage.promptTokens + beta.usage.promptTokens;
+        cachedTokens =
+          draft.usage.cachedTokens + critic.usage.cachedTokens + beta.usage.cachedTokens;
+        costUsd = draft.costUsd + critic.costUsd + beta.costUsd;
+
+        const versionId = `ver-eval-${ch.chapterIndex}`;
+        repo.createChapterVersion({
+          id: versionId,
+          chapterId: chapterRecord.id,
+          source: 'ai_initial',
+          contentMd: prose,
+          contextManifestJson: JSON.stringify(assembled.manifest),
+          criticReportJson: JSON.stringify(critic.data),
+          modelUsed: model,
+          tokenUsageJson: JSON.stringify(draft.usage)
+        });
+        repo.setActiveChapterVersion(chapterRecord.id, versionId);
+
+        if (stateExtractor) {
+          try {
+            const extracted = await stateExtractor.extractAndCommit({
+              repo,
+              book,
+              volume,
+              chapter: chapterRecord,
+              versionId,
+              finalProse: prose
+            });
+            summaryShort =
+              extracted.chapter.summaryShort || buildFallbackSummary(ch.title, prose);
+            promptTokens += extracted.usage.promptTokens;
+            cachedTokens += extracted.usage.cachedTokens;
+            costUsd += extracted.costUsd;
+            stateExtractStatus = 'ok';
+          } catch (err) {
+            stateExtractStatus = 'fallback';
+            stateExtractError = err instanceof Error ? err.message : String(err);
+            summaryShort = buildFallbackSummary(ch.title, prose);
+            repo.updateChapter(chapterRecord.id, {
+              summaryShort,
+              wordCount: prose.replace(/\s+/g, '').length,
+              status: 'approved'
+            });
+            await retriever.indexTextChunks({
+              sourceType: 'chapter_prose',
+              sourceId: chapterRecord.id,
+              chapterIndex: ch.chapterIndex,
+              text: prose,
+              extraTerms: ['老铜秤', '暗红印泥', '副牌', '寒铁关', '第七营']
+            });
+          }
+        }
+      } else {
+        betaReport = {
+          total_score: 80 + (ch.chapterIndex % 6),
+          platform_taste: 'qidian',
+          is_golden_three: ch.chapterIndex <= 3,
+          drop_off_risk: 'low',
+          dimension_scores: {
+            opening_grip: 21,
+            anticipation_tension: 20,
+            payoff_density: 19,
+            hook_strength: 22
+          },
+          reader_verdict: '开篇切入迅速，人物试探与悬念钩子紧凑。',
+          suggestions: []
+        };
+        const versionId = `ver-eval-${ch.chapterIndex}`;
+        repo.createChapterVersion({
+          id: versionId,
+          chapterId: chapterRecord.id,
+          source: 'ai_initial',
+          contentMd: prose,
+          contextManifestJson: JSON.stringify(assembled.manifest),
+          criticReportJson: null,
+          modelUsed: 'offline-mock',
+          tokenUsageJson: '{}'
+        });
+        repo.setActiveChapterVersion(chapterRecord.id, versionId);
+        repo.updateChapter(chapterRecord.id, {
+          summaryShort,
+          wordCount: prose.replace(/\s+/g, '').length,
+          status: 'approved'
+        });
+        await retriever.indexTextChunks({
+          sourceType: 'chapter_prose',
+          sourceId: chapterRecord.id,
+          chapterIndex: ch.chapterIndex,
+          text: prose,
+          extraTerms: ['老铜秤', '暗红印泥', '副牌', '寒铁关', '第七营']
+        });
+      }
+
+      const nextRecord: EvalCheckpointChapterRecord = {
+        sample: {
+          chapterIndex: ch.chapterIndex,
+          title: ch.title,
+          targetWords:
+            mode === 'mock'
+              ? Math.max(200, ch.mockDraft.replace(/\s+/g, '').length)
+              : EVAL_BOOK_FIXTURE.book.targetChapterWords,
+          prose,
+          criticScore,
+          criticPassed,
+          oocIssueCount: oocIssues.length,
+          betaReport,
+          promptTokens,
+          cachedTokens,
+          costUsd,
+          durationMs: Math.max(1, Date.now() - start)
+        },
+        summaryShort,
+        oocIssues,
+        ragRetrievedChapters,
+        triggeredLoreTitles,
+        stickyActiveTitles,
+        suppressedLoreIds,
+        loreActivationState: repo.getLoreActivationStateMap?.() ?? {},
+        charactersAfterChapter: repo.listCharacters(),
+        snapshotsAfterChapter: collectCurrentSnapshots(repo, ch.chapterIndex),
+        stateExtractStatus,
+        ...(stateExtractError ? { stateExtractError } : {})
+      };
+      completedRecords.push(nextRecord);
+      persistCheckpoint();
+
+      if (mode === 'real') {
+        console.log(
+          `[eval] ch${ch.chapterIndex}/${chapters.length} done · critic=${criticScore} · ooc=${oocIssues.length} · rag=[${ragRetrievedChapters.join(',')}] · state=${stateExtractStatus} · $${costUsd.toFixed(4)} · checkpoint saved`
+        );
+      }
+    }
+
+    return {
+      modelLabel,
+      records: completedRecords,
+      recallDiagnostics,
+      resumedFromChapter
+    };
+  } finally {
+    db.close();
+  }
 }
 
 async function main(): Promise<void> {
@@ -372,53 +535,148 @@ async function main(): Promise<void> {
       ? `v8p1-mock-${chapters.length}ch`
       : `v8p1-real-${chapters.length}ch`
   )!;
-  const baselinePath = parseArg('baseline');
   const outDir = resolve(process.cwd(), 'out/eval-reports');
   mkdirSync(outDir, { recursive: true });
+  const checkpointPath = resolve(
+    parseArg('checkpoint', resolve(outDir, `.checkpoint-${label}.json`))!
+  );
+  const resume = process.argv.includes('--resume');
+  const fresh = process.argv.includes('--fresh');
+  const saveProse = !process.argv.includes('--no-save-prose');
+  const baselinePath = parseArg('baseline');
 
   const bannedPhrases = ['嘴角勾起一抹弧度', '眼神微眯', '空气仿佛凝固了'];
-  const samples = mode === 'real' ? await runRealMode(chapters) : await runMockMode(chapters);
+  const { modelLabel, records, recallDiagnostics, resumedFromChapter } =
+    await runClosedLoopEval({
+      mode,
+      label,
+      chapters,
+      budgetLimitUsd,
+      checkpointPath,
+      resume,
+      fresh
+    });
+
+  const samples = records.map((r) => r.sample);
   const report = computeEvalSummary({ label, mode, bannedPhrases, samples });
-  const diagnostics =
-    chapters.length >= 4
-      ? await evaluateLongHorizonDiagnostics(chapters, samples, budgetLimitUsd)
-      : null;
 
   let baseline: EvalSummaryReport | null = null;
   if (baselinePath && existsSync(baselinePath)) {
     baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as EvalSummaryReport;
   }
 
+  let cumulativeCost = 0;
+  let budgetTrippedAtChapter: number | null = null;
+  for (const s of samples) {
+    cumulativeCost += s.costUsd;
+    if (budgetTrippedAtChapter === null && cumulativeCost >= budgetLimitUsd) {
+      budgetTrippedAtChapter = s.chapterIndex;
+    }
+  }
+
+  const stickyLoreActivations = records.filter((r) => r.stickyActiveTitles.length > 0).length;
+  const cooldownSkips = records.filter((r) => r.suppressedLoreIds.length > 0).length;
+  const stateExtractOkCount = records.filter((r) => r.stateExtractStatus === 'ok').length;
+  const stateExtractFallbackCount = records.filter((r) => r.stateExtractStatus === 'fallback').length;
+  const ch1RecallHits = recallDiagnostics.filter((d) => d.hit).length;
+  const ch1RecallChecks = recallDiagnostics.length;
+  const allOocIssues = records.flatMap((r) => r.oocIssues);
+
+  const longHorizon = {
+    model: modelLabel,
+    closedLoopMemory: true,
+    chaptersRequested: chapters.length,
+    resumedFromChapter,
+    checkpointPath,
+    ch1ClueRecallHits: ch1RecallHits,
+    ch1ClueRecallChecks: ch1RecallChecks,
+    ch1ClueRecallRate:
+      ch1RecallChecks > 0 ? Number((ch1RecallHits / ch1RecallChecks).toFixed(3)) : 0,
+    stickyLoreActivations,
+    cooldownSkips,
+    stateExtractOkCount,
+    stateExtractFallbackCount,
+    budgetTrippedAtChapter,
+    resumeCheckpointStage: budgetTrippedAtChapter ? 'write' : null,
+    recallDiagnostics,
+    oocIssues: allOocIssues,
+    chapterEvidence: records.map((r) => ({
+      chapterIndex: r.sample.chapterIndex,
+      title: r.sample.title,
+      proseLength: r.sample.prose.replace(/\s+/g, '').length,
+      seedKeywordMatches: findTermsInText(
+        r.sample.prose,
+        EVAL_FORESHADOWING_SEEDS.flatMap((s) => s.keywords)
+      ),
+      ragRetrievedChapters: r.ragRetrievedChapters,
+      triggeredLoreTitles: r.triggeredLoreTitles,
+      stickyActiveTitles: r.stickyActiveTitles,
+      suppressedLoreIds: r.suppressedLoreIds,
+      stateExtractStatus: r.stateExtractStatus,
+      ...(r.stateExtractError ? { stateExtractError: r.stateExtractError } : {}),
+      summaryShort: r.summaryShort,
+      ...(saveProse ? { prose: r.sample.prose } : {})
+    }))
+  };
+
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const jsonPath = resolve(outDir, `${label}-${stamp}.json`);
   const mdPath = resolve(outDir, `${label}-${stamp}.md`);
   const baseMarkdown = formatEvalMarkdown(report, baseline);
-  const longHorizonSection = diagnostics
-    ? [
-        '',
-        '## 长程连贯性与熔断诊断（V8 P1）',
-        '',
-        `- 章节数：\`${diagnostics.chaptersRequested}\` 章`,
-        `- 第 1 章伏笔在第 8–10 章 RAG 召回：\`${diagnostics.ch1ClueRecallHits}/${diagnostics.ch1ClueRecallChecks}\`（命中率 **${(diagnostics.ch1ClueRecallRate * 100).toFixed(1)}%**）`,
-        `- LoreMatcher 跨章 Sticky 续激活：\`${diagnostics.stickyLoreActivations}\` 次；Cooldown 跳过：\`${diagnostics.cooldownSkips}\` 次`,
-        `- 预算熔断检查（阈值 \`$${budgetLimitUsd.toFixed(4)}\`）：${diagnostics.budgetTrippedAtChapter ? `第 **${diagnostics.budgetTrippedAtChapter}** 章触发，断点阶段 \`${diagnostics.resumeCheckpointStage}\`` : '未触发（在预算内完成）'}`,
-        '',
-        '| 章节 | 标题 | 字数 | Critic | OOC | 缓存命中 | 费用(USD) |',
-        '| :---: | :--- | :---: | :---: | :---: | :---: | :---: |',
-        ...samples.map(
-          (s) =>
-            `| ${s.chapterIndex} | ${s.title} | ${s.prose.replace(/\s+/g, '').length} | ${s.criticScore ?? '—'} | ${s.oocIssueCount} | ${s.promptTokens > 0 ? `${((s.cachedTokens / s.promptTokens) * 100).toFixed(1)}%` : '—'} | $${s.costUsd.toFixed(4)} |`
-        )
-      ].join('\n')
-    : '';
-  const markdown = longHorizonSection
-    ? `${baseMarkdown}\n\n${longHorizonSection.trimStart()}`
-    : baseMarkdown;
-  writeFileSync(
-    jsonPath,
-    JSON.stringify({ ...report, ...(diagnostics ? { longHorizon: diagnostics } : {}) }, null, 2),
-    'utf8'
-  );
+  const lines = [
+    baseMarkdown,
+    '',
+    '## 长程闭环诊断与证据留存（V8 P1+）',
+    '',
+    `- 模型：\`${modelLabel}\` · 真实闭环记忆：**已接入 ContextAssembler + StateExtractor + HybridRetriever**`,
+    `- 断点续跑：${resumedFromChapter >= chapters.length ? `已完成（${resumedFromChapter}/${chapters.length} 直接汇总）` : resumedFromChapter > 0 ? `自第 ${resumedFromChapter + 1} 章恢复` : '从第 1 章启动'}（checkpoint: \`${checkpointPath}\`）`,
+    `- 状态抽取：成功 \`${stateExtractOkCount}\` / 回退 \`${stateExtractFallbackCount}\`（mock 模式跳过 LLM 抽取）`,
+    `- 第 1 章伏笔在第 8–10 章 RAG 召回：\`${ch1RecallHits}/${ch1RecallChecks}\`（命中率 **${(longHorizon.ch1ClueRecallRate * 100).toFixed(1)}%**）`,
+    `- LoreMatcher 跨章 Sticky 续激活：\`${stickyLoreActivations}\` 次；Cooldown 跳过：\`${cooldownSkips}\` 次`,
+    `- 预算熔断检查（阈值 \`$${budgetLimitUsd.toFixed(4)}\`）：${budgetTrippedAtChapter ? `第 **${budgetTrippedAtChapter}** 章触发，断点阶段 \`write\`` : '未触发（在预算内完成）'}`,
+    '',
+    '| 章节 | 标题 | 字数 | Critic | OOC | RAG召回章 | Sticky/触发词条 | 状态抽取 | 缓存命中 | 费用(USD) |',
+    '| :---: | :--- | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |',
+    ...records.map((r) => {
+      const s = r.sample;
+      const cacheStr =
+        s.promptTokens > 0 ? `${((s.cachedTokens / s.promptTokens) * 100).toFixed(1)}%` : '—';
+      const loreStr =
+        r.stickyActiveTitles.length > 0
+          ? `sticky:${r.stickyActiveTitles.join('/')}`
+          : r.triggeredLoreTitles.join('/') || '—';
+      return `| ${s.chapterIndex} | ${s.title} | ${s.prose.replace(/\s+/g, '').length} | ${s.criticScore} | ${s.oocIssueCount} | [${r.ragRetrievedChapters.join(',') || '—'}] | ${loreStr} | ${r.stateExtractStatus} | ${cacheStr} | $${s.costUsd.toFixed(4)} |`;
+    })
+  ];
+
+  if (recallDiagnostics.length > 0) {
+    lines.push(
+      '',
+      '### 伏笔召回证据表（区分「未写原词」vs「排序被压」）',
+      '',
+      '| 查询章 | 伏笔 | 第1章实际命中词 | Top-5 召回章次 | 第1章排名 | 判定 |',
+      '| :---: | :--- | :--- | :--- | :---: | :---: |',
+      ...recallDiagnostics.map(
+        (d) =>
+          `| ${d.queryChapterIndex} | ${d.seedTitle} | ${d.seedTermsInCh1.join('、') || '（未出现原词）'} | ${d.topHits.map((h) => `#${h.chapterIndex}(${h.score})`).join(' ') || '无'} | ${d.ch1HitRank ?? '—'} | ${d.hit ? 'HIT' : 'MISS'} |`
+      )
+    );
+  }
+
+  if (allOocIssues.length > 0) {
+    lines.push(
+      '',
+      '### OOC / 信息泄露明细',
+      '',
+      ...allOocIssues.map(
+        (o) =>
+          `- **第 ${o.chapterIndex} 章** [${o.severity}/${o.category}]「${o.quote}」：${o.explanation}`
+      )
+    );
+  }
+
+  const markdown = lines.join('\n');
+  writeFileSync(jsonPath, JSON.stringify({ ...report, longHorizon }, null, 2), 'utf8');
   writeFileSync(mdPath, markdown, 'utf8');
 
   console.log(markdown);

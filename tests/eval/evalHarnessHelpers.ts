@@ -1,0 +1,392 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import type {
+  BookRepositoryPort,
+  LlmBaseRequest,
+  LlmClientPort,
+  ProviderRuntimeConfig
+} from '../../src/main/domain/ports';
+import type { OpenAICompatAdapter } from '../../src/main/infra/ai/openAiCompatAdapter';
+import type { HybridRetriever } from '../../src/main/infra/retrieval/hybridRetriever';
+import type {
+  BookRecord,
+  CharacterRecord,
+  CharacterSnapshotRecord,
+  LoreActivationState,
+  LoreEntryRecord,
+  ModelBinding,
+  TokenUsage,
+  VolumeRecord
+} from '../../src/shared/types/domain';
+import {
+  EVAL_BOOK_FIXTURE,
+  EVAL_FORESHADOWING_SEEDS,
+  type EvalFixtureChapter
+} from './fixture';
+import type { EvalChapterSampleInput } from './metrics';
+
+export interface EvalOocIssueDetail {
+  chapterIndex: number;
+  category: string;
+  severity: string;
+  quote: string;
+  explanation: string;
+}
+
+export interface EvalRecallDiagnostic {
+  queryChapterIndex: number;
+  seedId: string;
+  seedTitle: string;
+  keywords: string[];
+  seedTermsInCh1: string[];
+  topHits: Array<{ chapterIndex: number; score: number; reasons: string[] }>;
+  ch1HitRank: number | null;
+  hit: boolean;
+}
+
+export interface EvalCheckpointChapterRecord {
+  sample: EvalChapterSampleInput;
+  summaryShort: string;
+  oocIssues: EvalOocIssueDetail[];
+  ragRetrievedChapters: number[];
+  triggeredLoreTitles: string[];
+  stickyActiveTitles: string[];
+  suppressedLoreIds: string[];
+  loreActivationState: Record<string, LoreActivationState>;
+  charactersAfterChapter?: CharacterRecord[];
+  snapshotsAfterChapter: CharacterSnapshotRecord[];
+  stateExtractStatus: 'ok' | 'fallback' | 'mock';
+  stateExtractError?: string;
+}
+
+export interface EvalCheckpointPayload {
+  version: 1;
+  label: string;
+  mode: 'mock' | 'real';
+  model: string;
+  totalChapters: number;
+  budgetLimitUsd: number;
+  updatedAt: string;
+  completedChapters: EvalCheckpointChapterRecord[];
+}
+
+export const EVAL_LORE_ENTRIES: LoreEntryRecord[] = [
+  {
+    id: 'lore-cold-iron',
+    title: '寒铁关军需制度',
+    category: 'rule',
+    keysJson: JSON.stringify(['寒铁', '军需', '老铜秤']),
+    secondaryKeysJson: '[]',
+    content: '寒铁关军需冬至核账，秤砣若夹铅必涉边军私运。',
+    constant: false,
+    selective: false,
+    insertionOrder: 10,
+    unlockedChapterIndex: 0,
+    tokenEstimate: 30,
+    enabled: true,
+    v2MetaJson: JSON.stringify({
+      extensions: {
+        sticky: 2,
+        cooldown: 1,
+        probability: 100
+      }
+    })
+  }
+];
+
+export function loadEvalCheckpoint(filePath: string): EvalCheckpointPayload | null {
+  if (!existsSync(filePath)) {
+    return null;
+  }
+  const raw = readFileSync(filePath, 'utf8');
+  const parsed = JSON.parse(raw) as EvalCheckpointPayload;
+  if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.completedChapters)) {
+    throw new Error(`Invalid eval checkpoint format at "${filePath}".`);
+  }
+  return parsed;
+}
+
+export function saveEvalCheckpointAtomic(
+  filePath: string,
+  payload: EvalCheckpointPayload
+): void {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+  renameSync(tmpPath, filePath);
+}
+
+export function validateCheckpointCompatibility(
+  ckpt: EvalCheckpointPayload,
+  expected: { mode: 'mock' | 'real'; model: string; totalChapters: number }
+): void {
+  if (ckpt.mode !== expected.mode) {
+    throw new Error(
+      `Checkpoint mode mismatch: saved "${ckpt.mode}", requested "${expected.mode}". Pass --fresh to restart.`
+    );
+  }
+  if (ckpt.model !== expected.model) {
+    throw new Error(
+      `Checkpoint model mismatch: saved "${ckpt.model}", requested "${expected.model}". Pass --fresh to restart.`
+    );
+  }
+  if (ckpt.totalChapters !== expected.totalChapters) {
+    throw new Error(
+      `Checkpoint chapter count mismatch: saved ${ckpt.totalChapters}, requested ${expected.totalChapters}. Pass --fresh to restart.`
+    );
+  }
+}
+
+export async function generateTextViaStream(
+  adapter: OpenAICompatAdapter,
+  provider: ProviderRuntimeConfig,
+  binding: ModelBinding,
+  request: LlmBaseRequest
+): Promise<{ text: string; usage: TokenUsage; costUsd: number }> {
+  let streamedText = '';
+  let usage: TokenUsage = {
+    promptTokens: 0,
+    completionTokens: 0,
+    reasoningTokens: 0,
+    cachedTokens: 0,
+    totalTokens: 0
+  };
+  let costUsd = 0;
+  let doneResult: { text: string; usage: TokenUsage; costUsd: number } | null = null;
+
+  for await (const ev of adapter.generateStream(provider, binding, request)) {
+    if (ev.type === 'text') {
+      streamedText += ev.delta;
+    } else if (ev.type === 'usage') {
+      usage = ev.usage;
+      costUsd = ev.costUsd;
+    } else if (ev.type === 'done') {
+      doneResult = ev.result;
+    }
+  }
+
+  if (doneResult) {
+    return {
+      text: doneResult.text || streamedText,
+      usage: doneResult.usage,
+      costUsd: doneResult.costUsd
+    };
+  }
+  return { text: streamedText, usage, costUsd };
+}
+
+export function createOpenAiCompatLlmClient(
+  adapter: OpenAICompatAdapter,
+  provider: ProviderRuntimeConfig,
+  binding: ModelBinding,
+  withRetry: <T>(label: string, fn: () => Promise<T>) => Promise<T>
+): LlmClientPort {
+  return {
+    generateTextForRole(role, request) {
+      return withRetry(`${role}:text`, () =>
+        adapter.generateText(provider, binding, request)
+      );
+    },
+    generateStructuredJsonForRole(role, request) {
+      return withRetry(`${role}:json`, () =>
+        adapter.generateStructuredJson(provider, binding, request)
+      );
+    },
+    generateStreamForRole(_role, request) {
+      return adapter.generateStream(provider, binding, request);
+    }
+  };
+}
+
+export function seedEvalBookDatabase(
+  repo: BookRepositoryPort,
+  chapters: readonly EvalFixtureChapter[],
+  budgetLimitUsd: number
+): { book: BookRecord; volume: VolumeRecord } {
+  const book = repo.createBook({
+    ...EVAL_BOOK_FIXTURE.book,
+    targetChapterWords: EVAL_BOOK_FIXTURE.book.targetChapterWords
+  });
+  const volume = repo.createVolume({
+    ...EVAL_BOOK_FIXTURE.volume,
+    budgetLimitUsd
+  });
+
+  for (const ch of chapters) {
+    repo.createChapter({
+      id: `eval-ch-${ch.chapterIndex}`,
+      volumeId: volume.id,
+      chapterIndex: ch.chapterIndex,
+      title: ch.title,
+      outlineBrief: ch.outlineBrief,
+      beatsJson: '[]',
+      activeVersionId: null,
+      status: 'planned',
+      summaryShort: '',
+      wordCount: 0
+    });
+  }
+
+  for (const c of EVAL_BOOK_FIXTURE.characters) {
+    repo.upsertCharacter({
+      id: c.id,
+      name: c.name,
+      aliasesJson: '[]',
+      roleTier: c.roleTier,
+      coreCardV2Json: JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+          name: c.name,
+          description: c.description,
+          personality: c.personality,
+          mes_example: c.speechStyle
+        }
+      }),
+      avatarPng: null,
+      arcPlanJson: '{}',
+      isActive: true
+    });
+  }
+
+  for (const lore of EVAL_LORE_ENTRIES) {
+    repo.upsertLoreEntry(lore);
+  }
+
+  for (const seed of EVAL_FORESHADOWING_SEEDS) {
+    repo.upsertForeshadowing({
+      id: seed.id,
+      title: seed.title,
+      description: `第${seed.plantedChapterIndex}章埋下关键物证：${seed.keywords.join(' / ')}`,
+      importance: 'main_arc',
+      plantedChapterIndex: seed.plantedChapterIndex,
+      targetResolveVolume: 1,
+      resolvedChapterIndex: null,
+      status: 'open',
+      relatedCharacterIdsJson: JSON.stringify(['char-lin']),
+      lastReferencedChapter: seed.plantedChapterIndex
+    });
+  }
+
+  return { book, volume };
+}
+
+export async function replayCompletedChapterIntoDb(
+  repo: BookRepositoryPort,
+  retriever: HybridRetriever,
+  record: EvalCheckpointChapterRecord
+): Promise<void> {
+  const chId = `eval-ch-${record.sample.chapterIndex}`;
+  const versionId = `ver-eval-${record.sample.chapterIndex}`;
+  const wordCount = record.sample.prose.replace(/\s+/g, '').length;
+
+  repo.createChapterVersion({
+    id: versionId,
+    chapterId: chId,
+    source: 'ai_initial',
+    contentMd: record.sample.prose,
+    contextManifestJson: '{}',
+    criticReportJson: null,
+    modelUsed: 'eval-replay',
+    tokenUsageJson: '{}'
+  });
+  repo.setActiveChapterVersion(chId, versionId);
+  repo.updateChapter(chId, {
+    summaryShort: record.summaryShort,
+    wordCount,
+    status: 'approved'
+  });
+
+  if (record.charactersAfterChapter) {
+    for (const ch of record.charactersAfterChapter) {
+      repo.upsertCharacter({
+        id: ch.id,
+        name: ch.name,
+        aliasesJson: ch.aliasesJson,
+        roleTier: ch.roleTier,
+        coreCardV2Json: ch.coreCardV2Json,
+        avatarPng: ch.avatarPng ?? null,
+        arcPlanJson: ch.arcPlanJson,
+        isActive: ch.isActive,
+        ...(ch.isDraft !== undefined ? { isDraft: ch.isDraft } : {}),
+        ...(ch.sourceChapterIndex !== undefined ? { sourceChapterIndex: ch.sourceChapterIndex } : {})
+      });
+    }
+  }
+  const knownCharIds = new Set(repo.listCharacters().map((c) => c.id));
+  for (const snap of record.snapshotsAfterChapter) {
+    if (!knownCharIds.has(snap.characterId)) {
+      repo.upsertCharacter({
+        id: snap.characterId,
+        name: snap.characterId.slice(0, 24),
+        aliasesJson: '[]',
+        roleTier: 'supporting',
+        coreCardV2Json: '{}',
+        avatarPng: null,
+        arcPlanJson: '{}',
+        isActive: true,
+        isDraft: true,
+        sourceChapterIndex: snap.effectiveChapterIndex
+      });
+      knownCharIds.add(snap.characterId);
+    }
+    repo.upsertCharacterSnapshot(snap);
+  }
+  if (Object.keys(record.loreActivationState).length > 0) {
+    repo.saveLoreActivationStateMap?.(record.loreActivationState);
+  }
+
+  await retriever.indexTextChunks({
+    sourceType: 'chapter_prose',
+    sourceId: chId,
+    chapterIndex: record.sample.chapterIndex,
+    text: record.sample.prose,
+    extraTerms: ['老铜秤', '暗红印泥', '副牌', '寒铁关', '第七营']
+  });
+}
+
+export function buildFallbackSummary(chapterTitle: string, prose: string): string {
+  const compact = prose.replace(/\s+/g, ' ').trim();
+  const head = compact.slice(0, 90);
+  const tail = compact.length > 180 ? `…${compact.slice(-80)}` : '';
+  return `《${chapterTitle}》：${head}${tail}`;
+}
+
+export function findTermsInText(text: string, terms: readonly string[]): string[] {
+  return terms.filter((t) => t.trim().length > 0 && text.includes(t));
+}
+
+export async function buildRecallDiagnostics(params: {
+  retriever: HybridRetriever;
+  ch1Prose: string;
+  queryChapterIndex: number;
+  seeds: typeof EVAL_FORESHADOWING_SEEDS;
+}): Promise<EvalRecallDiagnostic[]> {
+  const results: EvalRecallDiagnostic[] = [];
+  for (const seed of params.seeds) {
+    const seedTermsInCh1 = findTermsInText(params.ch1Prose, seed.keywords);
+    const res = await params.retriever.retrieve({
+      currentChapterIndex: params.queryChapterIndex,
+      queryText: `${seed.title} ${seed.keywords.join(' ')}`,
+      entityTerms: [...seed.keywords],
+      topK: 5
+    });
+    const topHits = res.hits.map((h) => ({
+      chapterIndex: h.chunk.chapterIndex,
+      score: Number(h.score.toFixed(4)),
+      reasons: h.reasons
+    }));
+    const rankIdx = topHits.findIndex((h) => h.chapterIndex === 1);
+    results.push({
+      queryChapterIndex: params.queryChapterIndex,
+      seedId: seed.id,
+      seedTitle: seed.title,
+      keywords: [...seed.keywords],
+      seedTermsInCh1,
+      topHits,
+      ch1HitRank: rankIdx >= 0 ? rankIdx + 1 : null,
+      hit: rankIdx >= 0
+    });
+  }
+  return results;
+}
