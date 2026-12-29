@@ -27,7 +27,7 @@ AI 小说工厂（Windows x64）已内置：
    - `AZURE_CLIENT_SECRET`（如使用 Client Secret 模式；纯 OIDC 模式可留空）
 4. **触发签名构建**
    - 推送标签 `v0.x.y` 或在 Actions 页面手动触发 `Release Windows (Signed)`。
-   - 工作流会自动执行 `azure/trusted-signing-action@v0.5.3` 对 `release/*.exe` 进行 SHA256 + `http://timestamp.acs.microsoft.com` 时间戳签名，并生成 `SHA256SUMS.txt` 与签名校验摘要。
+   - 工作流会自动执行 `azure/artifact-signing-action@v2.0.0`（原 `azure/trusted-signing-action`）对 `release/*.exe` 进行 SHA256 + `http://timestamp.acs.microsoft.com` 时间戳签名，并生成 `SHA256SUMS.txt` 与签名校验摘要。
 
 ---
 
