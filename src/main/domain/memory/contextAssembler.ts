@@ -13,181 +13,32 @@ import {
   resolveChapterArcMeta
 } from '@shared/utils/chapterArcMeta';
 import type {
-  CharacterDynamicState,
   CharacterRecord,
   ContextManifest,
   ContextManifestDroppedItem,
   ContextManifestItem,
-  ForeshadowingRecord,
-  PovMode,
   RetrievalMode
 } from '@shared/types/domain';
+import { packP2LoreAndSummaries } from './contextBudgetPacker';
+import {
+  formatCharacterBlock,
+  formatWorldRulesCompact,
+  importanceWeight,
+  parseJsonSafe,
+  parseStringArraySafe,
+  type AssembledPromptVariables,
+  type ContextAssemblyInput,
+  type ContextAssemblyResult,
+  type ParsedStyleProfile
+} from './contextFormatters';
 import { LoreMatcher, type TriggeredLoreItem } from './loreMatcher';
 import { estimateTokenCount, truncateTextToTokenBudget } from './tokenCounter';
 
-export interface ContextAssemblyInput {
-  bookId: string;
-  chapterIndex: number;
-  chapterTitle?: string;
-  chapterOutlineBrief?: string;
-  beats?: unknown[] | string;
-  featuredCharacterIds?: string[];
-  prevChapterTailProse?: string;
-  totalInputBudgetTokens?: number;
-  recentChapterWindowSize?: number;
-  recentArcChunkCount?: number;
-  maxRagHits?: number;
-  persistLoreActivationState?: boolean;
-  abortSignal?: AbortSignal;
-}
-
-export interface AssembledPromptVariables {
-  pov_mode: PovMode;
-  banned_phrases_list: string;
-  style_few_shot_samples: string;
-  dynamic_style_samples?: string;
-  p0_world_rules: string;
-  p1_character_cards_and_snapshots: string;
-  p1_open_foreshadowing: string;
-  p2_triggered_lore: string;
-  p2_rolling_summaries: string;
-  p3_rag_memories: string;
-  prev_chapter_tail_prose: string;
-  chapter_mission: string;
-}
-
-export interface ContextAssemblyResult {
-  manifest: ContextManifest;
-  promptVariables: AssembledPromptVariables;
-}
-
-interface ParsedStyleProfile {
-  toneDescription?: string;
-  fewShotSamples?: string[];
-  bannedPhrases?: string[];
-}
-
-interface ParsedCoreCard {
-  data?: {
-    description?: string;
-    personality?: string;
-    mes_example?: string;
-  };
-}
-
-function parseJsonSafe<T>(raw: string | undefined, fallback: T): T {
-  if (!raw) {
-    return fallback;
-  }
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function parseStringArraySafe(raw: string): string[] {
-  const parsed = parseJsonSafe<unknown>(raw, []);
-  if (!Array.isArray(parsed)) {
-    return [];
-  }
-  return parsed.filter((item): item is string => typeof item === 'string');
-}
-
-function formatCharacterBlock(
-  character: CharacterRecord,
-  snapshot: CharacterDynamicState | null,
-  nameById: Map<string, string>
-): string {
-  const core = parseJsonSafe<ParsedCoreCard>(character.coreCardV2Json, {});
-  const aliases = parseStringArraySafe(character.aliasesJson);
-  const lines: string[] = [
-    `### 角色：${character.name}${aliases.length > 0 ? `（别名：${aliases.join(' / ')}）` : ''} [${character.roleTier}]`
-  ];
-
-  const desc = core.data?.description?.trim();
-  const personality = core.data?.personality?.trim();
-  const mesExample = core.data?.mes_example?.trim();
-
-  if (desc) {
-    lines.push(`- 核心设定：${desc}`);
-  }
-  if (personality) {
-    lines.push(`- 性格底线：${personality}`);
-  }
-  if (mesExample) {
-    lines.push(`- 对白声线样本：${mesExample}`);
-  }
-
-  if (snapshot) {
-    lines.push(
-      `- 当前动态快照（截至第${snapshot.effectiveChapterIndex}章）：地点=${snapshot.location || '未知'}；境界/阶层=${snapshot.powerRealm || '未知'}；身心状态=${snapshot.physicalMentalStatus || '正常'}；存活=${snapshot.isAlive ? '是' : '已死亡'}`
-    );
-    if (snapshot.inventory.length > 0) {
-      lines.push(`- 持有物品：${snapshot.inventory.join('、')}`);
-    }
-    if (snapshot.knownSecrets.length > 0) {
-      lines.push(`- 已知情报边界：${snapshot.knownSecrets.join('；')}`);
-    }
-    if (snapshot.relationships.length > 0) {
-      const relSummary = snapshot.relationships
-        .map((rel) => {
-          const targetName = nameById.get(rel.targetId) ?? rel.targetId;
-          return `${targetName}(${rel.label || '关系'}:${rel.attitudeScore}${rel.note ? `,${rel.note}` : ''})`;
-        })
-        .join('；');
-      lines.push(`- 人物关系：${relSummary}`);
-    }
-  } else {
-    lines.push('- 当前动态快照：暂无前期快照（首次登场或初始状态）');
-  }
-
-  return lines.join('\n');
-}
-
-function formatWorldRulesCompact(worldRulesJson: string): string {
-  const parsed = parseJsonSafe<Record<string, unknown>>(worldRulesJson, {});
-  if (Object.keys(parsed).length === 0) {
-    return '';
-  }
-
-  const parts: string[] = [];
-  if (typeof parsed.era_and_geography === 'string' && parsed.era_and_geography.trim()) {
-    parts.push(`时代与版图：${parsed.era_and_geography.trim()}`);
-  }
-  if (Array.isArray(parsed.hard_taboos) && parsed.hard_taboos.length > 0) {
-    const taboos = parsed.hard_taboos
-      .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-      .map((t) => `- ${t.trim()}`);
-    if (taboos.length > 0) {
-      parts.push(`世界铁律：\n${taboos.join('\n')}`);
-    }
-  }
-  if (Array.isArray(parsed.power_or_tech_system) && parsed.power_or_tech_system.length > 0) {
-    const tiers = parsed.power_or_tech_system
-      .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
-      .map(
-        (t) =>
-          `${String(t.tier_order ?? '')}.${String(t.name ?? '')}（上限：${String(t.capability_boundary ?? '')}）`
-      );
-    if (tiers.length > 0) {
-      parts.push(`力量/科技阶梯：${tiers.join(' -> ')}`);
-    }
-  }
-
-  return parts.length > 0 ? parts.join('\n') : JSON.stringify(parsed);
-}
-
-function importanceWeight(importance: ForeshadowingRecord['importance']): number {
-  switch (importance) {
-    case 'main_arc':
-      return 3;
-    case 'sub_plot':
-      return 2;
-    case 'flavor':
-      return 1;
-  }
-}
+export type {
+  AssembledPromptVariables,
+  ContextAssemblyInput,
+  ContextAssemblyResult
+};
 
 export class ContextAssembler {
   constructor(
@@ -306,37 +157,27 @@ export class ContextAssembler {
     let p2Tokens = 0;
     let p3Tokens = 0;
 
-    // -------------------------------------------------------------------------
     // P0: System Rules, Style Anchor, Constant World Rules, Chapter Mission & Tail
-    // -------------------------------------------------------------------------
     const styleProfile = parseJsonSafe<ParsedStyleProfile>(book.styleProfileJson, {});
     const allStyleSamples = this.repo.listStyleSamples?.() ?? [];
     const pinnedSampleTexts = allStyleSamples
       .filter((s) => s.enabled && s.pinned && s.content.trim())
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((s) => s.content.trim());
-    const combinedPinnedFewShots = [
-      ...(styleProfile.fewShotSamples ?? []),
-      ...pinnedSampleTexts
-    ];
     const styleAnchor = buildStyleAnchor({
       povMode: book.povMode,
       toneDescription: styleProfile.toneDescription,
-      fewShotSamples: combinedPinnedFewShots,
+      fewShotSamples: [...(styleProfile.fewShotSamples ?? []), ...pinnedSampleTexts],
       customBannedPhrases: styleProfile.bannedPhrases,
       maxSampleTokens: Math.max(250, Math.floor(totalBudget * 0.12))
     });
-    const bannedPhrases = styleAnchor.bannedPhrases;
-    const styleFewShotText = styleAnchor.fewShotBlock;
-    const styleHeaderTokens = styleAnchor.tokenCount;
-
-    p0Tokens += styleHeaderTokens;
+    p0Tokens += styleAnchor.tokenCount;
     items.push({
       id: 'p0:style_anchor',
       tier: 'P0',
       sourceType: 'style_and_rules',
       label: '叙事视角/禁词表/文风样章',
-      tokenCount: styleHeaderTokens,
+      tokenCount: styleAnchor.tokenCount,
       reason: 'P0必保：防止人称飘移与AI套话'
     });
 
@@ -403,9 +244,7 @@ export class ContextAssembler {
 
     let usedTotal = p0Tokens;
 
-    // -------------------------------------------------------------------------
     // P1: Featured Characters (Core + Snapshot < K) & Volume Goal + Foreshadowing
-    // -------------------------------------------------------------------------
     const featuredIdsSet = new Set<string>(input.featuredCharacterIds ?? []);
     for (const matched of loreMatch.matchedCharacters) {
       featuredIdsSet.add(matched.character.id);
@@ -414,46 +253,29 @@ export class ContextAssembler {
       const protagonist = allCharacters.find(
         (c) => c.isActive && c.roleTier === 'protagonist'
       );
-      if (protagonist) {
-        featuredIdsSet.add(protagonist.id);
-      }
+      if (protagonist) featuredIdsSet.add(protagonist.id);
     }
 
     const tierPriorityRank: Record<CharacterRecord['roleTier'], number> = {
-      protagonist: 0,
-      major: 1,
-      supporting: 2,
-      antagonist: 3
+      protagonist: 0, major: 1, supporting: 2, antagonist: 3
     };
-
     const featuredCharacters = Array.from(featuredIdsSet)
       .map((id) => charById.get(id))
       .filter((c): c is CharacterRecord => Boolean(c && c.isActive))
       .sort((a, b) => {
         const aExplicit = input.featuredCharacterIds?.includes(a.id) ? 0 : 1;
         const bExplicit = input.featuredCharacterIds?.includes(b.id) ? 0 : 1;
-        if (aExplicit !== bExplicit) {
-          return aExplicit - bExplicit;
-        }
+        if (aExplicit !== bExplicit) return aExplicit - bExplicit;
         const rankDiff = tierPriorityRank[a.roleTier] - tierPriorityRank[b.roleTier];
-        if (rankDiff !== 0) {
-          return rankDiff;
-        }
-        return a.name.localeCompare(b.name);
+        return rankDiff !== 0 ? rankDiff : a.name.localeCompare(b.name);
       });
 
     const includedCharacterSnapshots: ContextManifest['includedCharacterSnapshots'] = [];
     const characterBlocks: string[] = [];
-
     for (const char of featuredCharacters) {
-      const snap = stateService.getCharacterStateBeforeChapter(
-        this.repo,
-        char.id,
-        input.chapterIndex
-      );
+      const snap = stateService.getCharacterStateBeforeChapter(this.repo, char.id, input.chapterIndex);
       const block = formatCharacterBlock(char, snap, nameById);
       const blockTokens = estimateTokenCount(block);
-
       if (usedTotal + blockTokens <= totalBudget) {
         usedTotal += blockTokens;
         p1Tokens += blockTokens;
@@ -556,27 +378,21 @@ export class ContextAssembler {
           : 0;
         const aPriority = importanceWeight(a.importance) + aLinked + aPlanned;
         const bPriority = importanceWeight(b.importance) + bLinked + bPlanned;
-        if (bPriority !== aPriority) {
-          return bPriority - aPriority;
-        }
+        if (bPriority !== aPriority) return bPriority - aPriority;
         const aStaleness = input.chapterIndex - a.lastReferencedChapter;
         const bStaleness = input.chapterIndex - b.lastReferencedChapter;
-        if (bStaleness !== aStaleness) {
-          return bStaleness - aStaleness;
-        }
-        return a.plantedChapterIndex - b.plantedChapterIndex;
+        return bStaleness !== aStaleness
+          ? bStaleness - aStaleness
+          : a.plantedChapterIndex - b.plantedChapterIndex;
       });
 
     const includedForeshadowingIds: string[] = [];
     for (const fs of activeForeshadowing) {
       const gap = input.chapterIndex - fs.lastReferencedChapter;
       const plannedMatch = findMatchingForeshadowingAction(fs.title, plannedActions);
-      const plannedTag = plannedMatch
-        ? `[本章计划:${plannedMatch.action}] `
-        : '';
+      const plannedTag = plannedMatch ? `[本章计划:${plannedMatch.action}] ` : '';
       const line = `- ${plannedTag}[${fs.importance}/${fs.status}] 《${fs.title}》（第${fs.plantedChapterIndex}章埋下，已${gap}章未提及）：${fs.description}${plannedMatch?.note ? `（计划说明：${plannedMatch.note}）` : ''}`;
       const lineTokens = estimateTokenCount(line);
-
       if (usedTotal + lineTokens <= totalBudget) {
         usedTotal += lineTokens;
         p1Tokens += lineTokens;
@@ -602,289 +418,47 @@ export class ContextAssembler {
       }
     }
 
-    // -------------------------------------------------------------------------
     // P2: 2-Layer Triggered Lorebook & 3-Tier Rolling Summaries
-    // -------------------------------------------------------------------------
-    const p2RemainingBudget = Math.max(0, totalBudget - usedTotal);
-
-    // Prepare P2 Lorebook candidates (already sorted by insertionOrder ASC)
-    const loreCandidates = loreMatch.dynamicEntries.map((item) => {
-      const text = `【${item.entry.title}】(${item.entry.category})\n${item.entry.content}`;
-      return {
-        item,
-        text,
-        tokens: estimateTokenCount(text)
-      };
-    });
-
-    // Prepare P2 Rolling Summary candidates (ordered by recency priority)
     const recentChaptersRaw = this.repo
       .listChaptersBefore(input.chapterIndex, recentChapterWindowSize)
       .filter((ch) => ch.summaryShort.trim().length > 0);
-    // Prioritize newest chapters first when packing, then render chronologically
-    const recentChaptersByRecency = [...recentChaptersRaw].reverse();
-
-    const arcChunksByRecency = this.repo
+    const arcChunks = this.repo
       .listAllArcChunkSummaries()
       .filter((arc) => arc.endChapter < input.chapterIndex)
-      .slice(-recentArcChunkCount)
-      .reverse();
-
-    const pastVolumesByRecency = currentVolume
-      ? volumes
-          .filter(
-            (v) =>
-              v.volumeIndex < currentVolume.volumeIndex &&
-              v.summaryText.trim().length > 0
-          )
-          .reverse()
+      .slice(-recentArcChunkCount);
+    const pastVolumes = currentVolume
+      ? volumes.filter(
+          (v) => v.volumeIndex < currentVolume.volumeIndex && v.summaryText.trim().length > 0
+        )
       : [];
 
-    type SummaryCandidate =
-      | {
-          kind: 'recent_chapter';
-          id: string;
-          label: string;
-          chapterIndex: number;
-          text: string;
-          tokens: number;
-        }
-      | {
-          kind: 'arc_chunk';
-          id: string;
-          label: string;
-          startChapter: number;
-          endChapter: number;
-          text: string;
-          tokens: number;
-        }
-      | {
-          kind: 'volume';
-          id: string;
-          label: string;
-          volumeIndex: number;
-          text: string;
-          tokens: number;
-        };
+    const p2Packed = packP2LoreAndSummaries({
+      p2RemainingBudget: Math.max(0, totalBudget - usedTotal),
+      dynamicEntries: loreMatch.dynamicEntries,
+      includedLoreConstant,
+      recentChaptersRaw,
+      arcChunks,
+      pastVolumes,
+      items,
+      droppedItems
+    });
+    usedTotal += p2Packed.p2TokensUsed;
+    p2Tokens += p2Packed.p2TokensUsed;
 
-    const summaryCandidates: SummaryCandidate[] = [
-      ...recentChaptersByRecency.map((ch) => {
-        const text = `第${ch.chapterIndex}章《${ch.title}》摘要：${ch.summaryShort.trim()}`;
-        return {
-          kind: 'recent_chapter' as const,
-          id: `summary:ch:${ch.chapterIndex}`,
-          label: `第${ch.chapterIndex}章摘要`,
-          chapterIndex: ch.chapterIndex,
-          text,
-          tokens: estimateTokenCount(text)
-        };
-      }),
-      ...arcChunksByRecency.map((arc) => {
-        const text = `第${arc.startChapter}-${arc.endChapter}章中观阶段摘要：${arc.summaryText.trim()}`;
-        return {
-          kind: 'arc_chunk' as const,
-          id: `summary:arc:${arc.startChapter}-${arc.endChapter}`,
-          label: `第${arc.startChapter}-${arc.endChapter}章块摘要`,
-          startChapter: arc.startChapter,
-          endChapter: arc.endChapter,
-          text,
-          tokens: estimateTokenCount(text)
-        };
-      }),
-      ...pastVolumesByRecency.map((vol) => {
-        const text = `第${vol.volumeIndex}卷《${vol.title}》史实摘要：${vol.summaryText.trim()}`;
-        return {
-          kind: 'volume' as const,
-          id: `summary:vol:${vol.volumeIndex}`,
-          label: `第${vol.volumeIndex}卷摘要`,
-          volumeIndex: vol.volumeIndex,
-          text,
-          tokens: estimateTokenCount(text)
-        };
-      })
-    ];
-
-    const selectedLoreSet = new Set<string>();
-    const selectedSummarySet = new Set<string>();
-
-    // Balanced Pass 1 within P2 (~55% Lore / ~45% Summaries), followed by spillover Pass 2
-    const loreInitialCap = Math.floor(p2RemainingBudget * 0.56);
-    const summaryInitialCap = Math.floor(p2RemainingBudget * 0.44);
-
-    let loreUsed = 0;
-    for (const candidate of loreCandidates) {
-      if (loreUsed + candidate.tokens <= loreInitialCap) {
-        selectedLoreSet.add(candidate.item.entry.id);
-        loreUsed += candidate.tokens;
-      }
-    }
-
-    let summaryUsed = 0;
-    for (const candidate of summaryCandidates) {
-      if (summaryUsed + candidate.tokens <= summaryInitialCap) {
-        selectedSummarySet.add(candidate.id);
-        summaryUsed += candidate.tokens;
-      }
-    }
-
-    // Spillover Pass 2: fill any remaining P2 budget (Lorebook first by insertionOrder, then summaries)
-    let p2CurrentUsed = loreUsed + summaryUsed;
-    for (const candidate of loreCandidates) {
-      if (selectedLoreSet.has(candidate.item.entry.id)) {
-        continue;
-      }
-      if (p2CurrentUsed + candidate.tokens <= p2RemainingBudget) {
-        selectedLoreSet.add(candidate.item.entry.id);
-        p2CurrentUsed += candidate.tokens;
-      }
-    }
-    for (const candidate of summaryCandidates) {
-      if (selectedSummarySet.has(candidate.id)) {
-        continue;
-      }
-      if (p2CurrentUsed + candidate.tokens <= p2RemainingBudget) {
-        selectedSummarySet.add(candidate.id);
-        p2CurrentUsed += candidate.tokens;
-      }
-    }
-
-    const includedLoreTexts: string[] = [];
-    const triggeredLoreManifest: ContextManifest['triggeredLoreEntries'] = [];
-    for (const { item, tokens } of includedLoreConstant) {
-      triggeredLoreManifest.push({
-        loreId: item.entry.id,
-        title: item.entry.title,
-        depth: 0,
-        matchedKeys: item.matchedKeys,
-        constant: true,
-        tokenCount: tokens
-      });
-    }
-
-    for (const candidate of loreCandidates) {
-      if (selectedLoreSet.has(candidate.item.entry.id)) {
-        usedTotal += candidate.tokens;
-        p2Tokens += candidate.tokens;
-        includedLoreTexts.push(candidate.text);
-        triggeredLoreManifest.push({
-          loreId: candidate.item.entry.id,
-          title: candidate.item.entry.title,
-          depth: candidate.item.depth,
-          matchedKeys: candidate.item.matchedKeys,
-          constant: false,
-          tokenCount: candidate.tokens
-        });
-        items.push({
-          id: `lore:${candidate.item.entry.id}`,
-          tier: 'P2',
-          sourceType: 'lore_triggered',
-          label: candidate.item.entry.title,
-          tokenCount: candidate.tokens,
-          reason: `P2第${candidate.item.depth}层递归触发（关键词：${candidate.item.matchedKeys.join(',')}）`
-        });
-      } else {
-        droppedItems.push({
-          id: `lore:${candidate.item.entry.id}`,
-          tier: 'P2',
-          sourceType: 'lore_triggered',
-          label: candidate.item.entry.title,
-          tokenCount: candidate.tokens,
-          dropReason: 'budget_exceeded'
-        });
-      }
-    }
-
-    const includedRecentChapters: number[] = [];
-    const includedArcChunks: Array<{ startChapter: number; endChapter: number }> = [];
-    const includedVolumeSummaries: number[] = [];
-    const selectedSummaryCandidates: SummaryCandidate[] = [];
-
-    for (const candidate of summaryCandidates) {
-      if (selectedSummarySet.has(candidate.id)) {
-        usedTotal += candidate.tokens;
-        p2Tokens += candidate.tokens;
-        selectedSummaryCandidates.push(candidate);
-        const sourceType =
-          candidate.kind === 'recent_chapter'
-            ? 'summary_recent_chapter'
-            : candidate.kind === 'arc_chunk'
-              ? 'summary_arc_chunk'
-              : 'summary_volume';
-        items.push({
-          id: candidate.id,
-          tier: 'P2',
-          sourceType,
-          label: candidate.label,
-          tokenCount: candidate.tokens,
-          reason: 'P2三级滚动摘要'
-        });
-
-        if (candidate.kind === 'recent_chapter') {
-          includedRecentChapters.push(candidate.chapterIndex);
-        } else if (candidate.kind === 'arc_chunk') {
-          includedArcChunks.push({
-            startChapter: candidate.startChapter,
-            endChapter: candidate.endChapter
-          });
-        } else {
-          includedVolumeSummaries.push(candidate.volumeIndex);
-        }
-      } else {
-        const sourceType =
-          candidate.kind === 'recent_chapter'
-            ? 'summary_recent_chapter'
-            : candidate.kind === 'arc_chunk'
-              ? 'summary_arc_chunk'
-              : 'summary_volume';
-        droppedItems.push({
-          id: candidate.id,
-          tier: 'P2',
-          sourceType,
-          label: candidate.label,
-          tokenCount: candidate.tokens,
-          dropReason: 'budget_exceeded'
-        });
-      }
-    }
-
-    includedRecentChapters.sort((a, b) => a - b);
-    includedArcChunks.sort((a, b) => a.startChapter - b.startChapter);
-    includedVolumeSummaries.sort((a, b) => a - b);
-
-    // Format summaries chronologically for reading clarity
-    const summaryTextParts: string[] = [];
-    const volSummaries = selectedSummaryCandidates
-      .filter((s) => s.kind === 'volume')
-      .sort((a, b) => a.volumeIndex - b.volumeIndex);
-    const arcSummaries = selectedSummaryCandidates
-      .filter((s) => s.kind === 'arc_chunk')
-      .sort((a, b) => a.startChapter - b.startChapter);
-    const chSummaries = selectedSummaryCandidates
-      .filter((s) => s.kind === 'recent_chapter')
-      .sort((a, b) => a.chapterIndex - b.chapterIndex);
-
-    for (const s of [...volSummaries, ...arcSummaries, ...chSummaries]) {
-      summaryTextParts.push(s.text);
-    }
-
-    // -------------------------------------------------------------------------
-    // P3: Distant Historical RAG Recall (Deduplicating Recent Window & Included Lore)
-    // -------------------------------------------------------------------------
+    // P3: Distant Historical RAG Recall
     let retrievalMode: RetrievalMode = 'fts_fallback';
     let retrievalNotice: string | undefined;
     const ragManifest: ContextManifest['ragChunks'] = [];
     const ragBlocks: string[] = [];
 
-    const recentWindowChapterSet = new Set<number>(includedRecentChapters);
+    const recentWindowChapterSet = new Set<number>(p2Packed.includedRecentChapters);
     if (prevChapterTailProse && input.chapterIndex > 1) {
       recentWindowChapterSet.add(input.chapterIndex - 1);
     }
     const excludedLoreIds = new Set<string>(
-      triggeredLoreManifest.map((item) => item.loreId)
+      p2Packed.triggeredLoreManifest.map((item) => item.loreId)
     );
-    for (const lockedId of loreMatch.spoilerLockedIds) {
-      excludedLoreIds.add(lockedId);
-    }
+    for (const lockedId of loreMatch.spoilerLockedIds) excludedLoreIds.add(lockedId);
     for (const lore of allLore) {
       if (
         !lore.enabled ||
@@ -900,14 +474,12 @@ export class ContextAssembler {
       for (const char of featuredCharacters) {
         entityTerms.push(char.name, ...parseStringArraySafe(char.aliasesJson));
       }
-      for (const lore of triggeredLoreManifest) {
+      for (const lore of p2Packed.triggeredLoreManifest) {
         entityTerms.push(lore.title, ...lore.matchedKeys.filter((k) => k !== '*constant*'));
       }
 
       const retrievalResult = await this.options.retriever.retrieve({
-        queryText: [chapterTitle, chapterOutlineBrief, beatsText]
-          .filter(Boolean)
-          .join('\n'),
+        queryText: [chapterTitle, chapterOutlineBrief, beatsText].filter(Boolean).join('\n'),
         currentChapterIndex: input.chapterIndex,
         excludeChapterIndices: Array.from(recentWindowChapterSet),
         excludeLoreIds: Array.from(excludedLoreIds),
@@ -940,10 +512,8 @@ export class ContextAssembler {
           });
           continue;
         }
-
         const formattedHit = `[第${hit.chunk.chapterIndex}章 | ${hit.chunk.sourceType} | 匹配:${hit.reasons.join(';')}]\n${hit.chunk.chunkText}`;
         const hitTokens = estimateTokenCount(formattedHit);
-
         if (usedTotal + hitTokens <= totalBudget) {
           usedTotal += hitTokens;
           p3Tokens += hitTokens;
@@ -976,22 +546,17 @@ export class ContextAssembler {
       }
     }
 
-    const constantLoreText = includedLoreConstant
-      .map((entry) => entry.text)
-      .join('\n\n');
-
-    const p0WorldRulesCombined = [compactWorldRules, constantLoreText]
+    const p0WorldRulesCombined = [
+      compactWorldRules,
+      includedLoreConstant.map((entry) => entry.text).join('\n\n')
+    ]
       .filter(Boolean)
       .join('\n\n');
 
     const remainingBeforeDynamic = Math.max(0, totalBudget - usedTotal);
     const dynamicStyleMaxTokens =
       remainingBeforeDynamic >= 120
-        ? Math.min(
-            900,
-            remainingBeforeDynamic,
-            Math.max(200, Math.floor(remainingBeforeDynamic * 0.18))
-          )
+        ? Math.min(900, remainingBeforeDynamic, Math.max(200, Math.floor(remainingBeforeDynamic * 0.18)))
         : 120;
     const dynamicStyleSelection = selectDynamicStyleSamples({
       samples: allStyleSamples,
@@ -1000,8 +565,7 @@ export class ContextAssembler {
       maxTokens: dynamicStyleMaxTokens
     });
     const hasDynamicStyle =
-      dynamicStyleSelection.tokenCount > 0 &&
-      Boolean(dynamicStyleSelection.formattedBlock);
+      dynamicStyleSelection.tokenCount > 0 && Boolean(dynamicStyleSelection.formattedBlock);
     const includeDynamicStyle =
       hasDynamicStyle && usedTotal + dynamicStyleSelection.tokenCount <= totalBudget;
     if (includeDynamicStyle) {
@@ -1028,54 +592,42 @@ export class ContextAssembler {
 
     const promptVariables: AssembledPromptVariables = {
       pov_mode: book.povMode,
-      banned_phrases_list: bannedPhrases.join('、'),
-      style_few_shot_samples: styleFewShotText,
-      ...(includeDynamicStyle
-        ? { dynamic_style_samples: dynamicStyleSelection.formattedBlock }
-        : {}),
+      banned_phrases_list: styleAnchor.bannedPhrases.join('、'),
+      style_few_shot_samples: styleAnchor.fewShotBlock,
+      ...(includeDynamicStyle ? { dynamic_style_samples: dynamicStyleSelection.formattedBlock } : {}),
       p0_world_rules: p0WorldRulesCombined || '（暂无额外世界铁律）',
       p1_character_cards_and_snapshots:
         characterBlocks.join('\n\n') || '（本章暂无指定出场角色档案）',
-      p1_open_foreshadowing:
-        p1ForeshadowLines.join('\n') || '（暂无待推进的活跃伏笔）',
+      p1_open_foreshadowing: p1ForeshadowLines.join('\n') || '（暂无待推进的活跃伏笔）',
       p2_triggered_lore:
-        includedLoreTexts.join('\n\n') || '（本章未触发额外动态词条）',
+        p2Packed.includedLoreTexts.join('\n\n') || '（本章未触发额外动态词条）',
       p2_rolling_summaries:
-        summaryTextParts.join('\n\n') || '（尚无前情摘要，此为开篇阶段）',
-      p3_rag_memories:
-        ragBlocks.join('\n\n') || '（未召回额外远期片段）',
-      prev_chapter_tail_prose:
-        prevChapterTailProse || '（本书开篇首章，无前章尾段）',
+        p2Packed.summaryTextParts.join('\n\n') || '（尚无前情摘要，此为开篇阶段）',
+      p3_rag_memories: ragBlocks.join('\n\n') || '（未召回额外远期片段）',
+      prev_chapter_tail_prose: prevChapterTailProse || '（本书开篇首章，无前章尾段）',
       chapter_mission: chapterMissionText
     };
 
-    const manifest: ContextManifest = {
-      chapterIndex: input.chapterIndex,
-      totalBudgetTokens: totalBudget,
-      totalUsedTokens: usedTotal,
-      retrievalMode,
-      ...(retrievalNotice ? { retrievalNotice } : {}),
-      tierUsage: {
-        p0: p0Tokens,
-        p1: p1Tokens,
-        p2: p2Tokens,
-        p3: p3Tokens
-      },
-      includedCharacterSnapshots,
-      triggeredLoreEntries: triggeredLoreManifest,
-      rollingSummaries: {
-        recentChapters: includedRecentChapters,
-        arcChunks: includedArcChunks,
-        volumeSummaries: includedVolumeSummaries
-      },
-      ragChunks: ragManifest,
-      foreshadowingIds: includedForeshadowingIds,
-      items,
-      droppedItems
-    };
-
     return {
-      manifest,
+      manifest: {
+        chapterIndex: input.chapterIndex,
+        totalBudgetTokens: totalBudget,
+        totalUsedTokens: usedTotal,
+        retrievalMode,
+        ...(retrievalNotice ? { retrievalNotice } : {}),
+        tierUsage: { p0: p0Tokens, p1: p1Tokens, p2: p2Tokens, p3: p3Tokens },
+        includedCharacterSnapshots,
+        triggeredLoreEntries: p2Packed.triggeredLoreManifest,
+        rollingSummaries: {
+          recentChapters: p2Packed.includedRecentChapters,
+          arcChunks: p2Packed.includedArcChunks,
+          volumeSummaries: p2Packed.includedVolumeSummaries
+        },
+        ragChunks: ragManifest,
+        foreshadowingIds: includedForeshadowingIds,
+        items,
+        droppedItems
+      },
       promptVariables
     };
   }
@@ -1086,8 +638,7 @@ export class ContextAssembler {
     excludedLoreIds: Set<string>
   ): boolean {
     if (
-      (hit.chunk.sourceType === 'chapter_prose' ||
-        hit.chunk.sourceType === 'chapter_summary') &&
+      (hit.chunk.sourceType === 'chapter_prose' || hit.chunk.sourceType === 'chapter_summary') &&
       recentChapters.has(hit.chunk.chapterIndex)
     ) {
       return true;

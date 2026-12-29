@@ -5,7 +5,6 @@ import type {
   LoreSimilarityPort,
   MemoryChunkBuilderPort,
   MemoryChunkPrepareInput,
-  MemoryRetrievalHit,
   MemoryRetrievalQuery,
   MemoryRetrievalResult,
   MemoryRetrieverPort,
@@ -25,16 +24,23 @@ import {
   extractQueryKeywords,
   segmentChineseForFts
 } from './chineseTokenizer';
-import {
-  bytesToFloat32Array,
-  computeRrfScores,
-  cosineSimilarity,
-  float32ArrayToBytes
-} from './vectorMath';
+import { float32ArrayToBytes } from './vectorMath';
 import { VectorIndexCache } from './vectorIndexCache';
+import {
+  DEFAULT_LORE_SIMILARITY_THRESHOLD,
+  MAX_EMBEDDING_BATCH_SIZE,
+  checkSimilarFormalLoreImpl,
+  truncateForEmbedding
+} from './hybridLoreSimilarity';
+import {
+  FTS_FALLBACK_NOTICE,
+  dedupeNormalizedTerms,
+  maybeRerankImpl,
+  runModeAHybridImpl,
+  runModeBFallbackImpl
+} from './hybridScorer';
 
-export const FTS_FALLBACK_NOTICE =
-  '当前启用本地语义增强检索（FTS5 + 实体别名共振）';
+export { DEFAULT_LORE_SIMILARITY_THRESHOLD, FTS_FALLBACK_NOTICE };
 
 export function createModelRouterEmbeddingClient(
   router: ModelRouter,
@@ -56,10 +62,6 @@ export function createModelRouterEmbeddingClient(
 }
 
 export type IndexMemoryInput = MemoryChunkPrepareInput;
-
-export const DEFAULT_LORE_SIMILARITY_THRESHOLD = 0.78;
-const MAX_EMBEDDING_BATCH_SIZE = 32;
-const MAX_EMBEDDING_QUERY_CHARS = 4_000;
 
 export class HybridRetriever
   implements MemoryRetrieverPort, MemoryChunkBuilderPort, LoreSimilarityPort
@@ -386,252 +388,13 @@ export class HybridRetriever
     reason?: string;
     formalVectorCount: number;
   }> {
-    const empty = candidates.map(() => null);
-    if (!this.embeddingClient || candidates.length === 0) {
-      return { matches: empty, degraded: false, formalVectorCount: 0 };
-    }
-    const threshold = options.threshold ?? DEFAULT_LORE_SIMILARITY_THRESHOLD;
-    const modelName = this.embeddingClient.model.trim();
-    const enabledLore = this.repo.listLoreEntries().filter((entry) => entry.enabled);
-    if (enabledLore.length === 0) {
-      return { matches: empty, degraded: false, formalVectorCount: 0 };
-    }
-
-    const loreById = new Map(enabledLore.map((entry) => [entry.id, entry]));
-    const existingChunks = this.repo.listMemoryChunks({ sourceTypes: ['lore'] });
-    const vectorsByLoreId = new Map<string, Float32Array[]>();
-
-    for (const chunk of existingChunks) {
-      if (!loreById.has(chunk.sourceId)) {
-        continue;
-      }
-      if (
-        !chunk.embeddingBlob ||
-        !chunk.embeddingDim ||
-        (chunk.embeddingModel ?? '').trim() !== modelName
-      ) {
-        continue;
-      }
-      const vec = bytesToFloat32Array(chunk.embeddingBlob);
-      const list = vectorsByLoreId.get(chunk.sourceId);
-      if (list) {
-        list.push(vec);
-      } else {
-        vectorsByLoreId.set(chunk.sourceId, [vec]);
-      }
-    }
-
-    let degraded = false;
-    let reason: string | undefined;
-
-    if (options.embedMissingFormalLore) {
-      const missingEntries = enabledLore.filter(
-        (entry) => !vectorsByLoreId.has(entry.id)
-      );
-      if (missingEntries.length > 0) {
-        const pendingPieces: Array<{
-          entry: (typeof missingEntries)[number];
-          pieceIndex: number;
-          piece: string;
-          extraTerms: string[];
-        }> = [];
-        for (const entry of missingEntries) {
-          const extraTerms: string[] = [entry.title];
-          try {
-            const k1 = JSON.parse(entry.keysJson);
-            if (Array.isArray(k1)) {
-              extraTerms.push(...k1.filter((x): x is string => typeof x === 'string'));
-            }
-          } catch {
-            // ignore malformed keysJson
-          }
-          const pieces = chunkTextForMemory(`${entry.title}\n${entry.content}`);
-          for (let i = 0; i < pieces.length; i += 1) {
-            pendingPieces.push({ entry, pieceIndex: i, piece: pieces[i]!, extraTerms });
-          }
-        }
-
-        const embeddedPieces: Float32Array[] = [];
-        try {
-          for (
-            let offset = 0;
-            offset < pendingPieces.length;
-            offset += MAX_EMBEDDING_BATCH_SIZE
-          ) {
-            if (options.abortSignal?.aborted) {
-              const abortErr = new Error('Lore similarity check aborted.');
-              abortErr.name = 'AbortError';
-              throw abortErr;
-            }
-            const batch = pendingPieces
-              .slice(offset, offset + MAX_EMBEDDING_BATCH_SIZE)
-              .map((item) => item.piece);
-            const batchVecs = await this.embeddingClient.embed(
-              batch,
-              'RETRIEVAL_DOCUMENT',
-              options.abortSignal
-            );
-            if (batchVecs.length !== batch.length) {
-              degraded = true;
-              reason = 'Embedding 返回向量数量与输入不一致';
-              break;
-            }
-            embeddedPieces.push(...batchVecs);
-          }
-        } catch (err) {
-          if (isAbortError(err, options.abortSignal)) {
-            throw err;
-          }
-          degraded = true;
-          reason = err instanceof Error ? err.message : String(err);
-        }
-
-        if (!degraded && embeddedPieces.length === pendingPieces.length) {
-          const chunksByLoreId = new Map<string, MemoryChunkRecord[]>();
-          for (let i = 0; i < pendingPieces.length; i += 1) {
-            const item = pendingPieces[i]!;
-            const vec = embeddedPieces[i]!;
-            const segmented = segmentChineseForFts(item.piece, {
-              extraTerms: item.extraTerms,
-              includeBigrams: true
-            });
-            const record: MemoryChunkRecord = {
-              id: `lore:${item.entry.id}:${item.pieceIndex}`,
-              sourceType: 'lore',
-              sourceId: item.entry.id,
-              chapterIndex: item.entry.unlockedChapterIndex,
-              chunkText: item.piece,
-              segmentedTokens: segmented || item.piece,
-              embeddingModel: modelName,
-              embeddingDim: vec.length,
-              embeddingBlob: float32ArrayToBytes(vec)
-            };
-            const list = chunksByLoreId.get(item.entry.id);
-            if (list) {
-              list.push(record);
-            } else {
-              chunksByLoreId.set(item.entry.id, [record]);
-            }
-            const vecList = vectorsByLoreId.get(item.entry.id);
-            if (vecList) {
-              vecList.push(vec);
-            } else {
-              vectorsByLoreId.set(item.entry.id, [vec]);
-            }
-          }
-          this.repo.transaction(() => {
-            for (const [loreId, records] of chunksByLoreId.entries()) {
-              this.repo.deleteMemoryChunksBySource('lore', loreId);
-              for (const rec of records) {
-                this.repo.upsertMemoryChunk(rec);
-              }
-            }
-          });
-          this.vectorIndexCache.invalidate();
-        }
-      }
-    }
-
-    if (vectorsByLoreId.size === 0) {
-      return {
-        matches: empty,
-        degraded,
-        ...(reason ? { reason } : {}),
-        formalVectorCount: 0
-      };
-    }
-
-    if (degraded) {
-      return {
-        matches: empty,
-        degraded: true,
-        ...(reason ? { reason } : {}),
-        formalVectorCount: vectorsByLoreId.size
-      };
-    }
-
-    const candidateTexts = candidates.map((cand) => {
-      const keyLine =
-        cand.keys && cand.keys.length > 0 ? `\n关键词：${cand.keys.join('、')}` : '';
-      const raw = `${cand.title}${keyLine}\n${cand.content}`.trim();
-      if (raw.length <= MAX_EMBEDDING_QUERY_CHARS) {
-        return raw;
-      }
-      let cut = MAX_EMBEDDING_QUERY_CHARS;
-      const prev = raw.charCodeAt(cut - 1);
-      if (prev >= 0xd800 && prev <= 0xdbff) {
-        cut -= 1;
-      }
-      return raw.slice(0, cut);
+    return checkSimilarFormalLoreImpl({
+      repo: this.repo,
+      embeddingClient: this.embeddingClient,
+      invalidateVectorCache: () => this.vectorIndexCache.invalidate(),
+      candidates,
+      options
     });
-
-    const candidateVectors: Float32Array[] = [];
-    try {
-      for (let offset = 0; offset < candidateTexts.length; offset += MAX_EMBEDDING_BATCH_SIZE) {
-        if (options.abortSignal?.aborted) {
-          const abortErr = new Error('Lore similarity check aborted.');
-          abortErr.name = 'AbortError';
-          throw abortErr;
-        }
-        const batch = candidateTexts.slice(offset, offset + MAX_EMBEDDING_BATCH_SIZE);
-        const embedded = await this.embeddingClient.embed(
-          batch,
-          'RETRIEVAL_DOCUMENT',
-          options.abortSignal
-        );
-        if (embedded.length !== batch.length) {
-          return {
-            matches: empty,
-            degraded: true,
-            reason: 'Embedding 返回向量数量与输入不一致',
-            formalVectorCount: vectorsByLoreId.size
-          };
-        }
-        candidateVectors.push(...embedded);
-      }
-    } catch (err) {
-      if (isAbortError(err, options.abortSignal)) {
-        throw err;
-      }
-      // Gracefully degrade when embedding provider errors out.
-      return {
-        matches: empty,
-        degraded: true,
-        reason: err instanceof Error ? err.message : String(err),
-        formalVectorCount: vectorsByLoreId.size
-      };
-    }
-
-    const matches = candidateVectors.map((candVec) => {
-      let best: LoreSimilarityMatch | null = null;
-      for (const [loreId, loreVecs] of vectorsByLoreId.entries()) {
-        const loreEntry = loreById.get(loreId);
-        if (!loreEntry) {
-          continue;
-        }
-        for (const loreVec of loreVecs) {
-          if (loreVec.length !== candVec.length) {
-            continue;
-          }
-          const score = cosineSimilarity(candVec, loreVec);
-          if (score >= threshold && (!best || score > best.score)) {
-            best = {
-              loreId,
-              title: loreEntry.title,
-              score: Number(score.toFixed(4)),
-              model: modelName
-            };
-          }
-        }
-      }
-      return best;
-    });
-
-    return {
-      matches,
-      degraded: false,
-      formalVectorCount: vectorsByLoreId.size
-    };
   }
 
   async prepareTextChunks(input: MemoryChunkPrepareInput): Promise<MemoryChunkRecord[]> {
@@ -747,7 +510,7 @@ export class HybridRetriever
 
     const eligibleMap = new Map(eligibleChunks.map((chunk) => [chunk.id, chunk]));
 
-    const entityTerms = this.dedupeNormalizedTerms(query.entityTerms ?? []);
+    const entityTerms = dedupeNormalizedTerms(query.entityTerms ?? []);
     const queryWithEntities = [query.queryText, ...entityTerms].filter(Boolean).join(' ');
     const queryKeywords = extractQueryKeywords(queryWithEntities, {
       extraTerms: entityTerms,
@@ -768,15 +531,7 @@ export class HybridRetriever
 
     if (this.embeddingClient && query.queryText.trim()) {
       try {
-        let queryForEmbedding = query.queryText;
-        if (queryForEmbedding.length > MAX_EMBEDDING_QUERY_CHARS) {
-          let cut = MAX_EMBEDDING_QUERY_CHARS;
-          const prev = queryForEmbedding.charCodeAt(cut - 1);
-          if (prev >= 0xd800 && prev <= 0xdbff) {
-            cut -= 1;
-          }
-          queryForEmbedding = queryForEmbedding.slice(0, cut);
-        }
+        const queryForEmbedding = truncateForEmbedding(query.queryText);
         const vectors = await this.embeddingClient.embed(
           [queryForEmbedding],
           'RETRIEVAL_QUERY',
@@ -784,7 +539,8 @@ export class HybridRetriever
         );
         const queryVector = vectors[0];
         if (queryVector && queryVector.length > 0) {
-          const modeARes = this.runModeAHybrid({
+          const modeARes = runModeAHybridImpl({
+            vectorIndexCache: this.vectorIndexCache,
             eligibleChunks,
             eligibleMap,
             filteredFtsHits,
@@ -794,7 +550,13 @@ export class HybridRetriever
             foreshadowingHints: query.foreshadowingHints ?? [],
             topK: this.rerankerClient ? Math.max(topK, 20) : topK
           });
-          return this.maybeRerank(modeARes, query.queryText, topK, query.abortSignal);
+          return maybeRerankImpl(
+            this.rerankerClient,
+            modeARes,
+            query.queryText,
+            topK,
+            query.abortSignal
+          );
         }
       } catch (err) {
         if (isAbortError(err, query.abortSignal)) {
@@ -804,7 +566,7 @@ export class HybridRetriever
       }
     }
 
-    const modeBRes = this.runModeBFallback({
+    const modeBRes = runModeBFallbackImpl({
       eligibleChunks,
       eligibleMap,
       filteredFtsHits,
@@ -812,340 +574,12 @@ export class HybridRetriever
       foreshadowingHints: query.foreshadowingHints ?? [],
       topK: this.rerankerClient ? Math.max(topK, 20) : topK
     });
-    return this.maybeRerank(modeBRes, query.queryText, topK, query.abortSignal);
-  }
-
-  private async maybeRerank(
-    result: MemoryRetrievalResult,
-    queryText: string,
-    topK: number,
-    abortSignal?: AbortSignal
-  ): Promise<MemoryRetrievalResult> {
-    if (
-      !this.rerankerClient ||
-      !queryText.trim() ||
-      result.hits.length <= 1
-    ) {
-      return {
-        ...result,
-        hits: result.hits.slice(0, topK)
-      };
-    }
-
-    const candidates = result.hits.slice(0, 20);
-    try {
-      const reranked = await this.rerankerClient.rerank(
-        queryText,
-        candidates.map((hit) => hit.chunk.chunkText),
-        topK,
-        abortSignal
-      );
-      if (reranked.length === 0) {
-        return {
-          ...result,
-          hits: candidates.slice(0, topK)
-        };
-      }
-      const nextHits: MemoryRetrievalHit[] = [];
-      for (const item of reranked) {
-        const hit = candidates[item.index];
-        if (!hit) continue;
-        nextHits.push({
-          ...hit,
-          score: Number(item.relevanceScore.toFixed(6)),
-          reasons: [
-            ...hit.reasons,
-            `rerank(${this.rerankerClient.model}:${item.relevanceScore.toFixed(3)})`
-          ]
-        });
-      }
-      return {
-        ...result,
-        hits: nextHits.length > 0 ? nextHits : candidates.slice(0, topK)
-      };
-    } catch (err) {
-      if (isAbortError(err, abortSignal)) {
-        throw err;
-      }
-      // Gracefully degrade to RRF ordering without failing chapter generation.
-      return {
-        ...result,
-        hits: candidates.slice(0, topK),
-        notice: result.notice
-          ? `${result.notice}（Reranker 暂不可用，已回退 RRF 排序）`
-          : 'Reranker 暂不可用，已回退 RRF 排序'
-      };
-    }
-  }
-
-  private runModeAHybrid(params: {
-    eligibleChunks: MemoryChunkRecord[];
-    eligibleMap: Map<string, MemoryChunkRecord>;
-    filteredFtsHits: Array<{ chunkId: string; rank: number }>;
-    queryVector: Float32Array;
-    queryModel: string;
-    entityTerms: string[];
-    foreshadowingHints: NonNullable<MemoryRetrievalQuery['foreshadowingHints']>;
-    topK: number;
-  }): MemoryRetrievalResult {
-    const normalizedQueryModel = params.queryModel.trim();
-    const {
-      scored: vectorScored,
-      embeddedChunkCount,
-      compatibleChunkCount
-    } = this.vectorIndexCache.scoreEligibleChunks({
-      eligibleChunks: params.eligibleChunks,
-      queryVector: params.queryVector,
-      queryModel: normalizedQueryModel
-    });
-
-    if (embeddedChunkCount > 0 && compatibleChunkCount === 0) {
-      const fallback = this.runModeBFallback({
-        eligibleChunks: params.eligibleChunks,
-        eligibleMap: params.eligibleMap,
-        filteredFtsHits: params.filteredFtsHits,
-        entityTerms: params.entityTerms,
-        foreshadowingHints: params.foreshadowingHints,
-        topK: params.topK
-      });
-      return {
-        ...fallback,
-        notice: `检测到历史记忆向量与当前 Embedding 模型 "${normalizedQueryModel}" 不匹配，本次已安全降级为 Mode B（FTS5 检索），请重建向量索引以恢复混合向量检索。`
-      };
-    }
-
-    vectorScored.sort((a, b) => b.similarity - a.similarity);
-    const topVector = vectorScored.slice(0, 20);
-
-    const ftsIds = params.filteredFtsHits.map((item) => item.chunkId);
-    const vectorIds = topVector.map((item) => item.chunkId);
-    const rrfScores = computeRrfScores([
-      { items: ftsIds, weight: 1.0 },
-      { items: vectorIds, weight: 1.2 }
-    ]);
-
-    const ftsRankMap = new Map(
-      params.filteredFtsHits.map((item) => [item.chunkId, item.rank])
+    return maybeRerankImpl(
+      this.rerankerClient,
+      modeBRes,
+      query.queryText,
+      topK,
+      query.abortSignal
     );
-    const simMap = new Map(topVector.map((item) => [item.chunkId, item.similarity]));
-
-    const hits: MemoryRetrievalHit[] = [];
-    for (const [chunkId, baseScore] of rrfScores.entries()) {
-      const chunk = params.eligibleMap.get(chunkId);
-      if (!chunk) {
-        continue;
-      }
-
-      const entityMatches = this.findMatchingEntities(chunk.chunkText, params.entityTerms);
-      const foreshadowMatch = this.computeForeshadowingAffinity(
-        chunk,
-        params.foreshadowingHints
-      );
-
-      const bonus = entityMatches.length * 0.001 + foreshadowMatch.score * 0.002;
-      const reasons: string[] = [];
-      const ftsRank = ftsRankMap.get(chunkId);
-      const sim = simMap.get(chunkId);
-      if (ftsRank !== undefined) {
-        reasons.push(`fts_bm25(rank=${ftsRank.toFixed(2)})`);
-      }
-      if (sim !== undefined) {
-        reasons.push(`vector_cosine(${sim.toFixed(3)})`);
-      }
-      if (entityMatches.length > 0) {
-        reasons.push(`entity(${entityMatches.join(',')})`);
-      }
-      if (foreshadowMatch.label) {
-        reasons.push(foreshadowMatch.label);
-      }
-
-      hits.push({
-        chunk,
-        score: baseScore + bonus,
-        reasons,
-        ...(ftsRank !== undefined ? { ftsRank } : {}),
-        ...(sim !== undefined ? { cosineSimilarity: sim } : {})
-      });
-    }
-
-    hits.sort((a, b) => {
-      if (b.score !== a.score) {
-        return b.score - a.score;
-      }
-      return b.chunk.chapterIndex - a.chunk.chapterIndex;
-    });
-
-    return {
-      mode: 'hybrid',
-      hits: hits.slice(0, params.topK)
-    };
-  }
-
-  private runModeBFallback(params: {
-    eligibleChunks: MemoryChunkRecord[];
-    eligibleMap: Map<string, MemoryChunkRecord>;
-    filteredFtsHits: Array<{ chunkId: string; rank: number }>;
-    entityTerms: string[];
-    foreshadowingHints: NonNullable<MemoryRetrievalQuery['foreshadowingHints']>;
-    topK: number;
-  }): MemoryRetrievalResult {
-    const ftsPositionMap = new Map<string, { pos: number; rank: number }>();
-    params.filteredFtsHits.forEach((item, idx) => {
-      ftsPositionMap.set(item.chunkId, { pos: idx, rank: item.rank });
-    });
-
-    const entityDenominator = Math.min(3, Math.max(1, params.entityTerms.length));
-    const hits: MemoryRetrievalHit[] = [];
-
-    for (const chunk of params.eligibleChunks) {
-      const ftsInfo = ftsPositionMap.get(chunk.id);
-      const ftsScore = ftsInfo ? 1 / (1 + ftsInfo.pos * 0.25) : 0;
-
-      const entityMatches = this.findMatchingEntities(chunk.chunkText, params.entityTerms);
-      const entityScore =
-        entityMatches.length > 0
-          ? Math.min(1, entityMatches.length / entityDenominator)
-          : 0;
-
-      const foreshadowAffinity = this.computeForeshadowingAffinity(
-        chunk,
-        params.foreshadowingHints
-      );
-
-      if (ftsScore === 0 && entityScore === 0 && !foreshadowAffinity.hasContentMatch) {
-        continue;
-      }
-
-      const totalScore =
-        0.5 * ftsScore + 0.3 * entityScore + 0.2 * foreshadowAffinity.score;
-
-      if (totalScore <= 0) {
-        continue;
-      }
-
-      const reasons: string[] = [];
-      if (ftsInfo) {
-        reasons.push(`fts_bm25(rank=${ftsInfo.rank.toFixed(2)})`);
-      }
-      if (entityMatches.length > 0) {
-        reasons.push(`entity_cooccurrence(${entityMatches.join(',')})`);
-      }
-      if (foreshadowAffinity.label) {
-        reasons.push(foreshadowAffinity.label);
-      }
-
-      hits.push({
-        chunk,
-        score: Number(totalScore.toFixed(6)),
-        reasons,
-        ...(ftsInfo ? { ftsRank: ftsInfo.rank } : {})
-      });
-    }
-
-    hits.sort((a, b) => {
-      if (b.score !== a.score) {
-        return b.score - a.score;
-      }
-      return b.chunk.chapterIndex - a.chunk.chapterIndex;
-    });
-
-    return {
-      mode: 'fts_fallback',
-      notice: FTS_FALLBACK_NOTICE,
-      hits: hits.slice(0, params.topK)
-    };
-  }
-
-  private dedupeNormalizedTerms(terms: readonly string[]): string[] {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const raw of terms) {
-      const trimmed = raw.trim();
-      const key = trimmed.toLowerCase();
-      if (!trimmed || seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      out.push(trimmed);
-    }
-    return out;
-  }
-
-  private findMatchingEntities(chunkText: string, entityTerms: readonly string[]): string[] {
-    if (entityTerms.length === 0) {
-      return [];
-    }
-    const lowerText = chunkText.toLowerCase();
-    const matched: string[] = [];
-    for (const term of entityTerms) {
-      if (lowerText.includes(term.toLowerCase())) {
-        matched.push(term);
-      }
-    }
-    return matched;
-  }
-
-  private computeForeshadowingAffinity(
-    chunk: MemoryChunkRecord,
-    hints: NonNullable<MemoryRetrievalQuery['foreshadowingHints']>
-  ): { score: number; label?: string; hasContentMatch: boolean } {
-    if (hints.length === 0) {
-      return { score: 0, hasContentMatch: false };
-    }
-
-    const lowerText = chunk.chunkText.toLowerCase();
-    let bestScore = 0;
-    let bestLabel: string | undefined;
-    let hasContentMatch = false;
-
-    for (const hint of hints) {
-      const titleMatch =
-        hint.title.trim().length >= 2 &&
-        lowerText.includes(hint.title.trim().toLowerCase());
-      const relatedTermMatch = Boolean(
-        hint.relatedEntityTerms?.some(
-          (term) => term.trim().length >= 2 && lowerText.includes(term.toLowerCase())
-        )
-      );
-
-      if (titleMatch || relatedTermMatch) {
-        hasContentMatch = true;
-      }
-
-      if (
-        chunk.chapterIndex === hint.plantedChapterIndex ||
-        chunk.chapterIndex === hint.lastReferencedChapter
-      ) {
-        if (1.0 > bestScore) {
-          bestScore = 1.0;
-          bestLabel = `foreshadowing_proximity(ch=${chunk.chapterIndex},${hint.title})`;
-        }
-        continue;
-      }
-
-      if (titleMatch) {
-        if (0.75 > bestScore) {
-          bestScore = 0.75;
-          bestLabel = `foreshadowing_mention(${hint.title})`;
-        }
-      }
-
-      if (
-        relatedTermMatch &&
-        Math.abs(chunk.chapterIndex - hint.plantedChapterIndex) <= 3
-      ) {
-        if (0.6 > bestScore) {
-          bestScore = 0.6;
-          bestLabel = `foreshadowing_neighbor(ch=${chunk.chapterIndex},${hint.title})`;
-        }
-      } else if (Math.abs(chunk.chapterIndex - hint.plantedChapterIndex) === 1) {
-        if (0.4 > bestScore) {
-          bestScore = 0.4;
-          bestLabel = `foreshadowing_adjacent(ch=${chunk.chapterIndex},${hint.title})`;
-        }
-      }
-    }
-
-    return { score: bestScore, label: bestLabel, hasContentMatch };
   }
 }
