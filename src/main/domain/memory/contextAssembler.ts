@@ -8,6 +8,7 @@ import {
   buildStyleAnchor,
   selectDynamicStyleSamples
 } from '@main/domain/style/fewShotBuilder';
+import { buildDnaHookProtectionDirective } from '@main/domain/style/narrativeDna';
 import {
   findMatchingForeshadowingAction,
   resolveChapterArcMeta
@@ -590,11 +591,18 @@ export class ContextAssembler {
       });
     }
 
+    const dnaHookProtectionDirective = styleProfile.narrativeDnaFingerprint
+      ? buildDnaHookProtectionDirective(styleProfile.narrativeDnaFingerprint)
+      : '';
+
     const promptVariables: AssembledPromptVariables = {
       pov_mode: book.povMode,
       banned_phrases_list: styleAnchor.bannedPhrases.join('、'),
       style_few_shot_samples: styleAnchor.fewShotBlock,
       ...(includeDynamicStyle ? { dynamic_style_samples: dynamicStyleSelection.formattedBlock } : {}),
+      ...(dnaHookProtectionDirective
+        ? { dna_hook_protection_directive: dnaHookProtectionDirective }
+        : {}),
       p0_world_rules: p0WorldRulesCombined || '（暂无额外世界铁律）',
       p1_character_cards_and_snapshots:
         characterBlocks.join('\n\n') || '（本章暂无指定出场角色档案）',

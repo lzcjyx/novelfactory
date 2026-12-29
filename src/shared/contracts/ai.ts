@@ -55,7 +55,12 @@ export interface RoleRoutePresetEntry {
 }
 
 export interface RoutePresetDefinition {
-  id: 'long_balanced' | 'heterogeneous_economy' | 'fast_economy' | 'deep_polish';
+  id:
+    | 'long_balanced'
+    | 'quality_cost_hybrid'
+    | 'heterogeneous_economy'
+    | 'fast_economy'
+    | 'deep_polish';
   label: string;
   summary: string;
   recommendationNote?: string;
@@ -78,6 +83,28 @@ export const RECOMMENDED_ROUTE_PRESETS: readonly RoutePresetDefinition[] = [
       writer: { thinkingLevel: 'medium', maxOutputTokens: 16384 },
       critic: { thinkingLevel: 'high', maxOutputTokens: 16384 },
       extractor: { thinkingLevel: 'off', maxOutputTokens: 8192 }
+    }
+  },
+  {
+    id: 'quality_cost_hybrid',
+    label: '质量-成本双优',
+    summary:
+      '黄金三章/高潮章 Writer 建议切 gemini-4-hydrogen-high，其余批量/规划/抽取走 deepseek-flash',
+    recommendationNote:
+      '混编推荐（基于 V7 P3 双模型实测）：将 Writer 前 3 章或卷末高潮章设为 gemini-4-hydrogen-high（Critic 85.0 / Beta 76.7），批量初稿、Planner 与 Extractor 默认绑定 deepseek-flash（吃满 35–38% 缓存命中，单章成本低至约 1/10）。若代理未透传 cachedTokens，关键章建议优先直连官方端点或启用 Gemini 显式 cachedContents。本预设仅调整思考档位与输出上限，不会覆盖已绑定的供应商与模型 ID。',
+    roleModelHints: {
+      architect: '建议：deepseek-flash（低成本蓝图策划）',
+      planner: '建议：deepseek-flash（关闭思考，吃满缓存）',
+      writer: '黄金三章/高潮章：gemini-4-hydrogen-high；批量初稿可切 deepseek-flash',
+      critic: '建议：gemini-4-hydrogen-high（强审）或 deepseek-flash + 自动返修',
+      extractor: '建议：deepseek-flash（关闭思考，高性价比抽取）'
+    },
+    roles: {
+      architect: { thinkingLevel: 'medium', maxOutputTokens: 16384 },
+      planner: { thinkingLevel: 'off', maxOutputTokens: 6144 },
+      writer: { thinkingLevel: 'medium', maxOutputTokens: 16384 },
+      critic: { thinkingLevel: 'high', maxOutputTokens: 16384 },
+      extractor: { thinkingLevel: 'off', maxOutputTokens: 6144 }
     }
   },
   {

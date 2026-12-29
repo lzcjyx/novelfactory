@@ -12,6 +12,8 @@ interface BenchRow {
   chunkCount: number;
   dim: number;
   slabBytesMb: number;
+  arrayBuffersDeltaMb: number;
+  rssDeltaMb: number;
   heapDeltaMb: number;
   coldRebuildMs: number;
   warmMedianMs: number;
@@ -75,7 +77,7 @@ function benchCase(chunkCount: number, dim: number, queries = 30): BenchRow {
   const eligibleChunks = chunks.filter((c) => c.chapterIndex <= eligibleCutoff);
   const maxChapterReturned = eligibleChunks.reduce((m, c) => Math.max(m, c.chapterIndex), 0);
 
-  const heapBefore = process.memoryUsage().heapUsed;
+  const memBefore = process.memoryUsage();
   const cache = new VectorIndexCache();
 
   const coldStart = performance.now();
@@ -85,7 +87,7 @@ function benchCase(chunkCount: number, dim: number, queries = 30): BenchRow {
     queryModel: 'bench-embed'
   });
   const coldRebuildMs = Number((performance.now() - coldStart).toFixed(2));
-  const heapAfter = process.memoryUsage().heapUsed;
+  const memAfter = process.memoryUsage();
 
   const times: number[] = [];
   for (let q = 0; q < queries; q += 1) {
@@ -105,12 +107,22 @@ function benchCase(chunkCount: number, dim: number, queries = 30): BenchRow {
     coldRes.scored.every((item) => eligibleSet.has(item.chunkId));
 
   const slabBytesMb = Number(((eligibleChunks.length * dim * 4) / (1024 * 1024)).toFixed(2));
-  const heapDeltaMb = Number((Math.max(0, heapAfter - heapBefore) / (1024 * 1024)).toFixed(2));
+  const arrayBuffersDeltaMb = Number(
+    (Math.max(0, memAfter.arrayBuffers - memBefore.arrayBuffers) / (1024 * 1024)).toFixed(2)
+  );
+  const rssDeltaMb = Number(
+    (Math.max(0, memAfter.rss - memBefore.rss) / (1024 * 1024)).toFixed(2)
+  );
+  const heapDeltaMb = Number(
+    (Math.max(0, memAfter.heapUsed - memBefore.heapUsed) / (1024 * 1024)).toFixed(2)
+  );
 
   return {
     chunkCount,
     dim,
     slabBytesMb,
+    arrayBuffersDeltaMb,
+    rssDeltaMb,
     heapDeltaMb,
     coldRebuildMs,
     warmMedianMs: Number(percentile(times, 50).toFixed(2)),
@@ -145,12 +157,13 @@ async function main(): Promise<void> {
     `- Generated: \`${new Date().toISOString()}\``,
     `- \`sqlite-vec\` Native Probe: **${sqliteVec ? `LOADED (${sqliteVec.version})` : 'NOT INSTALLED (seamless TS VectorIndexCache active)'}**`,
     `- Scope: 80% eligible chapters (anti-spoiler pre-filter active), 30 warm queries per row`,
+    `- Memory note: \`Float32Array\` slabs live in off-heap \`ArrayBuffer\` memory, so \`ArrayBuffers 增量\` + \`RSS 增量\` reflect actual slab allocation.`,
     '',
-    '| 总切片 | 维度 | Slab 内存(MB) | 堆增量(MB) | 冷建耗时(ms) | 热查 P50(ms) | 热查 P95(ms) | 热查 Max(ms) | 防剧透 |',
-    '| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |',
+    '| 总切片 | 维度 | Slab 内存(MB) | ArrayBuffers 增量(MB) | RSS 增量(MB) | 堆增量(MB) | 冷建耗时(ms) | 热查 P50(ms) | 热查 P95(ms) | 热查 Max(ms) | 防剧透 |',
+    '| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |',
     ...rows.map(
       (r) =>
-        `| ${r.chunkCount.toLocaleString()} | ${r.dim} | ${r.slabBytesMb} | ${r.heapDeltaMb} | ${r.coldRebuildMs} | **${r.warmMedianMs}** | ${r.warmP95Ms} | ${r.warmMaxMs} | ${r.antiSpoilerVerified ? 'PASS' : 'FAIL'} |`
+        `| ${r.chunkCount.toLocaleString()} | ${r.dim} | ${r.slabBytesMb} | ${r.arrayBuffersDeltaMb} | ${r.rssDeltaMb} | ${r.heapDeltaMb} | ${r.coldRebuildMs} | **${r.warmMedianMs}** | ${r.warmP95Ms} | ${r.warmMaxMs} | ${r.antiSpoilerVerified ? 'PASS' : 'FAIL'} |`
     ),
     '',
     '## 结论与架构建议',

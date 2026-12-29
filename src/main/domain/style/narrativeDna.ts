@@ -406,3 +406,43 @@ export function validateNarrativeDnaPackJson(rawJson: string): NarrativeDnaSkill
   const parsed = JSON.parse(rawJson) as unknown;
   return NarrativeDnaSkillPackSchema.parse(parsed);
 }
+
+/**
+ * Identifies terse / restrained short-sentence DNA packs where direct style
+ * imitation risks flattening dramatic conflict and Beta Reader pull-through.
+ */
+export function isRestrainedShortSentenceDna(
+  fingerprint: NarrativeDnaFingerprint
+): boolean {
+  if (!Number.isFinite(fingerprint.avgSentenceLength) || fingerprint.avgSentenceLength <= 0) {
+    return false;
+  }
+  return (
+    fingerprint.avgSentenceLength <= 22 ||
+    (fingerprint.p50SentenceLength > 0 &&
+      fingerprint.p50SentenceLength <= 18 &&
+      fingerprint.avgParagraphLength > 0 &&
+      fingerprint.avgParagraphLength <= 80)
+  );
+}
+
+/**
+ * Auto-injected protection clause when mounting terse/short-sentence DNA packs
+ * so short phrasing sharpens tension instead of dampening hooks and emotional weight.
+ */
+export function buildDnaHookProtectionDirective(
+  fingerprint: NarrativeDnaFingerprint
+): string {
+  if (!isRestrainedShortSentenceDna(fingerprint)) {
+    return '';
+  }
+  return [
+    `【爽点与追读力保护条款（防过度克制 · 均句长 ${fingerprint.avgSentenceLength.toFixed(1)} 字）】`,
+    '当前挂载了冷峻/短句类文风指纹。短句只用于加快切镜与制造压迫感，严禁过度克制导致剧情平淡或丢掉商业追读力：',
+    '1. 冲突与反转保真：严禁把正面交锋、反差揭露与爽点兑现压平为冷冰冰的流水账。',
+    '2. 推进密度：每 2–3 个自然段必须产生明确的信息推进、利益碰撞或处境变化。',
+    '3. 情绪与生理锚点：保留视角人物当下的痛感、惊惧、权衡与执念，用克制但具象的肢体反应传达情绪重量，不要删光温度。',
+    '4. 对白拉扯：关键对话保留潜台词博弈、反问压迫与当场立威/试探，避免干瘪问答。',
+    '5. 段末/章末强钩子：关键转折与章末必须落在悬念、新危机、反常细节或未说完的致命线索上，确保读者迫不及待翻页。'
+  ].join('\n');
+}

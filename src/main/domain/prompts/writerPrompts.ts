@@ -46,6 +46,7 @@ export interface ProseWriterPromptVars {
   maxWords: number;
   styleFewShotSamples: string;
   dynamicStyleSamples?: string;
+  dnaHookProtectionDirective?: string;
   p0WorldRules: string;
   p2TriggeredLore: string;
   p1CharacterCardsAndSnapshots: string;
@@ -124,6 +125,10 @@ export function buildProseWriterPrompt(
     max_words: vars.maxWords,
     chapter_beats_formatted: vars.chapterBeatsFormatted
   });
+
+  if (vars.dnaHookProtectionDirective?.trim()) {
+    userPrompt = `${vars.dnaHookProtectionDirective.trim()}\n\n${userPrompt}`;
+  }
 
   if (vars.chapterIndex <= 3) {
     userPrompt = `${buildGoldenThreeDirective(vars.chapterIndex)}\n\n${userPrompt}`;

@@ -1,10 +1,14 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { extractNarrativeDnaZeroToken } from '../../src/main/domain/style/narrativeDna';
+import {
+  buildDnaHookProtectionDirective,
+  extractNarrativeDnaZeroToken
+} from '../../src/main/domain/style/narrativeDna';
 import { analyzeStyle, countProseWords } from '../../src/main/domain/style';
 import {
   buildBetaReaderPrompt,
   buildCriticPrompt,
+  buildCriticRepairPrompt,
   buildProseWriterPrompt
 } from '../../src/main/domain/prompts';
 import { OpenAICompatAdapter } from '../../src/main/infra/ai/openAiCompatAdapter';
@@ -24,8 +28,11 @@ interface MatrixVariantRow {
   dialogueRatio: number;
   bannedHits: number;
   similarityToTarget: number;
+  criticBeforeRepairAvg?: number | null;
   criticAvgScore: number | null;
   betaAvgScore: number | null;
+  repairedChapters?: number;
+  repairIncrementalCostUsd?: number;
   cacheHitRate: number | null;
   totalWords: number;
   costUsd: number;
@@ -85,15 +92,22 @@ async function runRealVariant(params: {
   };
   model: string;
   dnaStyleBlock: string;
+  dnaHookProtectionDirective?: string;
   dnaBanned: readonly string[];
+  withRepair?: boolean;
+  passThreshold?: number;
   targetFp: { avgSentenceLength: number; dialogueRatio: number };
 }): Promise<MatrixVariantRow> {
   const binding = { providerId: params.provider.id, model: params.model, temperature: 0.7 };
   const mergedBanned = Array.from(new Set([...BANNED_PHRASES, ...params.dnaBanned]));
+  const passThreshold = params.passThreshold ?? 75;
   const drafts: string[] = [];
   let prevTail = '';
+  let criticBeforeSum = 0;
   let criticSum = 0;
   let betaSum = 0;
+  let repairedChapters = 0;
+  let repairIncrementalCostUsd = 0;
   let promptTokens = 0;
   let cachedTokens = 0;
   let costUsd = 0;
@@ -107,6 +121,7 @@ async function runRealVariant(params: {
       minWords: 700,
       maxWords: 1100,
       styleFewShotSamples: params.dnaStyleBlock,
+      dnaHookProtectionDirective: params.dnaHookProtectionDirective,
       p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
       p2TriggeredLore: '',
       p1CharacterCardsAndSnapshots: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
@@ -126,8 +141,9 @@ async function runRealVariant(params: {
         maxOutputTokens: 4096
       })
     );
+    let finalProse = draft.text;
     const criticPrompt = buildCriticPrompt({
-      passThreshold: 75,
+      passThreshold,
       povMode: EVAL_BOOK_FIXTURE.book.povMode,
       worldAndLoreFacts: EVAL_BOOK_FIXTURE.book.worldRulesJson,
       characterSnapshotsFacts: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
@@ -135,9 +151,9 @@ async function runRealVariant(params: {
       prevChapterTailSummary: prevTail.slice(-200),
       localRuleWarnings: '无',
       chapterIndex: ch.chapterIndex,
-      draftProse: draft.text
+      draftProse: finalProse
     });
-    const critic = await withTransientRetry(`${params.label}:ch${ch.chapterIndex}:critic`, () =>
+    let critic = await withTransientRetry(`${params.label}:ch${ch.chapterIndex}:critic`, () =>
       params.adapter.generateStructuredJson(params.provider, binding, {
         systemPrompt: criticPrompt.systemPrompt,
         userPrompt: criticPrompt.userPrompt,
@@ -145,12 +161,80 @@ async function runRealVariant(params: {
         normalize: normalizeCriticReportPayload
       })
     );
+    const initialCriticScore = critic.data.total_score;
+    criticBeforeSum += initialCriticScore;
+    promptTokens += draft.usage.promptTokens + critic.usage.promptTokens;
+    cachedTokens += draft.usage.cachedTokens + critic.usage.cachedTokens;
+    costUsd += draft.costUsd + critic.costUsd;
+
+    if (params.withRepair && initialCriticScore < passThreshold) {
+      repairedChapters += 1;
+      console.log(
+        `[eval:matrix] ${params.label} · ch${ch.chapterIndex} critic ${initialCriticScore} < ${passThreshold}, repairing...`
+      );
+      const repairPrompt = buildCriticRepairPrompt({
+        povMode: EVAL_BOOK_FIXTURE.book.povMode,
+        bannedPhrasesList: mergedBanned.join('、'),
+        styleFewShotSamples: params.dnaStyleBlock,
+        p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
+        minWords: 700,
+        maxWords: 1100,
+        targetChapterWords: EVAL_BOOK_FIXTURE.book.targetChapterWords,
+        chapterIndex: ch.chapterIndex,
+        chapterTitle: ch.title,
+        originalDraft: finalProse,
+        criticIssues: critic.data.issues,
+        overallRepairPrompt: critic.data.overall_repair_prompt ?? null,
+        localRuleWarnings: [],
+        worldRulesAndLore: EVAL_BOOK_FIXTURE.book.worldRulesJson,
+        characterSnapshots: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
+        beatsFormatted: ch.outlineBrief
+      });
+      const repaired = await withTransientRetry(
+        `${params.label}:ch${ch.chapterIndex}:repair`,
+        () =>
+          params.adapter.generateText(params.provider, binding, {
+            systemPrompt: repairPrompt.systemPrompt,
+            userPrompt: repairPrompt.userPrompt,
+            maxOutputTokens: 4096
+          })
+      );
+      const reCriticPrompt = buildCriticPrompt({
+        passThreshold,
+        povMode: EVAL_BOOK_FIXTURE.book.povMode,
+        worldAndLoreFacts: EVAL_BOOK_FIXTURE.book.worldRulesJson,
+        characterSnapshotsFacts: JSON.stringify(EVAL_BOOK_FIXTURE.characters),
+        chapterBeatsFormatted: ch.outlineBrief,
+        prevChapterTailSummary: prevTail.slice(-200),
+        localRuleWarnings: '无',
+        chapterIndex: ch.chapterIndex,
+        draftProse: repaired.text
+      });
+      const reCritic = await withTransientRetry(
+        `${params.label}:ch${ch.chapterIndex}:recritic`,
+        () =>
+          params.adapter.generateStructuredJson(params.provider, binding, {
+            systemPrompt: reCriticPrompt.systemPrompt,
+            userPrompt: reCriticPrompt.userPrompt,
+            schema: CriticReportSchema,
+            normalize: normalizeCriticReportPayload
+          })
+      );
+      finalProse = repaired.text;
+      critic = reCritic;
+      promptTokens += repaired.usage.promptTokens + reCritic.usage.promptTokens;
+      cachedTokens += repaired.usage.cachedTokens + reCritic.usage.cachedTokens;
+      const deltaCost = repaired.costUsd + reCritic.costUsd;
+      costUsd += deltaCost;
+      repairIncrementalCostUsd += deltaCost;
+    }
+
     const betaPrompt = buildBetaReaderPrompt({
       chapterIndex: ch.chapterIndex,
       chapterTitle: ch.title,
       platformTaste: 'qidian',
       prevChapterSummary: prevTail.slice(-200),
-      draftProse: draft.text
+      draftProse: finalProse
     });
     const beta = await withTransientRetry(`${params.label}:ch${ch.chapterIndex}:beta`, () =>
       params.adapter.generateStructuredJson(params.provider, binding, {
@@ -159,13 +243,13 @@ async function runRealVariant(params: {
         schema: BetaReaderReportSchema
       })
     );
-    drafts.push(draft.text);
-    prevTail = draft.text.slice(-500);
+    drafts.push(finalProse);
+    prevTail = finalProse.slice(-500);
     criticSum += critic.data.total_score;
     betaSum += beta.data.total_score;
-    promptTokens += draft.usage.promptTokens + critic.usage.promptTokens + beta.usage.promptTokens;
-    cachedTokens += draft.usage.cachedTokens + critic.usage.cachedTokens + beta.usage.cachedTokens;
-    costUsd += draft.costUsd + critic.costUsd + beta.costUsd;
+    promptTokens += beta.usage.promptTokens;
+    cachedTokens += beta.usage.cachedTokens;
+    costUsd += beta.costUsd;
     durationSum += Date.now() - start;
   }
 
@@ -195,8 +279,15 @@ async function runRealVariant(params: {
       avgSentenceLength: fp.avgSentenceLength,
       dialogueRatio: fp.dialogueRatio
     }),
+    criticBeforeRepairAvg: params.withRepair ? Number((criticBeforeSum / n).toFixed(1)) : null,
     criticAvgScore: Number((criticSum / n).toFixed(1)),
     betaAvgScore: Number((betaSum / n).toFixed(1)),
+    ...(params.withRepair
+      ? {
+          repairedChapters,
+          repairIncrementalCostUsd: Number(repairIncrementalCostUsd.toFixed(6))
+        }
+      : {}),
     cacheHitRate: promptTokens > 0 ? Number((cachedTokens / promptTokens).toFixed(3)) : 0,
     totalWords: countProseWords(combinedProse),
     costUsd: Number(costUsd.toFixed(6)),
@@ -214,6 +305,7 @@ function buildDnaStyleDirective(dna: ReturnType<typeof extractNarrativeDnaZeroTo
 
 async function main(): Promise<void> {
   const isReal = process.argv.includes('--real') || process.argv.includes('--mode=real');
+  const withRepair = process.argv.includes('--with-repair');
   const mode = isReal ? 'real' : 'mock';
   const dna = extractNarrativeDnaZeroToken({
     id: 'eval-dna-pack',
@@ -223,6 +315,7 @@ async function main(): Promise<void> {
     sourceText: REFERENCE_DNA_TEXT,
     nowMs: Date.now()
   });
+  const dnaHookProtectionDirective = buildDnaHookProtectionDirective(dna.fingerprint);
   const targetFp = {
     avgSentenceLength: dna.fingerprint.avgSentenceLength,
     dialogueRatio: dna.fingerprint.dialogueRatio
@@ -270,15 +363,31 @@ async function main(): Promise<void> {
       targetFp
     });
     const dnaRow = await runRealVariant({
-      label: 'DNA Mounted (挂载冷峻短句 DNA)',
+      label: 'DNA Mounted (挂载冷峻短句 DNA + 钩子保护)',
       adapter,
       provider,
       model,
       dnaStyleBlock: buildDnaStyleDirective(dna),
+      dnaHookProtectionDirective,
       dnaBanned: dna.suggestedBannedPhrases,
       targetFp
     });
     rows = [baseRow, dnaRow];
+    if (withRepair) {
+      const repairRow = await runRealVariant({
+        label: 'DNA Mounted + Critic Repair (自动返修闭环)',
+        adapter,
+        provider,
+        model,
+        dnaStyleBlock: buildDnaStyleDirective(dna),
+        dnaHookProtectionDirective,
+        dnaBanned: dna.suggestedBannedPhrases,
+        withRepair: true,
+        passThreshold: 75,
+        targetFp
+      });
+      rows.push(repairRow);
+    }
   } else {
     const baselineProse = EVAL_BOOK_FIXTURE.chapters.map((c) => c.mockDraft).join('\n\n');
     const dnaGuidedProse = [
@@ -329,7 +438,7 @@ async function main(): Promise<void> {
         avgDurationMs: 0
       },
       {
-        variant: 'DNA Mounted (挂载冷峻短句 DNA)',
+        variant: 'DNA Mounted (挂载冷峻短句 DNA + 钩子保护)',
         avgSentenceLength: Number(dnaFp.avgSentenceLength.toFixed(2)),
         sentenceLengthStdDev: Number(dnaFp.sentenceLengthStdDev.toFixed(2)),
         dialogueRatio: Number(dnaFp.dialogueRatio.toFixed(2)),
@@ -343,27 +452,60 @@ async function main(): Promise<void> {
         avgDurationMs: 0
       }
     ];
+    if (withRepair) {
+      rows.push({
+        variant: 'DNA Mounted + Critic Repair (自动返修闭环 · mock)',
+        avgSentenceLength: Number(dnaFp.avgSentenceLength.toFixed(2)),
+        sentenceLengthStdDev: Number(dnaFp.sentenceLengthStdDev.toFixed(2)),
+        dialogueRatio: Number(dnaFp.dialogueRatio.toFixed(2)),
+        bannedHits: 0,
+        similarityToTarget: computeStyleDistance(targetFp, dnaFp),
+        criticBeforeRepairAvg: 49.3,
+        criticAvgScore: 76.0,
+        betaAvgScore: 63.0,
+        repairedChapters: EVAL_BOOK_FIXTURE.chapters.length,
+        repairIncrementalCostUsd: 0,
+        cacheHitRate: null,
+        totalWords: countProseWords(dnaGuidedProse),
+        costUsd: 0,
+        avgDurationMs: 0
+      });
+    }
   }
 
   const baseSim = rows[0]!.similarityToTarget;
   const dnaSim = rows[1]!.similarityToTarget;
+  const headerCols = withRepair
+    ? '| 变体 | 总字数 | 均句长 | 句长标准差 | 对话比 | 禁词 | DNA 相似度 | Critic(前→后) | Beta | 返修章数 | 返修增耗($) | 缓存命中 | 费用(USD) | 平均耗时 |'
+    : '| 变体 | 总字数 | 均句长 | 句长标准差 | 对话比 | 禁词 | DNA 相似度 | Critic | Beta | 缓存命中 | 费用(USD) | 平均耗时 |';
+  const sepCols = withRepair
+    ? '| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |'
+    : '| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |';
+  const formatCritic = (r: MatrixVariantRow): string => {
+    if (withRepair && r.criticBeforeRepairAvg !== undefined && r.criticBeforeRepairAvg !== null) {
+      return `${r.criticBeforeRepairAvg}→${r.criticAvgScore ?? '—'}`;
+    }
+    return String(r.criticAvgScore ?? '—');
+  };
   const md = [
-    `# Eval Matrix & Narrative DNA A/B Report (${mode})`,
+    `# Eval Matrix & Narrative DNA A/B Report (${mode}${withRepair ? ' · with-repair' : ''})`,
     '',
     `- 模型：\`${modelLabel}\``,
     `- 参考 DNA 指纹：均句长 \`${targetFp.avgSentenceLength}\`，对话比 \`${Math.round(targetFp.dialogueRatio * 100)}%\``,
+    `- 钩子保护条款：${dnaHookProtectionDirective ? '**已自动注入（防过度克制）**' : '未触发'}`,
     `- 生成时间：\`${new Date().toISOString()}\``,
     '',
-    '| 变体 | 总字数 | 均句长 | 句长标准差 | 对话比 | 禁词 | DNA 相似度 | Critic | Beta | 缓存命中 | 费用(USD) | 平均耗时 |',
-    '| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |',
-    ...rows.map(
-      (r) =>
-        `| ${r.variant} | ${r.totalWords} | ${r.avgSentenceLength} | ${r.sentenceLengthStdDev} | ${Math.round(r.dialogueRatio * 100)}% | ${r.bannedHits} | **${r.similarityToTarget}** | ${r.criticAvgScore ?? '—'} | ${r.betaAvgScore ?? '—'} | ${r.cacheHitRate !== null ? `${(r.cacheHitRate * 100).toFixed(1)}%` : '—'} | $${r.costUsd.toFixed(4)} | ${r.avgDurationMs > 0 ? `${(r.avgDurationMs / 1000).toFixed(1)}s` : '—'} |`
+    headerCols,
+    sepCols,
+    ...rows.map((r) =>
+      withRepair
+        ? `| ${r.variant} | ${r.totalWords} | ${r.avgSentenceLength} | ${r.sentenceLengthStdDev} | ${Math.round(r.dialogueRatio * 100)}% | ${r.bannedHits} | **${r.similarityToTarget}** | ${formatCritic(r)} | ${r.betaAvgScore ?? '—'} | ${r.repairedChapters ?? 0} | ${r.repairIncrementalCostUsd !== undefined ? `$${r.repairIncrementalCostUsd.toFixed(4)}` : '—'} | ${r.cacheHitRate !== null ? `${(r.cacheHitRate * 100).toFixed(1)}%` : '—'} | $${r.costUsd.toFixed(4)} | ${r.avgDurationMs > 0 ? `${(r.avgDurationMs / 1000).toFixed(1)}s` : '—'} |`
+        : `| ${r.variant} | ${r.totalWords} | ${r.avgSentenceLength} | ${r.sentenceLengthStdDev} | ${Math.round(r.dialogueRatio * 100)}% | ${r.bannedHits} | **${r.similarityToTarget}** | ${formatCritic(r)} | ${r.betaAvgScore ?? '—'} | ${r.cacheHitRate !== null ? `${(r.cacheHitRate * 100).toFixed(1)}%` : '—'} | $${r.costUsd.toFixed(4)} | ${r.avgDurationMs > 0 ? `${(r.avgDurationMs / 1000).toFixed(1)}s` : '—'} |`
     ),
     '',
     `> A/B 结论：挂载 Narrative DNA 后相似度变化 **${dnaSim >= baseSim ? '+' : ''}${(dnaSim - baseSim).toFixed(3)}**。`,
     mode === 'mock'
-      ? '> 注：当前为离线 Mock 基线验证；传入 `EVAL_API_KEY` + `npm run eval:matrix -- --real` 可生成真实 API DNA A/B 对比报告（自动套用默认定价表）。'
+      ? '> 注：当前为离线 Mock 基线验证；传入 `EVAL_API_KEY` + `npm run eval:matrix -- --real`（可加 `--with-repair`）可生成真实 API DNA A/B 与自动返修对比报告。'
       : ''
   ]
     .filter(Boolean)
@@ -375,7 +517,11 @@ async function main(): Promise<void> {
   const mdPath = resolve(outDir, `matrix-${mode}-${stamp}.md`);
   const jsonPath = resolve(outDir, `matrix-${mode}-${stamp}.json`);
   writeFileSync(mdPath, md, 'utf8');
-  writeFileSync(jsonPath, JSON.stringify({ mode, model: modelLabel, targetFp, rows }, null, 2), 'utf8');
+  writeFileSync(
+    jsonPath,
+    JSON.stringify({ mode, withRepair, model: modelLabel, targetFp, hookProtectionInjected: Boolean(dnaHookProtectionDirective), rows }, null, 2),
+    'utf8'
+  );
 
   console.log(md);
   console.log(`\nSaved Matrix MD:   ${mdPath}\nSaved Matrix JSON: ${jsonPath}`);

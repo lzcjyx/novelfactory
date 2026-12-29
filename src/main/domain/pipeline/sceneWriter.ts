@@ -79,6 +79,8 @@ export class SceneWriter {
       maxWords,
       styleFewShotSamples: input.promptVariables.style_few_shot_samples,
       dynamicStyleSamples: input.promptVariables.dynamic_style_samples,
+      dnaHookProtectionDirective:
+        input.promptVariables.dna_hook_protection_directive,
       p0WorldRules: input.promptVariables.p0_world_rules,
       p2TriggeredLore: input.promptVariables.p2_triggered_lore,
       p1CharacterCardsAndSnapshots:

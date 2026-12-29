@@ -3,6 +3,7 @@ import type {
   CharacterRecord,
   ContextManifest,
   ForeshadowingRecord,
+  NarrativeDnaFingerprint,
   PovMode
 } from '@shared/types/domain';
 
@@ -27,6 +28,7 @@ export interface AssembledPromptVariables {
   banned_phrases_list: string;
   style_few_shot_samples: string;
   dynamic_style_samples?: string;
+  dna_hook_protection_directive?: string;
   p0_world_rules: string;
   p1_character_cards_and_snapshots: string;
   p1_open_foreshadowing: string;
@@ -46,6 +48,7 @@ export interface ParsedStyleProfile {
   toneDescription?: string;
   fewShotSamples?: string[];
   bannedPhrases?: string[];
+  narrativeDnaFingerprint?: NarrativeDnaFingerprint;
 }
 
 interface ParsedCoreCard {

@@ -1,23 +1,29 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowDownCircle, Clock, Cloud, Database, FileJson2, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDownCircle, Clock, Cloud, Database, FileJson2, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type {
   AppUpdateStatus,
   BatchJobRecord,
   GeminiContextCacheRecord,
   OffPeakScheduleStatus,
   OffPeakWindowStatus,
+  ProviderProfileMeta,
+  UsageLogRecord,
+  VolumeRecord,
   WebDavConfigMeta,
   WebDavSyncFileInfo
 } from '@shared/types/domain';
+import { detectProxyZeroCacheWarnings } from '@shared/utils/proxyCacheHealth';
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 
+const EMPTY_VOLUMES: readonly VolumeRecord[] = [];
+
 export function EcoSyncAndCostPanel() {
   const pushToast = useAppStore((s) => s.pushToast);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
-  const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? []);
+  const volumes = useWorkspaceStore((s) => s.bookState?.volumes ?? EMPTY_VOLUMES);
 
   const [offPeak, setOffPeak] = useState<OffPeakWindowStatus | null>(null);
   const [caches, setCaches] = useState<GeminiContextCacheRecord[]>([]);
@@ -35,18 +41,27 @@ export function EcoSyncAndCostPanel() {
   const [remoteFiles, setRemoteFiles] = useState<WebDavSyncFileInfo[]>([]);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [offPeakSchedule, setOffPeakSchedule] = useState<OffPeakScheduleStatus | null>(null);
+  const [providers, setProviders] = useState<ProviderProfileMeta[]>([]);
+  const [usageLogs, setUsageLogs] = useState<UsageLogRecord[]>([]);
   const [isBusy, setIsBusy] = useState(false);
   const batchImportInputRef = useRef<HTMLInputElement | null>(null);
 
+  const proxyZeroCacheWarnings = useMemo(
+    () => detectProxyZeroCacheWarnings(providers, usageLogs),
+    [providers, usageLogs]
+  );
+
   const loadAll = async () => {
     try {
-      const [op, c, bj, wd, upd, sched] = await Promise.all([
+      const [op, c, bj, wd, upd, sched, provs, logs] = await Promise.all([
         getApi().getOffPeakStatus(),
         getApi().listGeminiCaches(bookId ? { bookId } : undefined),
         getApi().listBatchJobs(bookId ? { bookId } : undefined),
         getApi().getWebDavConfig(),
         getApi().getUpdateStatus(),
-        getApi().getOffPeakSchedule()
+        getApi().getOffPeakSchedule(),
+        getApi().listProviders(),
+        getApi().listUsageLogs({ limit: 80 })
       ]);
       setOffPeak(op);
       setCaches(c);
@@ -54,6 +69,8 @@ export function EcoSyncAndCostPanel() {
       setWebdav(wd);
       setUpdateStatus(upd);
       setOffPeakSchedule(sched);
+      setProviders(provs);
+      setUsageLogs(logs);
       if (!batchVolId && volumes[0]) setBatchVolId(volumes[0].id);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
@@ -309,6 +326,29 @@ export function EcoSyncAndCostPanel() {
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             记录 <code>cachedContents</code> 资源与 TTL 到期时间，防止孤儿缓存持续计费。
           </div>
+          {proxyZeroCacheWarnings.length > 0 && (
+            <div
+              className="mt-1.5 flex items-start gap-1.5 rounded border px-2 py-1.5 text-[11px] leading-relaxed"
+              style={{
+                borderColor: 'var(--mark-warm)',
+                background: 'var(--bg-canvas)',
+                color: 'var(--text-secondary)'
+              }}
+              data-testid="proxy-zero-cache-warning"
+            >
+              <AlertTriangle size={12.5} className="mt-0.5 shrink-0" style={{ color: 'var(--mark-warm)' }} />
+              <div className="min-w-0">
+                {proxyZeroCacheWarnings.map((w) => (
+                  <div key={w.providerId}>
+                    检测到兼容代理「{w.providerName}」（<code className="font-mono-data">{w.latestModel}</code>）连续{' '}
+                    <strong className="font-mono-data">{w.consecutiveZeroCacheCalls}</strong> 次返回{' '}
+                    <code className="font-mono-data">cachedTokens=0</code>；建议直连官方端点或启用 Gemini 显式{' '}
+                    <code className="font-mono-data">cachedContents</code>，避免误以为前缀缓存已生效。
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
