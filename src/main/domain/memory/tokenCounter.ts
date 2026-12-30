@@ -124,19 +124,29 @@ export function estimateTokenCount(
 export function truncateTextToTokenBudget(
   text: string,
   maxTokens: number,
-  options: { fromTail?: boolean; ellipsis?: string } = {}
+  options: {
+    fromTail?: boolean;
+    ellipsis?: string;
+    modelFamily?: TokenModelFamily;
+    modelId?: string | null;
+  } = {}
 ): string {
   if (!text || maxTokens <= 0) {
     return '';
   }
 
-  if (estimateTokenCount(text) <= maxTokens) {
+  const estimateOpts: EstimateTokenOptions | undefined =
+    options.modelFamily || options.modelId
+      ? { modelFamily: options.modelFamily, modelId: options.modelId }
+      : undefined;
+
+  if (estimateTokenCount(text, estimateOpts) <= maxTokens) {
     return text;
   }
 
   const fromTail = options.fromTail ?? false;
   const ellipsis = options.ellipsis ?? (fromTail ? '……\n' : '\n……');
-  const ellipsisTokens = estimateTokenCount(ellipsis);
+  const ellipsisTokens = estimateTokenCount(ellipsis, estimateOpts);
   const targetTokens = Math.max(1, maxTokens - ellipsisTokens);
   const codepoints = Array.from(text);
 
@@ -149,7 +159,7 @@ export function truncateTextToTokenBudget(
     const slice = fromTail
       ? codepoints.slice(codepoints.length - mid).join('')
       : codepoints.slice(0, mid).join('');
-    if (estimateTokenCount(slice) <= targetTokens) {
+    if (estimateTokenCount(slice, estimateOpts) <= targetTokens) {
       best = mid;
       low = mid + 1;
     } else {

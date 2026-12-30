@@ -1,88 +1,7 @@
 import { useMemo } from 'react';
+import { computeLineDiff } from '@shared/utils/textDiff';
 
-interface DiffOp {
-  type: 'same' | 'add' | 'del';
-  text: string;
-  oldLine?: number;
-  newLine?: number;
-}
-
-function computeLineDiff(beforeText: string, afterText: string): DiffOp[] {
-  const a = beforeText.replace(/\r\n/g, '\n').split('\n');
-  const b = afterText.replace(/\r\n/g, '\n').split('\n');
-  const n = a.length;
-  const m = b.length;
-
-  if (n * m > 120_000) {
-    let prefix = 0;
-    while (prefix < n && prefix < m && a[prefix] === b[prefix]) prefix += 1;
-    let suffix = 0;
-    while (
-      suffix < n - prefix &&
-      suffix < m - prefix &&
-      a[n - 1 - suffix] === b[m - 1 - suffix]
-    ) {
-      suffix += 1;
-    }
-    const ops: DiffOp[] = [];
-    for (let i = 0; i < prefix; i += 1) {
-      ops.push({ type: 'same', text: a[i]!, oldLine: i + 1, newLine: i + 1 });
-    }
-    for (let i = prefix; i < n - suffix; i += 1) {
-      ops.push({ type: 'del', text: a[i]!, oldLine: i + 1 });
-    }
-    for (let i = prefix; i < m - suffix; i += 1) {
-      ops.push({ type: 'add', text: b[i]!, newLine: i + 1 });
-    }
-    for (let i = 0; i < suffix; i += 1) {
-      ops.push({
-        type: 'same',
-        text: a[n - suffix + i]!,
-        oldLine: n - suffix + i + 1,
-        newLine: m - suffix + i + 1
-      });
-    }
-    return ops;
-  }
-
-  const dp: Uint16Array[] = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i -= 1) {
-    const row = dp[i]!;
-    const nextRow = dp[i + 1]!;
-    for (let j = m - 1; j >= 0; j -= 1) {
-      row[j] =
-        a[i] === b[j]
-          ? nextRow[j + 1]! + 1
-          : Math.max(nextRow[j]!, row[j + 1]!);
-    }
-  }
-
-  const ops: DiffOp[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      ops.push({ type: 'same', text: a[i]!, oldLine: i + 1, newLine: j + 1 });
-      i += 1;
-      j += 1;
-    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
-      ops.push({ type: 'del', text: a[i]!, oldLine: i + 1 });
-      i += 1;
-    } else {
-      ops.push({ type: 'add', text: b[j]!, newLine: j + 1 });
-      j += 1;
-    }
-  }
-  while (i < n) {
-    ops.push({ type: 'del', text: a[i]!, oldLine: i + 1 });
-    i += 1;
-  }
-  while (j < m) {
-    ops.push({ type: 'add', text: b[j]!, newLine: j + 1 });
-    j += 1;
-  }
-  return ops;
-}
+export { computeLineDiff };
 
 export function DiffViewer({
   beforeLabel,
@@ -151,6 +70,10 @@ export function DiffViewer({
                     ? 'var(--diff-del-text)'
                     : 'var(--text-secondary)';
               const marker = op.type === 'add' ? '+' : op.type === 'del' ? '−' : ' ';
+              const markBg =
+                op.type === 'add'
+                  ? 'color-mix(in srgb, var(--status-ok) 30%, transparent)'
+                  : 'color-mix(in srgb, var(--status-danger) 30%, transparent)';
               return (
                 <div
                   key={`${idx}-${op.type}`}
@@ -167,7 +90,24 @@ export function DiffViewer({
                     {marker}
                   </span>
                   <span className="whitespace-pre-wrap break-words">
-                    {op.text || '\u00a0'}
+                    {op.inlineSegments && op.inlineSegments.length > 0 ? (
+                      op.inlineSegments.map((seg, sIdx) =>
+                        seg.changed ? (
+                          <mark
+                            key={sIdx}
+                            className="rounded-[2px] px-[1px] text-inherit"
+                            style={{ background: markBg }}
+                            data-testid={op.type === 'add' ? 'diff-inline-add' : 'diff-inline-del'}
+                          >
+                            {seg.text}
+                          </mark>
+                        ) : (
+                          <span key={sIdx}>{seg.text}</span>
+                        )
+                      )
+                    ) : (
+                      op.text || '\u00a0'
+                    )}
                   </span>
                 </div>
               );

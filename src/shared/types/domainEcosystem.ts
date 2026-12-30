@@ -174,6 +174,15 @@ export interface WebDavSyncFileInfo {
   lastModified: string;
 }
 
+export interface WebDavDownloadResult {
+  ok: boolean;
+  fileName: string;
+  savedPath: string;
+  byteLength: number;
+  importedBookId?: string;
+  importedTitle?: string;
+}
+
 export interface AnfSkillPackImportResult {
   pack: StyleSkillPackRecord;
   mergedBannedPhrases: number;

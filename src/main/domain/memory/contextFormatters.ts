@@ -20,6 +20,7 @@ export interface ContextAssemblyInput {
   recentArcChunkCount?: number;
   maxRagHits?: number;
   persistLoreActivationState?: boolean;
+  tokenModelId?: string | null;
   abortSignal?: AbortSignal;
 }
 

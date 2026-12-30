@@ -7,7 +7,7 @@ import type {
   VolumeRecord
 } from '@shared/types/domain';
 import type { TriggeredLoreItem } from './loreMatcher';
-import { estimateTokenCount } from './tokenCounter';
+import { estimateTokenCount, type EstimateTokenOptions } from './tokenCounter';
 
 type SummaryCandidate =
   | {
@@ -45,8 +45,10 @@ export function packP2LoreAndSummaries(params: {
   pastVolumes: readonly VolumeRecord[];
   items: ContextManifestItem[];
   droppedItems: ContextManifestDroppedItem[];
+  tokenEstimateOptions?: EstimateTokenOptions;
 }): {
   p2TokensUsed: number;
+  p2BaselineTokensUsed: number;
   includedLoreTexts: string[];
   triggeredLoreManifest: ContextManifest['triggeredLoreEntries'];
   summaryTextParts: string[];
@@ -54,11 +56,12 @@ export function packP2LoreAndSummaries(params: {
   includedArcChunks: Array<{ startChapter: number; endChapter: number }>;
   includedVolumeSummaries: number[];
 } {
-  const { p2RemainingBudget, items, droppedItems } = params;
+  const { p2RemainingBudget, items, droppedItems, tokenEstimateOptions } = params;
+  const countTokens = (text: string): number => estimateTokenCount(text, tokenEstimateOptions);
 
   const loreCandidates = params.dynamicEntries.map((item) => {
     const text = `【${item.entry.title}】(${item.entry.category})\n${item.entry.content}`;
-    return { item, text, tokens: estimateTokenCount(text) };
+    return { item, text, tokens: countTokens(text) };
   });
 
   const recentChaptersByRecency = [...params.recentChaptersRaw].reverse();
@@ -74,7 +77,7 @@ export function packP2LoreAndSummaries(params: {
         label: `第${ch.chapterIndex}章摘要`,
         chapterIndex: ch.chapterIndex,
         text,
-        tokens: estimateTokenCount(text)
+        tokens: countTokens(text)
       };
     }),
     ...arcChunksByRecency.map((arc) => {
@@ -86,7 +89,7 @@ export function packP2LoreAndSummaries(params: {
         startChapter: arc.startChapter,
         endChapter: arc.endChapter,
         text,
-        tokens: estimateTokenCount(text)
+        tokens: countTokens(text)
       };
     }),
     ...pastVolumesByRecency.map((vol) => {
@@ -97,7 +100,7 @@ export function packP2LoreAndSummaries(params: {
         label: `第${vol.volumeIndex}卷摘要`,
         volumeIndex: vol.volumeIndex,
         text,
-        tokens: estimateTokenCount(text)
+        tokens: countTokens(text)
       };
     })
   ];
@@ -141,6 +144,7 @@ export function packP2LoreAndSummaries(params: {
   }
 
   let p2TokensUsed = 0;
+  let p2BaselineTokensUsed = 0;
   const includedLoreTexts: string[] = [];
   const triggeredLoreManifest: ContextManifest['triggeredLoreEntries'] = [];
   for (const { item, tokens } of params.includedLoreConstant) {
@@ -157,6 +161,7 @@ export function packP2LoreAndSummaries(params: {
   for (const candidate of loreCandidates) {
     if (selectedLoreSet.has(candidate.item.entry.id)) {
       p2TokensUsed += candidate.tokens;
+      p2BaselineTokensUsed += estimateTokenCount(candidate.text);
       includedLoreTexts.push(candidate.text);
       triggeredLoreManifest.push({
         loreId: candidate.item.entry.id,
@@ -200,6 +205,7 @@ export function packP2LoreAndSummaries(params: {
           : 'summary_volume';
     if (selectedSummarySet.has(candidate.id)) {
       p2TokensUsed += candidate.tokens;
+      p2BaselineTokensUsed += estimateTokenCount(candidate.text);
       selectedSummaryCandidates.push(candidate);
       items.push({
         id: candidate.id,
@@ -247,6 +253,7 @@ export function packP2LoreAndSummaries(params: {
 
   return {
     p2TokensUsed,
+    p2BaselineTokensUsed,
     includedLoreTexts,
     triggeredLoreManifest,
     summaryTextParts: [...volSummaries, ...arcSummaries, ...chSummaries].map((s) => s.text),

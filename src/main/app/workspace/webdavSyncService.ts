@@ -197,6 +197,53 @@ export async function listWebDavRemoteFilesImpl(params: {
   return parseWebDavPropfindXml(xml);
 }
 
+const MAX_WEBDAV_DOWNLOAD_BYTES = 200 * 1024 * 1024;
+
+export function sanitizeWebDavFileName(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('..') ||
+    trimmed.includes('\0')
+  ) {
+    throw new PipelineStateError(`非法的远端文件名："${raw}"`);
+  }
+  return trimmed;
+}
+
+export async function downloadBytesFromWebDavImpl(params: {
+  globalRepo: GlobalRepositoryPort;
+  vault: SecretVaultPort;
+  fileName: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ fileName: string; content: Buffer; byteLength: number }> {
+  const safeName = sanitizeWebDavFileName(params.fileName);
+  const cfg = loadDecryptedConfig(params.globalRepo, params.vault);
+  const fetchFn = params.fetchImpl ?? fetch;
+  const remotePath = buildRemoteUrl(cfg.endpointUrl, cfg.remoteDir, safeName);
+  const res = await fetchFn(remotePath, {
+    method: 'GET',
+    headers: {
+      ...buildAuthHeader(cfg.username, cfg.password)
+    }
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw new PipelineStateError(`WebDAV 下载失败：HTTP ${res.status}`);
+  }
+  const declaredLen = Number(res.headers?.get?.('content-length') ?? 0);
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_WEBDAV_DOWNLOAD_BYTES) {
+    throw new PipelineStateError(`远端文件超过 200 MB 安全上限（${Math.round(declaredLen / (1024 * 1024))} MB）。`);
+  }
+  const arr = await res.arrayBuffer();
+  if (arr.byteLength > MAX_WEBDAV_DOWNLOAD_BYTES) {
+    throw new PipelineStateError('远端文件超过 200 MB 安全上限。');
+  }
+  const content = Buffer.from(arr);
+  return { fileName: safeName, content, byteLength: content.byteLength };
+}
+
 /**
  * Debounced non-blocking WebDAV auto-upload scheduler triggered after save/finalize
  * when `autoSyncEnabled` is enabled. Never throws into the writing flow.

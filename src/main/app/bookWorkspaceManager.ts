@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { isAbsolute, resolve } from 'node:path';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import type { ClockPort } from '@main/domain/ports';
 import { buildImportPreview, parseManuscriptImportSource } from '@main/domain/import';
 import { LoreMatcher } from '@main/domain/memory/loreMatcher';
@@ -77,8 +79,8 @@ import { exportVolumeBatchJsonlImpl, importBatchResultJsonlImpl } from './worksp
 import { OffPeakAutoRunner } from './workspace/offPeakAutoRunner';
 import { exportAnfSkillPackImpl, importAnfSkillPackImpl } from './workspace/anfSkillPackService';
 import {
-  WebDavAutoSyncScheduler, getWebDavConfigImpl, listWebDavRemoteFilesImpl,
-  saveWebDavConfigImpl, testWebDavConnectionImpl, uploadBytesToWebDavImpl
+  WebDavAutoSyncScheduler, downloadBytesFromWebDavImpl, getWebDavConfigImpl, listWebDavRemoteFilesImpl,
+  sanitizeWebDavFileName, saveWebDavConfigImpl, testWebDavConnectionImpl, uploadBytesToWebDavImpl
 } from './workspace/webdavSyncService';
 import { generateImageAssetImpl } from './workspace/imageGenService';
 import {
@@ -133,7 +135,9 @@ export class BookWorkspaceManager {
         const keys = [...this.opened.keys()];
         return keys.length > 0 ? keys[keys.length - 1]! : null;
       },
-      getRepo: (bookId) => this.opened.get(bookId)?.repo ?? null
+      getRepo: (bookId) => this.opened.get(bookId)?.repo ?? null,
+      getRetriever: (bookId) => this.opened.get(bookId)?.retriever ?? null,
+      getVersion: () => this.deps.appVersion ?? '0.9.0'
     });
     this.offPeakAutoRunner = new OffPeakAutoRunner((bookId, volumeId) => {
       const ctx = this.opened.get(bookId);
@@ -640,11 +644,69 @@ export class BookWorkspaceManager {
     return saveWebDavConfigImpl({ globalRepo: this.deps.globalRepo, vault: this.requireSecretVault(), ...input });
   }
   testWebDavConnection() { return testWebDavConnectionImpl({ globalRepo: this.deps.globalRepo, vault: this.requireSecretVault() }); }
-  async uploadBookToWebDav(bookId: string) {
+  async uploadBookToWebDav(bookId: string, format: 'mirror' | 'anfbook' = 'mirror') {
+    if (format === 'anfbook') {
+      const book = this.ensureOpened(bookId).repo.getBook(bookId);
+      const safeTitle = (book?.title || bookId).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 48);
+      const stamp = new Date(this.clock.nowMs()).toISOString().replace(/[:.]/g, '-');
+      const fileName = `${safeTitle}-${stamp}.anfbook`;
+      const tempPath = join(tmpdir(), `nf-webdav-up-${randomUUID()}.anfbook`);
+      try {
+        await this.exportBookArchive({
+          bookId,
+          outputPath: tempPath,
+          includeBackups: false,
+          includeCharacterCards: true
+        });
+        const content = readFileSync(tempPath);
+        return await uploadBytesToWebDavImpl({
+          globalRepo: this.deps.globalRepo,
+          vault: this.requireSecretVault(),
+          fileName,
+          content
+        });
+      } finally {
+        rmSync(tempPath, { force: true });
+      }
+    }
     const mirror = exportGitMirrorArchive(this.ensureOpened(bookId).repo, bookId);
-    return uploadBytesToWebDavImpl({ globalRepo: this.deps.globalRepo, vault: this.requireSecretVault(), fileName: mirror.fileName, content: Buffer.from(mirror.contentBase64, 'base64') });
+    return uploadBytesToWebDavImpl({
+      globalRepo: this.deps.globalRepo,
+      vault: this.requireSecretVault(),
+      fileName: mirror.fileName,
+      content: Buffer.from(mirror.contentBase64, 'base64')
+    });
   }
   listWebDavRemoteFiles() { return listWebDavRemoteFilesImpl({ globalRepo: this.deps.globalRepo, vault: this.requireSecretVault() }); }
+  async downloadWebDavFile(input: { fileName: string; importIfArchive?: boolean }) {
+    const safeName = sanitizeWebDavFileName(input.fileName);
+    const downloaded = await downloadBytesFromWebDavImpl({
+      globalRepo: this.deps.globalRepo,
+      vault: this.requireSecretVault(),
+      fileName: safeName
+    });
+    const downloadsDir = join(this.getDefaultBooksRootDir(), 'webdav-downloads');
+    mkdirSync(downloadsDir, { recursive: true });
+    const savedPath = join(downloadsDir, downloaded.fileName);
+    writeFileSync(savedPath, downloaded.content);
+    if (input.importIfArchive && downloaded.fileName.toLowerCase().endsWith('.anfbook')) {
+      const imported = this.importBookArchive({ archivePath: savedPath });
+      return {
+        ok: true,
+        fileName: downloaded.fileName,
+        savedPath,
+        byteLength: downloaded.byteLength,
+        importedBookId: imported.workspace.book.id,
+        importedTitle: imported.workspace.book.title
+      };
+    }
+    return {
+      ok: true,
+      fileName: downloaded.fileName,
+      savedPath,
+      byteLength: downloaded.byteLength
+    };
+  }
   notifyWebDavBookChanged(bookId: string): boolean { return this.webdavAutoSync.notifyBookChanged(bookId); }
   generateImageAsset(input: { kind: 'cover' | 'portrait'; prompt: string; title?: string; subtitle?: string; providerId?: string; model?: string }) {
     return generateImageAssetImpl({ globalRepo: this.deps.globalRepo, ...input });
@@ -677,6 +739,7 @@ export class BookWorkspaceManager {
       loreSimilarity: retriever,
       promptResolver,
       getBetaReaderSettings: () => resolveAiRuntimeSettings(this.deps.globalRepo.getSetting(AI_RUNTIME_SETTINGS_KEY)).betaReader,
+      getWriterModelId: () => this.deps.globalRepo.getAgentRoute('writer')?.primary.model,
       clock: this.clock,
       getInterStageDelayMs: () => resolveAiRuntimeSettings(this.deps.globalRepo.getSetting(AI_RUNTIME_SETTINGS_KEY)).interStageDelayMs,
       onEvent: (event) => {

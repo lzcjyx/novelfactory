@@ -125,6 +125,7 @@ const api: NovelFactoryApi = {
   testWebDavConnection: () => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_TEST),
   uploadBookToWebDav: (input) => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_UPLOAD_BOOK, input),
   listWebDavRemoteFiles: () => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_LIST_FILES),
+  downloadWebDavFile: (input) => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_DOWNLOAD_FILE, input),
   generateImageAsset: (input) => ipcRenderer.invoke(IPC_CHANNELS.IMAGE_GEN_ASSET, input),
   updateCharacterRelationship: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.CHARACTER_SNAPSHOT_UPDATE_REL, input),

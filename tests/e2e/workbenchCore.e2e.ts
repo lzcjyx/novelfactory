@@ -57,7 +57,7 @@ test('Phase 4 Electron Workbench E2E: full contextBridge round-trip from setup t
 
     // Wait for IPC health ping and verify real package.json app version (not Electron runtime version)
     await expect(window.getByTestId('bottom-status-capsule')).toContainText('已连接');
-    await expect(window.getByText('v0.8.0')).toBeVisible();
+    await expect(window.getByText('v0.9.0')).toBeVisible();
 
     // 1. Create a new book via UI modal (verify 5500-word default + custom save directory preview)
     const customBooksDir = join(tempUserData, 'custom-books');

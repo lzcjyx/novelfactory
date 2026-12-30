@@ -56,6 +56,7 @@ import type {
   SeriesWithBooks,
   SwipeNodeType,
   WebDavConfigMeta,
+  WebDavDownloadResult,
   WebDavSyncFileInfo,
   WorkshopChatMessage,
   WorkshopChatMode
@@ -271,12 +272,19 @@ export type NovelFactoryApiExtra = {
     autoSyncEnabled: boolean;
   }) => Promise<WebDavConfigMeta>;
   testWebDavConnection: () => Promise<{ ok: boolean; status: number; message: string }>;
-  uploadBookToWebDav: (input: { bookId: string }) => Promise<{
+  uploadBookToWebDav: (input: {
+    bookId: string;
+    format?: 'mirror' | 'anfbook';
+  }) => Promise<{
     ok: boolean;
     remotePath: string;
     byteLength: number;
   }>;
   listWebDavRemoteFiles: () => Promise<WebDavSyncFileInfo[]>;
+  downloadWebDavFile: (input: {
+    fileName: string;
+    importIfArchive?: boolean;
+  }) => Promise<WebDavDownloadResult>;
 
   // V6 P2: AI Cover / Portrait image generation
   generateImageAsset: (input: {

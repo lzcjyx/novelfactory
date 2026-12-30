@@ -110,7 +110,7 @@ describe('V5 P3: Local MCP Server & Critical-Node Swipes', () => {
       };
 
       const listed = await callRpc('tools/list');
-      expect((listed.result.tools ?? []).length).toBe(6);
+      expect((listed.result.tools ?? []).length).toBe(8);
 
       const search = await callRpc('tools/call', {
         name: 'search_codex',

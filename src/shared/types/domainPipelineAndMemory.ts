@@ -326,6 +326,8 @@ export interface ContextManifest {
   totalUsedTokens: number;
   retrievalMode: RetrievalMode;
   retrievalNotice?: string;
+  tokenModelFamily?: string;
+  tokenBaselineUsedTokens?: number;
   tierUsage: {
     p0: number;
     p1: number;

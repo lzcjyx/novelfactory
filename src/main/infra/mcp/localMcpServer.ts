@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { BookRepositoryPort } from '@main/domain/ports';
+import type { BookRepositoryPort, MemoryRetrieverPort } from '@main/domain/ports';
 import { auditBookConsistency } from '@main/domain/state/consistencyAuditor';
 import type {
   LoreCategory,
@@ -10,6 +10,8 @@ import type {
 export interface McpBookAccess {
   getBookId(): string | null;
   getRepo(bookId: string): BookRepositoryPort | null;
+  getRetriever?(bookId: string): MemoryRetrieverPort | null;
+  getVersion?(): string;
 }
 
 interface JsonRpcRequest {
@@ -96,6 +98,32 @@ const MCP_TOOLS = [
         items: { type: 'array', items: { type: 'object' } }
       },
       required: ['volumeId', 'rationale', 'startChapterIndex', 'endChapterIndex']
+    }
+  },
+  {
+    name: 'search_memory_rag',
+    description: '只读检索历史正文/摘要/世界书记忆切片（强制带 maxChapterIndex 防剧透边界）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '检索关键词或语义查询' },
+        maxChapterIndex: { type: 'number', description: '最大可见章号（含），严禁越界剧透' },
+        topK: { type: 'number', description: '返回切片数（默认 5，最大 15）' }
+      },
+      required: ['query', 'maxChapterIndex']
+    }
+  },
+  {
+    name: 'get_chapter_excerpt',
+    description: '只读获取指定章号的标题、摘要与正文片段（默认截断 2000 字，最大 4000 字）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chapterIndex: { type: 'number', description: '章号（>=1）' },
+        maxChars: { type: 'number', description: '最大返回字符数（默认 2000，最大 4000）' },
+        fromTail: { type: 'boolean', description: '是否从章尾截取' }
+      },
+      required: ['chapterIndex']
     }
   }
 ] as const;
@@ -239,7 +267,10 @@ export class LocalMcpServer {
           id,
           result: {
             protocolVersion: '2025-03-26',
-            serverInfo: { name: 'ai-novel-factory-mcp', version: '0.8.0' },
+            serverInfo: {
+              name: 'ai-novel-factory-mcp',
+              version: this.bookAccess.getVersion?.() || '0.9.0'
+            },
             capabilities: { tools: {} }
           }
         });
@@ -255,7 +286,7 @@ export class LocalMcpServer {
           rpc.params?.arguments && typeof rpc.params.arguments === 'object'
             ? (rpc.params.arguments as Record<string, unknown>)
             : {};
-        const resultData = this.invokeTool(name, args);
+        const resultData = await this.invokeTool(name, args);
         sendJson(res, 200, {
           jsonrpc: '2.0',
           id,
@@ -281,7 +312,7 @@ export class LocalMcpServer {
     }
   }
 
-  private invokeTool(name: string, args: Record<string, unknown>): unknown {
+  private async invokeTool(name: string, args: Record<string, unknown>): Promise<unknown> {
     const requestedBookId =
       typeof args.bookId === 'string' && args.bookId.trim() ? args.bookId.trim() : null;
     const bookId = requestedBookId ?? this.bookAccess.getBookId();
@@ -433,6 +464,87 @@ export class LocalMcpServer {
           status: 'pending'
         });
         return { ok: true, status: 'pending', proposalId: saved.id };
+      }
+
+      case 'search_memory_rag': {
+        const query = String(args.query ?? '').trim();
+        const maxChapterRaw = Number(args.maxChapterIndex);
+        if (!query || !Number.isFinite(maxChapterRaw) || maxChapterRaw < 1) {
+          throw new Error('query and maxChapterIndex (>= 1) are required.');
+        }
+        const maxChapterIndex = Math.floor(maxChapterRaw);
+        const topK = Math.max(1, Math.min(15, Math.floor(Number(args.topK ?? 5) || 5)));
+        const retriever = this.bookAccess.getRetriever?.(bookId);
+        if (retriever) {
+          const result = await retriever.retrieve({
+            queryText: query,
+            currentChapterIndex: maxChapterIndex + 1,
+            topK
+          });
+          return {
+            bookId,
+            mode: result.mode,
+            maxChapterIndex,
+            hits: result.hits.map((h) => ({
+              chunkId: h.chunk.id,
+              chapterIndex: h.chunk.chapterIndex,
+              sourceType: h.chunk.sourceType,
+              score: Number(h.score.toFixed(4)),
+              reasons: h.reasons,
+              excerpt: h.chunk.chunkText.slice(0, 600)
+            }))
+          };
+        }
+        const lower = query.toLowerCase();
+        const chunks = repo
+          .listMemoryChunks({ maxChapterIndex })
+          .filter((c) => c.chunkText.toLowerCase().includes(lower))
+          .slice(0, topK);
+        return {
+          bookId,
+          mode: 'fts_fallback',
+          maxChapterIndex,
+          hits: chunks.map((c) => ({
+            chunkId: c.id,
+            chapterIndex: c.chapterIndex,
+            sourceType: c.sourceType,
+            score: 1,
+            reasons: ['substring_fallback'],
+            excerpt: c.chunkText.slice(0, 600)
+          }))
+        };
+      }
+
+      case 'get_chapter_excerpt': {
+        const chapterIdx = Math.floor(Number(args.chapterIndex));
+        if (!Number.isFinite(chapterIdx) || chapterIdx < 1) {
+          throw new Error('chapterIndex (>= 1) is required.');
+        }
+        const chapter = repo.getChapterByIndex(chapterIdx);
+        if (!chapter) {
+          throw new Error(`Chapter ${chapterIdx} not found.`);
+        }
+        const maxChars = Math.max(100, Math.min(4000, Math.floor(Number(args.maxChars ?? 2000) || 2000)));
+        const fromTail = Boolean(args.fromTail);
+        const activeVer = chapter.activeVersionId
+          ? repo.getChapterVersion(chapter.activeVersionId)
+          : null;
+        const fullText = activeVer?.contentMd ?? '';
+        const chars = Array.from(fullText);
+        const excerpt = fromTail
+          ? chars.slice(-maxChars).join('')
+          : chars.slice(0, maxChars).join('');
+        return {
+          bookId,
+          chapterId: chapter.id,
+          chapterIndex: chapter.chapterIndex,
+          title: chapter.title,
+          status: chapter.status,
+          wordCount: chapter.wordCount,
+          summaryShort: chapter.summaryShort,
+          truncated: chars.length > maxChars,
+          excerpt
+        };
       }
 
       default:

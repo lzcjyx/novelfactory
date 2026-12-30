@@ -473,7 +473,13 @@ export const WebDavSaveConfigInputSchema = z.object({
 });
 
 export const WebDavUploadBookInputSchema = z.object({
-  bookId: z.string().min(1)
+  bookId: z.string().min(1),
+  format: z.enum(['mirror', 'anfbook']).optional()
+});
+
+export const WebDavDownloadFileInputSchema = z.object({
+  fileName: z.string().trim().min(1).max(255),
+  importIfArchive: z.boolean().optional()
 });
 
 export const ImageGenAssetInputSchema = z.object({

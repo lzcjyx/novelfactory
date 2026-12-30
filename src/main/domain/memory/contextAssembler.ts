@@ -33,7 +33,12 @@ import {
   type ParsedStyleProfile
 } from './contextFormatters';
 import { LoreMatcher, type TriggeredLoreItem } from './loreMatcher';
-import { estimateTokenCount, truncateTextToTokenBudget } from './tokenCounter';
+import {
+  estimateTokenCount,
+  resolveTokenModelFamily,
+  truncateTextToTokenBudget,
+  type EstimateTokenOptions
+} from './tokenCounter';
 
 export type {
   AssembledPromptVariables,
@@ -66,6 +71,13 @@ export class ContextAssembler {
     const loreMatcher = this.options.loreMatcher ?? new LoreMatcher();
     const stateService =
       this.options.characterStateService ?? new CharacterStateService();
+    const tokenModelFamily = input.tokenModelId
+      ? resolveTokenModelFamily(input.tokenModelId)
+      : 'default';
+    const tokenOpts: EstimateTokenOptions | undefined =
+      tokenModelFamily !== 'default' ? { modelFamily: tokenModelFamily } : undefined;
+    const countTokens = (text: string): number => estimateTokenCount(text, tokenOpts);
+    let baselineUsedTotal = 0;
 
     const book = this.repo.getBook(input.bookId);
     if (!book) {
@@ -102,7 +114,8 @@ export class ContextAssembler {
     }
     const maxTailTokens = Math.min(2000, Math.max(300, Math.floor(totalBudget * 0.25)));
     prevChapterTailProse = truncateTextToTokenBudget(prevChapterTailProse, maxTailTokens, {
-      fromTail: true
+      fromTail: true,
+      ...(tokenOpts ? tokenOpts : {})
     });
 
     const allCharacters = this.repo.listCharacters();
@@ -147,7 +160,7 @@ export class ContextAssembler {
           tokenCount:
             locked.tokenEstimate > 0
               ? locked.tokenEstimate
-              : estimateTokenCount(locked.content),
+              : countTokens(locked.content),
           dropReason: 'spoiler_locked'
         });
       }
@@ -173,6 +186,7 @@ export class ContextAssembler {
       maxSampleTokens: Math.max(250, Math.floor(totalBudget * 0.12))
     });
     p0Tokens += styleAnchor.tokenCount;
+    baselineUsedTotal += styleAnchor.tokenCount;
     items.push({
       id: 'p0:style_anchor',
       tier: 'P0',
@@ -184,7 +198,8 @@ export class ContextAssembler {
 
     const compactWorldRules = formatWorldRulesCompact(book.worldRulesJson);
     if (compactWorldRules) {
-      const worldRuleTokens = estimateTokenCount(compactWorldRules);
+      const worldRuleTokens = countTokens(compactWorldRules);
+      baselineUsedTotal += estimateTokenCount(compactWorldRules);
       p0Tokens += worldRuleTokens;
       items.push({
         id: 'p0:world_rules',
@@ -199,7 +214,8 @@ export class ContextAssembler {
     const includedLoreConstant: Array<{ item: TriggeredLoreItem; tokens: number; text: string }> = [];
     for (const item of loreMatch.constantEntries) {
       const rendered = `【常驻规则：${item.entry.title}】\n${item.entry.content}`;
-      const actualTokens = estimateTokenCount(rendered);
+      const actualTokens = countTokens(rendered);
+      baselineUsedTotal += estimateTokenCount(rendered);
       p0Tokens += actualTokens;
       includedLoreConstant.push({ item, tokens: actualTokens, text: rendered });
       items.push({
@@ -219,7 +235,8 @@ export class ContextAssembler {
     ]
       .filter(Boolean)
       .join('\n\n');
-    const chapterMissionTokens = estimateTokenCount(chapterMissionText);
+    const chapterMissionTokens = countTokens(chapterMissionText);
+    baselineUsedTotal += estimateTokenCount(chapterMissionText);
     p0Tokens += chapterMissionTokens;
     items.push({
       id: `p0:chapter_mission:${input.chapterIndex}`,
@@ -230,8 +247,9 @@ export class ContextAssembler {
       reason: 'P0必保：本章创作目标'
     });
 
-    const tailTokens = estimateTokenCount(prevChapterTailProse);
+    const tailTokens = countTokens(prevChapterTailProse);
     if (tailTokens > 0) {
+      baselineUsedTotal += estimateTokenCount(prevChapterTailProse);
       p0Tokens += tailTokens;
       items.push({
         id: `p0:prev_tail:${input.chapterIndex - 1}`,
@@ -276,8 +294,9 @@ export class ContextAssembler {
     for (const char of featuredCharacters) {
       const snap = stateService.getCharacterStateBeforeChapter(this.repo, char.id, input.chapterIndex);
       const block = formatCharacterBlock(char, snap, nameById);
-      const blockTokens = estimateTokenCount(block);
+      const blockTokens = countTokens(block);
       if (usedTotal + blockTokens <= totalBudget) {
+        baselineUsedTotal += estimateTokenCount(block);
         usedTotal += blockTokens;
         p1Tokens += blockTokens;
         characterBlocks.push(block);
@@ -331,8 +350,9 @@ export class ContextAssembler {
     const p1ForeshadowLines: string[] = [];
     if (currentVolume?.arcGoal.trim()) {
       const volText = `【当前卷核心目标】第${currentVolume.volumeIndex}卷《${currentVolume.title}》：${currentVolume.arcGoal.trim()}`;
-      const volTokens = estimateTokenCount(volText);
+      const volTokens = countTokens(volText);
       if (usedTotal + volTokens <= totalBudget) {
+        baselineUsedTotal += estimateTokenCount(volText);
         usedTotal += volTokens;
         p1Tokens += volTokens;
         p1ForeshadowLines.push(volText);
@@ -393,8 +413,9 @@ export class ContextAssembler {
       const plannedMatch = findMatchingForeshadowingAction(fs.title, plannedActions);
       const plannedTag = plannedMatch ? `[本章计划:${plannedMatch.action}] ` : '';
       const line = `- ${plannedTag}[${fs.importance}/${fs.status}] 《${fs.title}》（第${fs.plantedChapterIndex}章埋下，已${gap}章未提及）：${fs.description}${plannedMatch?.note ? `（计划说明：${plannedMatch.note}）` : ''}`;
-      const lineTokens = estimateTokenCount(line);
+      const lineTokens = countTokens(line);
       if (usedTotal + lineTokens <= totalBudget) {
+        baselineUsedTotal += estimateTokenCount(line);
         usedTotal += lineTokens;
         p1Tokens += lineTokens;
         p1ForeshadowLines.push(line);
@@ -441,10 +462,12 @@ export class ContextAssembler {
       arcChunks,
       pastVolumes,
       items,
-      droppedItems
+      droppedItems,
+      ...(tokenOpts ? { tokenEstimateOptions: tokenOpts } : {})
     });
     usedTotal += p2Packed.p2TokensUsed;
     p2Tokens += p2Packed.p2TokensUsed;
+    baselineUsedTotal += p2Packed.p2BaselineTokensUsed ?? p2Packed.p2TokensUsed;
 
     // P3: Distant Historical RAG Recall
     let retrievalMode: RetrievalMode = 'fts_fallback';
@@ -508,14 +531,15 @@ export class ContextAssembler {
             tier: 'P3',
             sourceType: 'rag_chunk',
             label: `第${hit.chunk.chapterIndex}章记忆切片`,
-            tokenCount: estimateTokenCount(hit.chunk.chunkText),
+            tokenCount: countTokens(hit.chunk.chunkText),
             dropReason: 'deduplicated'
           });
           continue;
         }
         const formattedHit = `[第${hit.chunk.chapterIndex}章 | ${hit.chunk.sourceType} | 匹配:${hit.reasons.join(';')}]\n${hit.chunk.chunkText}`;
-        const hitTokens = estimateTokenCount(formattedHit);
+        const hitTokens = countTokens(formattedHit);
         if (usedTotal + hitTokens <= totalBudget) {
+          baselineUsedTotal += estimateTokenCount(formattedHit);
           usedTotal += hitTokens;
           p3Tokens += hitTokens;
           ragBlocks.push(formattedHit);
@@ -570,6 +594,7 @@ export class ContextAssembler {
     const includeDynamicStyle =
       hasDynamicStyle && usedTotal + dynamicStyleSelection.tokenCount <= totalBudget;
     if (includeDynamicStyle) {
+      baselineUsedTotal += dynamicStyleSelection.tokenCount;
       usedTotal += dynamicStyleSelection.tokenCount;
       p2Tokens += dynamicStyleSelection.tokenCount;
       items.push({
@@ -623,6 +648,12 @@ export class ContextAssembler {
         totalUsedTokens: usedTotal,
         retrievalMode,
         ...(retrievalNotice ? { retrievalNotice } : {}),
+        ...(tokenModelFamily !== 'default'
+          ? {
+              tokenModelFamily,
+              tokenBaselineUsedTokens: baselineUsedTotal
+            }
+          : {}),
         tierUsage: { p0: p0Tokens, p1: p1Tokens, p2: p2Tokens, p3: p3Tokens },
         includedCharacterSnapshots,
         triggeredLoreEntries: p2Packed.triggeredLoreManifest,

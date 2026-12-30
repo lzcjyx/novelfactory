@@ -34,6 +34,7 @@ export interface PipelineRunnerDeps {
   loreSimilarity?: LoreSimilarityPort | null;
   promptResolver?: PromptTemplateResolverPort | null;
   getBetaReaderSettings?: () => BetaReaderSettings | undefined;
+  getWriterModelId?: () => string | undefined;
   characterStateService?: CharacterStateService;
   clock?: ClockPort;
   getInterStageDelayMs?: () => number;

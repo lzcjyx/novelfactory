@@ -34,6 +34,7 @@ export interface ChapterPipelineOptions {
   enableVolumeSummary?: boolean;
   interStageDelayMs?: number;
   betaReader?: BetaReaderSettings;
+  tokenModelId?: string | null;
 }
 
 export interface ChapterPipelineCheckpoint {

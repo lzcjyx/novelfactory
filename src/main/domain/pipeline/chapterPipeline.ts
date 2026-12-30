@@ -222,6 +222,7 @@ export class ChapterPipeline {
         ),
         totalInputBudgetTokens: Math.min(8_000, inputBudgetTokens),
         maxRagHits: 0,
+        tokenModelId: input.options?.tokenModelId,
         abortSignal: input.abortSignal
       });
 
@@ -270,6 +271,7 @@ export class ChapterPipeline {
             ),
             totalInputBudgetTokens: inputBudgetTokens,
             persistLoreActivationState: true,
+            tokenModelId: input.options?.tokenModelId,
             abortSignal: input.abortSignal
           });
 
@@ -311,6 +313,7 @@ export class ChapterPipeline {
           ),
           totalInputBudgetTokens: inputBudgetTokens,
           persistLoreActivationState: true,
+          tokenModelId: input.options?.tokenModelId,
           abortSignal: input.abortSignal
         });
       }
@@ -414,6 +417,7 @@ export class ChapterPipeline {
           ),
           totalInputBudgetTokens: inputBudgetTokens,
           persistLoreActivationState: true,
+          tokenModelId: input.options?.tokenModelId,
           abortSignal: input.abortSignal
         });
       }

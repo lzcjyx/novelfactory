@@ -270,6 +270,25 @@ export function InspectorDrawerPane() {
                   </p>
                 )}
 
+                {manifest.tokenModelFamily &&
+                  manifest.tokenBaselineUsedTokens !== undefined &&
+                  manifest.tokenBaselineUsedTokens > manifest.totalUsedTokens && (
+                    <p
+                      className="font-mono-data text-[10px]"
+                      style={{ color: 'var(--status-ok)' }}
+                      data-testid="manifest-token-calibration"
+                    >
+                      {manifest.tokenModelFamily} 分词校准：估算省{' '}
+                      {(manifest.tokenBaselineUsedTokens - manifest.totalUsedTokens).toLocaleString()}t（
+                      {Math.round(
+                        ((manifest.tokenBaselineUsedTokens - manifest.totalUsedTokens) /
+                          manifest.tokenBaselineUsedTokens) *
+                          100
+                      )}
+                      %）
+                    </p>
+                  )}
+
                 <div
                   className="flex h-1.5 w-full overflow-hidden rounded-full"
                   style={{ background: 'var(--bg-surface-hover)' }}

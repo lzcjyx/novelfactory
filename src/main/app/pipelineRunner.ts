@@ -611,18 +611,25 @@ export class PipelineRunner {
     options?: ChapterPipelineOptions
   ): ChapterPipelineOptions | undefined {
     const betaReader = options?.betaReader ?? this.deps.getBetaReaderSettings?.();
+    const tokenModelId = options?.tokenModelId ?? this.deps.getWriterModelId?.();
     const rawDelay =
       options?.interStageDelayMs !== undefined
         ? options.interStageDelayMs
         : this.deps.getInterStageDelayMs?.() ?? 0;
     const interStageDelayMs = normalizeDelayMs(rawDelay);
-    if (options === undefined && interStageDelayMs === 0 && !betaReader) {
+    if (
+      options === undefined &&
+      interStageDelayMs === 0 &&
+      !betaReader &&
+      !tokenModelId
+    ) {
       return undefined;
     }
     return {
       ...options,
       interStageDelayMs,
-      ...(betaReader ? { betaReader } : {})
+      ...(betaReader ? { betaReader } : {}),
+      ...(tokenModelId ? { tokenModelId } : {})
     };
   }
 

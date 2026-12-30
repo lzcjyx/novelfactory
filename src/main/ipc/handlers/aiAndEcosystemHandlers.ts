@@ -54,6 +54,7 @@ import {
   UpdateCharacterSnapshotMetaInputSchema,
   UpsertUniqueItemInputSchema,
   UsageFilterInputSchema,
+  WebDavDownloadFileInputSchema,
   WebDavSaveConfigInputSchema,
   WebDavUploadBookInputSchema,
   WorkshopChatSendInputSchema,
@@ -346,9 +347,13 @@ export function registerAiAndEcosystemHandlers(ctx: IpcHandlerContext): void {
   handleSafe(IPC_CHANNELS.WEBDAV_TEST, () => requireWorkspace().testWebDavConnection());
   handleSafe(IPC_CHANNELS.WEBDAV_UPLOAD_BOOK, (payload) => {
     const input = WebDavUploadBookInputSchema.parse(payload);
-    return requireWorkspace().uploadBookToWebDav(input.bookId);
+    return requireWorkspace().uploadBookToWebDav(input.bookId, input.format);
   });
   handleSafe(IPC_CHANNELS.WEBDAV_LIST_FILES, () => requireWorkspace().listWebDavRemoteFiles());
+  handleSafe(IPC_CHANNELS.WEBDAV_DOWNLOAD_FILE, (payload) => {
+    const input = WebDavDownloadFileInputSchema.parse(payload);
+    return requireWorkspace().downloadWebDavFile(input);
+  });
   handleSafe(IPC_CHANNELS.IMAGE_GEN_ASSET, (payload) => {
     const input = ImageGenAssetInputSchema.parse(payload);
     return requireWorkspace().generateImageAsset(input);

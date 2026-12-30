@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowDownCircle, Clock, Cloud, Database, ExternalLink, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowDownCircle, Clock, Cloud, Database, Download, ExternalLink, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type {
   AppUpdateStatus,
   BatchJobRecord,
@@ -41,6 +41,7 @@ export function EcoSyncAndCostPanel() {
   });
   const [webdavPassword, setWebdavPassword] = useState('');
   const [remoteFiles, setRemoteFiles] = useState<WebDavSyncFileInfo[]>([]);
+  const [confirmImportFile, setConfirmImportFile] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [offPeakSchedule, setOffPeakSchedule] = useState<OffPeakScheduleStatus | null>(null);
   const [providers, setProviders] = useState<ProviderProfileMeta[]>([]);
@@ -221,14 +222,50 @@ export function EcoSyncAndCostPanel() {
     }
   };
 
-  const handleUploadWebDav = async () => {
+  const handleUploadWebDav = async (format: 'mirror' | 'anfbook' = 'mirror') => {
     if (!bookId) return;
     setIsBusy(true);
     try {
-      const res = await getApi().uploadBookToWebDav({ bookId });
-      pushToast('ok', `已上传明文镜像备份至 WebDAV（${Math.round(res.byteLength / 1024)} KB）`);
+      const res = await getApi().uploadBookToWebDav({ bookId, format });
+      pushToast(
+        'ok',
+        format === 'anfbook'
+          ? `已上传 .anfbook 全库归档至 WebDAV（${Math.round(res.byteLength / 1024)} KB）`
+          : `已上传明文镜像备份至 WebDAV（${Math.round(res.byteLength / 1024)} KB）`
+      );
       const files = await getApi().listWebDavRemoteFiles();
       setRemoteFiles(files);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleRefreshWebDavFiles = async () => {
+    setIsBusy(true);
+    try {
+      const files = await getApi().listWebDavRemoteFiles();
+      setRemoteFiles(files);
+      pushToast('ok', `已刷新远端列表（${files.length} 个文件）`);
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleDownloadWebDavFile = async (fileName: string, importIfArchive: boolean) => {
+    setIsBusy(true);
+    try {
+      const res = await getApi().downloadWebDavFile({ fileName, importIfArchive });
+      setConfirmImportFile(null);
+      if (res.importedBookId) {
+        await refreshActiveBook();
+        pushToast('ok', `已拉取并导入书籍「${res.importedTitle ?? res.fileName}」`);
+      } else {
+        pushToast('ok', `已拉取保存至：${res.savedPath}（${Math.round(res.byteLength / 1024)} KB）`);
+      }
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
     } finally {
@@ -437,17 +474,100 @@ export function EcoSyncAndCostPanel() {
           </button>
           <button
             type="button"
+            disabled={isBusy || !webdav.endpointUrl}
+            onClick={() => void handleRefreshWebDavFiles()}
+            data-testid="webdav-list-files-btn"
+            className="nf-btn-secondary px-2.5 py-1 text-[11px]"
+          >
+            拉取列表
+          </button>
+          <button
+            type="button"
             disabled={isBusy || !webdav.endpointUrl || !bookId}
-            onClick={() => void handleUploadWebDav()}
+            onClick={() => void handleUploadWebDav('mirror')}
             className="nf-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
           >
             <Upload size={11.5} />
             上传本书镜像
           </button>
+          <button
+            type="button"
+            disabled={isBusy || !webdav.endpointUrl || !bookId}
+            onClick={() => void handleUploadWebDav('anfbook')}
+            data-testid="webdav-upload-anfbook-btn"
+            className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+          >
+            <Upload size={11.5} />
+            上传 .anfbook 归档
+          </button>
         </div>
         {remoteFiles.length > 0 && (
-          <div className="pt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            远端文件：{remoteFiles.slice(0, 5).map((f) => f.name).join('、')}
+          <div className="space-y-1.5 pt-1" data-testid="webdav-remote-files">
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              远端文件（{remoteFiles.length}）
+            </div>
+            <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+              {remoteFiles.slice(0, 10).map((f) => {
+                const isArchive = f.name.toLowerCase().endsWith('.anfbook');
+                const confirming = confirmImportFile === f.name;
+                return (
+                  <div
+                    key={f.href || f.name}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1 text-[11px]"
+                    style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-canvas)' }}
+                  >
+                    <span className="min-w-0 truncate font-mono-data" style={{ color: 'var(--text-secondary)' }}>
+                      {f.name}
+                      {f.sizeBytes > 0 ? ` · ${Math.round(f.sizeBytes / 1024)} KB` : ''}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleDownloadWebDavFile(f.name, false)}
+                        className="nf-btn-ghost inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px]"
+                      >
+                        <Download size={10.5} />
+                        下载
+                      </button>
+                      {isArchive && (
+                        confirming ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDownloadWebDavFile(f.name, true)}
+                              data-testid="webdav-confirm-import-btn"
+                              className="nf-btn-ok px-1.5 py-0.5 text-[10.5px]"
+                            >
+                              确认导入
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmImportFile(null)}
+                              className="nf-btn-ghost px-1.5 py-0.5 text-[10.5px]"
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmImportFile(f.name)}
+                            data-testid="webdav-pull-import-btn"
+                            className="nf-btn-secondary px-1.5 py-0.5 text-[10.5px]"
+                          >
+                            拉取并导入
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
@@ -462,7 +582,7 @@ export function EcoSyncAndCostPanel() {
           <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-center gap-2 font-medium">
               <ArrowDownCircle size={13} />
-              <span>Windows 客户端更新（v{updateStatus?.currentVersion ?? '0.8.0'}）</span>
+              <span>Windows 客户端更新（v{updateStatus?.currentVersion ?? '0.9.0'}）</span>
               <Badge
                 tone={
                   updateStatus?.state === 'available' || updateStatus?.state === 'downloaded'
