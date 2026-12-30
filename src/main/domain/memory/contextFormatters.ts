@@ -307,14 +307,15 @@ export function buildAntiMotifDirective(params: {
   bannedPhrases: readonly string[];
 }): string {
   const valid = params.recentChapters.filter((c) => c.contentMd.trim().length > 0);
-  if (valid.length < 2) {
+  // Do not turn a recurring plot prop into a writing constraint after only two chapters.
+  if (valid.length < 3) {
     return '';
   }
   const hits = scanCrossChapterMotifs(valid, {
     characters: params.characters,
     loreEntries: params.loreEntries,
     bannedPhrases: params.bannedPhrases,
-    minChapterCount: valid.length >= 4 ? 3 : 2,
+    minChapterCount: 3,
     maxResults: 8
   }).filter((h) => !h.alreadyBanned);
 

@@ -195,10 +195,10 @@ export const EVAL_LONG_CONTINUATION_CHAPTERS: EvalFixtureChapter[] = [
     chapterIndex: 9,
     title: '赤铁炉心',
     sceneType: 'action',
-    outlineBrief: '夜袭潭底暗仓销毁私铸炉心，当场比对第1章缺角副牌与军需官印。',
+    outlineBrief: '夜袭潭底暗仓销毁私铸炉心，当场比对第3章缺角副牌与军需官印。',
     mockDraft: [
       '赤铁炉心的热浪蒸得石壁渗水。林渊踹开铁闸，把缺角副牌狠狠拍进铸模凹槽——断口严丝合缝。',
-      '“第1章秤砣夹铅、暗红印泥、副牌失踪，全在这里接上了！”林渊短刀挑断绞盘麻绳，千斤铸锤轰然砸碎暗仓铁门。',
+      '“秤砣夹铅、暗红印泥，还有灰炉旁那块副牌，全在这里接上了！”林渊短刀挑断绞盘麻绳，千斤铸锤轰然砸碎暗仓铁门。',
       '周虎提刀拦在火光中，嘶声吼道：“毁了炉子你也活不出寒铁关！”',
       '林渊踏过滚烫碎炭，左掌灼疤发烫，引火境仅存的一线热流顺刃口骤然炸开。'
     ].join('\n\n')
@@ -217,7 +217,15 @@ export const EVAL_LONG_CONTINUATION_CHAPTERS: EvalFixtureChapter[] = [
   }
 ];
 
-export const EVAL_FORESHADOWING_SEEDS = [
+export interface EvalForeshadowingSeed {
+  id: string;
+  title: string;
+  keywords: readonly string[];
+  plantedChapterIndex: number;
+  expectedRecallMinChapter: number;
+}
+
+export const EVAL_FORESHADOWING_SEEDS: readonly EvalForeshadowingSeed[] = [
   {
     id: 'fs-copper-scale',
     title: '老铜秤与暗红印泥',
@@ -229,7 +237,7 @@ export const EVAL_FORESHADOWING_SEEDS = [
     id: 'fs-badge-half',
     title: '缺角副牌',
     keywords: ['副牌', '缺角'],
-    plantedChapterIndex: 1,
+    plantedChapterIndex: 3,
     expectedRecallMinChapter: 8
   }
 ] as const;

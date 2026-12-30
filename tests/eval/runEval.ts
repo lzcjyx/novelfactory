@@ -16,6 +16,7 @@ import { ContextAssembler } from '../../src/main/domain/memory/contextAssembler'
 import { LoreMatcher } from '../../src/main/domain/memory/loreMatcher';
 import { SceneWriter } from '../../src/main/domain/pipeline/sceneWriter';
 import { StateExtractor } from '../../src/main/domain/pipeline/stateExtractor';
+import { buildStyleAuditV2Report } from '../../src/main/domain/style';
 import {
   BetaReaderReportSchema,
   CriticReportSchema,
@@ -231,20 +232,23 @@ async function runClosedLoopEval(params: {
       : null;
     const evalWriter = evalLlmClient ? new SceneWriter(evalLlmClient) : null;
 
+    // On both fresh and resumed runs, query only the chapters indexed before this one.
+    const plantedProseByChapter = new Map<number, string>();
+    const recordRecall = async (queryChapterIndex: number): Promise<void> => {
+      const diagnostics = await buildRecallDiagnostics({
+        retriever,
+        plantedProseByChapter,
+        queryChapterIndex,
+        seeds: EVAL_FORESHADOWING_SEEDS
+      });
+      recallDiagnostics.push(...diagnostics);
+    };
+
     // Replay already-completed chapters from checkpoint into SQLite + retriever + LoreMatcher state.
     for (const rec of completedRecords) {
+      await recordRecall(rec.sample.chapterIndex);
       await replayCompletedChapterIntoDb(repo, retriever, rec);
-      if (rec.sample.chapterIndex >= 8) {
-        const ch1Prose = completedRecords[0]?.sample.prose ?? '';
-        recallDiagnostics.push(
-          ...(await buildRecallDiagnostics({
-            retriever,
-            ch1Prose,
-            queryChapterIndex: rec.sample.chapterIndex,
-            seeds: EVAL_FORESHADOWING_SEEDS
-          }))
-        );
-      }
+      plantedProseByChapter.set(rec.sample.chapterIndex, rec.sample.prose);
     }
 
     const persistCheckpoint = (): void => {
@@ -302,18 +306,7 @@ async function runClosedLoopEval(params: {
         (l) => l.title
       );
 
-      // Run recall diagnostics BEFORE indexing current chapter so anti-spoiler boundary holds.
-      if (ch.chapterIndex >= 8) {
-        const ch1Prose = completedRecords[0]?.sample.prose ?? '';
-        recallDiagnostics.push(
-          ...(await buildRecallDiagnostics({
-            retriever,
-            ch1Prose,
-            queryChapterIndex: ch.chapterIndex,
-            seeds: EVAL_FORESHADOWING_SEEDS
-          }))
-        );
-      }
+      await recordRecall(ch.chapterIndex);
 
       const softWrapUpNote = `\n\n【字数上限收束提醒】目标约 900 字（700–1100 字），进入收尾请果断落钩，避免超过 1100 字。`;
       const writerPrompt = buildProseWriterPrompt({
@@ -348,6 +341,7 @@ async function runClosedLoopEval(params: {
       let repairApplied = false;
       let repairMode: 'targeted_patch' | 'full_rewrite' | undefined;
       let repairCostUsd = 0;
+      let repairNote: string | undefined;
       let betaReport: BetaReaderReport | null = null;
       let promptTokens = 2800 + ch.chapterIndex * 120;
       let cachedTokens = ch.chapterIndex === 1 ? 0 : 1400 + ch.chapterIndex * 60;
@@ -417,35 +411,42 @@ async function runClosedLoopEval(params: {
           console.log(
             `[eval] ch${ch.chapterIndex} triggering 1-pass repair (critic=${critic.data.total_score}, majorInfoLeak=${hasMajorInfoLeak})...`
           );
-          const repaired = await evalWriter.repairDraft({
-            book,
-            chapter: chapterRecord,
-            promptVariables: assembled.promptVariables,
-            beats: [
-              {
-                beat_index: 1,
-                scene_location: '黑水驿',
-                pov_character: '林渊',
-                characters_present: ['林渊', '苏砚'],
-                goal_and_conflict: ch.outlineBrief,
-                information_delta: '按本章信息差边界推进，严禁提前泄底。',
-                forbidden_spoilers: [],
-                target_words: EVAL_BOOK_FIXTURE.book.targetChapterWords
-              }
-            ],
-            originalDraft: prose,
-            criticIssues: critic.data.issues,
-            overallRepairPrompt: critic.data.overall_repair_prompt ?? null,
-            localRuleWarnings: [],
-            customBannedPhrases: ['嘴角勾起一抹弧度', '眼神微眯', '空气仿佛凝固了'],
-            minChapterWords: 700,
-            wordToleranceRatio: 0.25,
-            autoExpandUnderLength: false
-          });
+          const repaired = await withTransientRetry(`ch${ch.chapterIndex}:repair`, () =>
+            evalWriter.repairDraft({
+              book,
+              chapter: chapterRecord,
+              promptVariables: assembled.promptVariables,
+              beats: [
+                {
+                  beat_index: 1,
+                  scene_location: '黑水驿',
+                  pov_character: '林渊',
+                  characters_present: ['林渊', '苏砚'],
+                  goal_and_conflict: ch.outlineBrief,
+                  information_delta: '按本章信息差边界推进，严禁提前泄底。',
+                  forbidden_spoilers: [],
+                  target_words: EVAL_BOOK_FIXTURE.book.targetChapterWords
+                }
+              ],
+              originalDraft: prose,
+              criticIssues: critic.data.issues,
+              overallRepairPrompt: critic.data.overall_repair_prompt ?? null,
+              localRuleWarnings: [],
+              customBannedPhrases: ['嘴角勾起一抹弧度', '眼神微眯', '空气仿佛凝固了'],
+              minChapterWords: 700,
+              wordToleranceRatio: 0.25,
+              autoExpandUnderLength: false
+            })
+          );
           prose = repaired.contentMd;
           repairApplied = true;
           repairMode = repaired.repairMode;
           repairCostUsd = repaired.costUsd;
+          repairNote = repaired.styleWarnings
+            .find((w) => w.includes('已安全回退为整章返修') || w.includes('局部定向修补完成'));
+          if (repairNote) {
+            console.log(`[eval] ch${ch.chapterIndex} repair -> ${repaired.repairMode}: ${repairNote}`);
+          }
           promptTokens += repaired.usage.promptTokens;
           cachedTokens += repaired.usage.cachedTokens;
           costUsd += repaired.costUsd;
@@ -621,9 +622,11 @@ async function runClosedLoopEval(params: {
         initialOocCount,
         repairApplied,
         ...(repairMode ? { repairMode } : {}),
-        repairCostUsd
+        repairCostUsd,
+        ...(repairNote ? { repairNote } : {})
       };
       completedRecords.push(nextRecord);
+      plantedProseByChapter.set(ch.chapterIndex, prose);
       persistCheckpoint();
 
       if (mode === 'real') {
@@ -707,8 +710,50 @@ async function main(): Promise<void> {
   const antiInfoLeakCount = records.filter((r) => r.antiInfoLeakInjected).length;
   const repairCount = records.filter((r) => r.repairApplied).length;
   const totalRepairCostUsd = records.reduce((acc, r) => acc + (r.repairCostUsd ?? 0), 0);
-  const ch1RecallHits = recallDiagnostics.filter((d) => d.hit).length;
-  const ch1RecallChecks = recallDiagnostics.length;
+  const recallHits = recallDiagnostics.filter((d) => d.hit).length;
+  const recallChecks = recallDiagnostics.length;
+  const ch1Diagnostics = recallDiagnostics.filter((d) => d.plantedChapterIndex === 1);
+  const ch1RecallHits = ch1Diagnostics.filter((d) => d.hit).length;
+  const ch1RecallChecks = ch1Diagnostics.length;
+  const checkableRecall = recallDiagnostics.filter((d) => d.seedTermsInPlanted.length > 0);
+  const checkableRecallHits = checkableRecall.filter((d) => d.hit).length;
+  const repairDetails = records
+    .filter((r) => r.repairApplied)
+    .map((r) => ({
+      chapterIndex: r.sample.chapterIndex,
+      mode: r.repairMode ?? 'full_rewrite',
+      beforeScore: r.initialCriticScore ?? r.sample.criticScore,
+      afterScore: r.sample.criticScore,
+      costUsd: Number((r.repairCostUsd ?? 0).toFixed(4)),
+      note: r.repairNote ?? ''
+    }));
+  const evalCharsAsRecords = EVAL_BOOK_FIXTURE.characters.map((c) => ({
+    id: c.id,
+    name: c.name,
+    aliasesJson: '[]',
+    roleTier: c.roleTier,
+    coreCardV2Json: '{}',
+    avatarPng: null,
+    arcPlanJson: '{}',
+    isActive: true,
+    createdAt: 0,
+    updatedAt: 0
+  }));
+  const motifAudit = buildStyleAuditV2Report({
+    bookId: 'eval-diag',
+    chapters: samples.map((s) => ({
+      chapterIndex: s.chapterIndex,
+      title: s.title,
+      contentMd: s.prose
+    })),
+    characters: evalCharsAsRecords,
+    loreEntries: EVAL_LORE_ENTRIES,
+    bannedPhrases,
+    platformPreset: 'standard'
+  });
+  const nonEntityMotifs = motifAudit.motifs
+    .filter((m) => m.suggestedBan)
+    .map((m) => `${m.phrase}(${m.chapterCount}ch/${m.totalCount}x)`);
   const allOocIssues = records.flatMap((r) => r.oocIssues);
 
   const longHorizon = {
@@ -717,10 +762,17 @@ async function main(): Promise<void> {
     chaptersRequested: chapters.length,
     resumedFromChapter,
     checkpointPath,
+    recallHits,
+    recallChecks,
+    recallRate: recallChecks > 0 ? Number((recallHits / recallChecks).toFixed(3)) : null,
     ch1ClueRecallHits: ch1RecallHits,
     ch1ClueRecallChecks: ch1RecallChecks,
     ch1ClueRecallRate:
       ch1RecallChecks > 0 ? Number((ch1RecallHits / ch1RecallChecks).toFixed(3)) : 0,
+    checkableRecallHits,
+    checkableRecallChecks: checkableRecall.length,
+    nonEntityMotifCount: nonEntityMotifs.length,
+    nonEntityMotifs,
     stickyLoreActivations,
     cooldownSkips,
     stateExtractOkCount,
@@ -729,6 +781,7 @@ async function main(): Promise<void> {
     antiInfoLeakCount,
     withRepair,
     repairCount,
+    repairDetails,
     totalRepairCostUsd: Number(totalRepairCostUsd.toFixed(6)),
     rerankLabel,
     budgetTrippedAtChapter,
@@ -768,7 +821,8 @@ async function main(): Promise<void> {
     `- 状态抽取：成功 \`${stateExtractOkCount}\` / 回退 \`${stateExtractFallbackCount}\`（mock 模式跳过 LLM 抽取）`,
     `- V9 P1 约束注入：Anti-Motif \`${antiMotifCount}/${records.length}\` 章 · Anti-Info-Leak \`${antiInfoLeakCount}/${records.length}\` 章 · Reranker: \`${rerankLabel}\``,
     `- 自动返修（\`--with-repair=${withRepair}\`）：触发 \`${repairCount}\` 章 · 返修增耗 \`$${totalRepairCostUsd.toFixed(4)}\``,
-    `- 第 1 章伏笔在第 8–10 章 RAG 召回：\`${ch1RecallHits}/${ch1RecallChecks}\`（命中率 **${(longHorizon.ch1ClueRecallRate * 100).toFixed(1)}%**）`,
+    `- 非专名母题诊断（排除角色/设定词条）：\`${nonEntityMotifs.length}\` 个${nonEntityMotifs.length > 0 ? `（${nonEntityMotifs.slice(0, 12).join('、')}）` : ''}`,
+    `- 伏笔 RAG 召回（按埋种章）：全部 \`${recallHits}/${recallChecks}\`（${recallChecks ? ((recallHits / recallChecks) * 100).toFixed(1) + '%' : '未到召回章'}）；仅计已落原词可检项 \`${checkableRecallHits}/${checkableRecall.length}\``,
     `- LoreMatcher 跨章 Sticky 续激活：\`${stickyLoreActivations}\` 次；Cooldown 跳过：\`${cooldownSkips}\` 次`,
     `- 预算熔断检查（阈值 \`$${budgetLimitUsd.toFixed(4)}\`）：${budgetTrippedAtChapter ? `第 **${budgetTrippedAtChapter}** 章触发，断点阶段 \`write\`` : '未触发（在预算内完成）'}`,
     '',
@@ -789,16 +843,28 @@ async function main(): Promise<void> {
     })
   ];
 
+  if (repairDetails.length > 0) {
+    lines.push(
+      '',
+      '### 返修决策明细（targeted_patch vs full_rewrite 归因）',
+      '',
+      ...repairDetails.map(
+        (d) =>
+          `- **第 ${d.chapterIndex} 章** [${d.mode}] Critic \`${d.beforeScore}→${d.afterScore}\` · 增耗 \`$${d.costUsd.toFixed(4)}\`${d.note ? ` · ${d.note}` : ''}`
+      )
+    );
+  }
+
   if (recallDiagnostics.length > 0) {
     lines.push(
       '',
-      '### 伏笔召回证据表（区分「未写原词」vs「排序被压」）',
+      '### 伏笔召回证据表（按埋种章核验，区分「未写原词」vs「排序被压」）',
       '',
-      '| 查询章 | 伏笔 | 第1章实际命中词 | Top-5 召回章次 | 第1章排名 | 判定 |',
-      '| :---: | :--- | :--- | :--- | :---: | :---: |',
+      '| 查询章 | 埋种章 | 伏笔 | 埋种章实际命中词 | Top-5 召回章次 | 埋种章排名 | 判定 |',
+      '| :---: | :---: | :--- | :--- | :--- | :---: | :---: |',
       ...recallDiagnostics.map(
         (d) =>
-          `| ${d.queryChapterIndex} | ${d.seedTitle} | ${d.seedTermsInCh1.join('、') || '（未出现原词）'} | ${d.topHits.map((h) => `#${h.chapterIndex}(${h.score})`).join(' ') || '无'} | ${d.ch1HitRank ?? '—'} | ${d.hit ? 'HIT' : 'MISS'} |`
+          `| ${d.queryChapterIndex} | #${d.plantedChapterIndex} | ${d.seedTitle} | ${d.seedTermsInPlanted.join('、') || '（未出现原词）'} | ${d.topHits.map((h) => `#${h.chapterIndex}(${h.score})`).join(' ') || '无'} | ${d.plantedHitRank ?? '—'} | ${d.hit ? 'HIT' : 'MISS'} |`
       )
     );
   }

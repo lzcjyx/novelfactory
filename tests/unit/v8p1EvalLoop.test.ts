@@ -152,10 +152,10 @@ describe('V8 P1+ Eval closed-loop helpers: checkpointing, evidence, and ContextA
       expect(ch8Assembled.promptVariables.p1_character_cards_and_snapshots).toContain('秤砣夹铅');
       expect(ch8Assembled.promptVariables.p1_open_foreshadowing).toContain('老铜秤与暗红印泥');
 
-      // Verify recall diagnostics distinguish exact ch1 terms present vs absent
+      // Chapter 2 hints at a chipped object, but only chapter 3 identifies the badge.
       const diag = await buildRecallDiagnostics({
         retriever,
-        ch1Prose: chapters[0]!.mockDraft,
+        plantedProseByChapter: new Map(chapters.slice(0, 7).map((ch) => [ch.chapterIndex, ch.mockDraft])),
         queryChapterIndex: 8,
         seeds: EVAL_FORESHADOWING_SEEDS
       });
@@ -166,7 +166,9 @@ describe('V8 P1+ Eval closed-loop helpers: checkpointing, evidence, and ContextA
 
       const badgeDiag = diag.find((d) => d.seedId === 'fs-badge-half')!;
       expect(badgeDiag.seedTermsInCh1).toEqual([]);
-      expect(badgeDiag.hit).toBe(false);
+      expect(badgeDiag.plantedChapterIndex).toBe(3);
+      expect(badgeDiag.seedTermsInPlanted).toContain('副牌');
+      expect(badgeDiag.hit).toBe(true);
       expect(badgeDiag.ch1HitRank).toBeNull();
     } finally {
       db.close();

@@ -50,6 +50,7 @@ const GLOBAL_QUOTE_START_RE = /^[（(]?\s*(全章|全文|整章|全局)/;
 const GLOBAL_QUOTE_CONTENT_RE = /全章实际字数|正文字数严重不足/;
 const GLOBAL_INSTRUCTION_RE =
   /正文字数严重不足|扩写至至少|重写全章|重写本章|整章重写|重构全章|重构本章|整篇重写|全篇重写|大幅删减全章|全局调整|调整全章结构|调整本章结构|【硬性篇幅要求】|全章.*(?:重写|重构)|整章.*(?:重写|重构)/;
+const LENGTH_ISSUE_RE = /超字数|超出上限|篇幅过长|冗余注水|大幅删减|压缩篇幅|缩减篇幅/;
 const MAX_GAP_PARAGRAPH_WORDS_TO_MERGE = 250;
 const OUTER_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['“', '”'],
@@ -334,6 +335,23 @@ function locateIssueParagraphs(
     }
   }
 
+  // 4. Bounded fuzzy clause fallback for slightly paraphrased/multi-clause Critic quotes
+  if (hitSet.size === 0) {
+    const clauses = rawQuote
+      .split(/[，。！？；：、（）()\[\]【】\r\n]+/)
+      .map((s) => normalizeQuoteText(s))
+      .filter((s) => s.length >= 8)
+      .sort((a, b) => b.length - a.length);
+    for (const clause of clauses) {
+      const clauseHits = new Set<number>();
+      addNormalizedHits(normMap, paragraphs, clause, clauseHits);
+      if (clauseHits.size >= 1 && clauseHits.size <= 2) {
+        for (const pIdx of clauseHits) hitSet.add(pIdx);
+        break;
+      }
+    }
+  }
+
   const indices = Array.from(hitSet).sort((a, b) => a - b);
   if (indices.length === 0) {
     return { status: 'unlocated' };
@@ -357,6 +375,7 @@ export function planTargetedRepair(params: {
   overallRepairPrompt: string | null;
   minChapterWords: number;
   maxChapterWords: number;
+  softMaxChapterWords?: number;
   prevChapterTailProse?: string;
 }): TargetedRepairPlan {
   const originalWords = countProseWords(params.originalDraft);
@@ -366,10 +385,17 @@ export function planTargetedRepair(params: {
       reason: `原稿字数（${originalWords}）低于最低要求（${params.minChapterWords}），需扩写全章`
     };
   }
-  if (originalWords > params.maxChapterWords) {
+  const hasLengthComplaint =
+    Boolean(params.overallRepairPrompt && LENGTH_ISSUE_RE.test(params.overallRepairPrompt)) ||
+    params.issues.some((i) => LENGTH_ISSUE_RE.test(`${i.explanation} ${i.fix_instruction}`));
+  const effectiveMaxWords =
+    !hasLengthComplaint && params.softMaxChapterWords !== undefined
+      ? Math.max(params.maxChapterWords, params.softMaxChapterWords)
+      : params.maxChapterWords;
+  if (originalWords > effectiveMaxWords) {
     return {
       mode: 'full_rewrite',
-      reason: `原稿字数（${originalWords}）超出上限（${params.maxChapterWords}），需收束全章篇幅`
+      reason: `原稿字数（${originalWords}）超出上限（${effectiveMaxWords}），需收束全章篇幅`
     };
   }
   if (params.issues.length === 0) {

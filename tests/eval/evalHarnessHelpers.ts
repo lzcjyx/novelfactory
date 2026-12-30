@@ -38,7 +38,10 @@ export interface EvalRecallDiagnostic {
   seedId: string;
   seedTitle: string;
   keywords: string[];
+  plantedChapterIndex: number;
+  plantedHitRank: number | null;
   seedTermsInCh1: string[];
+  seedTermsInPlanted: string[];
   topHits: Array<{ chapterIndex: number; score: number; reasons: string[] }>;
   ch1HitRank: number | null;
   hit: boolean;
@@ -64,6 +67,7 @@ export interface EvalCheckpointChapterRecord {
   repairApplied?: boolean;
   repairMode?: 'targeted_patch' | 'full_rewrite';
   repairCostUsd?: number;
+  repairNote?: string;
 }
 
 export interface EvalCheckpointPayload {
@@ -365,13 +369,22 @@ export function findTermsInText(text: string, terms: readonly string[]): string[
 
 export async function buildRecallDiagnostics(params: {
   retriever: HybridRetriever;
-  ch1Prose: string;
+  ch1Prose?: string;
+  plantedProseByChapter?: ReadonlyMap<number, string>;
   queryChapterIndex: number;
   seeds: typeof EVAL_FORESHADOWING_SEEDS;
 }): Promise<EvalRecallDiagnostic[]> {
   const results: EvalRecallDiagnostic[] = [];
+  const ch1Prose = params.plantedProseByChapter?.get(1) ?? params.ch1Prose ?? '';
   for (const seed of params.seeds) {
-    const seedTermsInCh1 = findTermsInText(params.ch1Prose, seed.keywords);
+    const targetChapter = seed.plantedChapterIndex;
+    if (params.queryChapterIndex < seed.expectedRecallMinChapter || targetChapter >= params.queryChapterIndex) {
+      continue;
+    }
+    const plantedProse =
+      params.plantedProseByChapter?.get(targetChapter) ??
+      (targetChapter === 1 ? ch1Prose : '');
+    const seedTermsInPlanted = findTermsInText(plantedProse, seed.keywords);
     const res = await params.retriever.retrieve({
       currentChapterIndex: params.queryChapterIndex,
       queryText: `${seed.title} ${seed.keywords.join(' ')}`,
@@ -383,15 +396,19 @@ export async function buildRecallDiagnostics(params: {
       score: Number(h.score.toFixed(4)),
       reasons: h.reasons
     }));
-    const rankIdx = topHits.findIndex((h) => h.chapterIndex === 1);
+    const rankIdx = topHits.findIndex((h) => h.chapterIndex === targetChapter);
+    const ch1Idx = topHits.findIndex((h) => h.chapterIndex === 1);
     results.push({
       queryChapterIndex: params.queryChapterIndex,
       seedId: seed.id,
       seedTitle: seed.title,
       keywords: [...seed.keywords],
-      seedTermsInCh1,
+      plantedChapterIndex: targetChapter,
+      plantedHitRank: rankIdx >= 0 ? rankIdx + 1 : null,
+      seedTermsInCh1: findTermsInText(ch1Prose, seed.keywords),
+      seedTermsInPlanted,
       topHits,
-      ch1HitRank: rankIdx >= 0 ? rankIdx + 1 : null,
+      ch1HitRank: ch1Idx >= 0 ? ch1Idx + 1 : null,
       hit: rankIdx >= 0
     });
   }

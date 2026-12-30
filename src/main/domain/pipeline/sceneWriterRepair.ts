@@ -72,6 +72,7 @@ export async function repairDraftImpl(
     overallRepairPrompt: input.overallRepairPrompt,
     minChapterWords,
     maxChapterWords: baseRange.maxWords,
+    softMaxChapterWords: Math.ceil(baseRange.maxWords * 1.15),
     prevChapterTailProse: input.promptVariables.prev_chapter_tail_prose
   });
 
@@ -239,11 +240,11 @@ export async function repairDraftImpl(
     if (!patchAbortedByAnomaly) {
       let contentMd = applyTargetedPatches(input.originalDraft, replacements);
       const finalPatchedWords = countProseWords(contentMd);
-      if (
-        finalPatchedWords > baseRange.maxWords &&
-        finalPatchedWords > originalWords + 100
-      ) {
-        fallbackReason = `局部修补累计膨胀导致全章字数超上限（${originalWords} → ${finalPatchedWords} 字，上限 ${baseRange.maxWords} 字）`;
+      // A soft overage in the original is not itself patch growth. Count the 100-word
+      // allowance once across all hunks, never once per hunk or on top of the soft max.
+      const maxAllowedPatched = Math.max(baseRange.maxWords, originalWords + 100);
+      if (finalPatchedWords > maxAllowedPatched) {
+        fallbackReason = `局部修补累计膨胀导致全章字数超上限（${originalWords} → ${finalPatchedWords} 字，修补上限 ${maxAllowedPatched} 字）`;
         patchAbortedByAnomaly = true;
       } else {
         const doneMsg = `局部定向修补完成：${originalWords} 字 → ${finalPatchedWords} 字（改动 ${replacements.length} 处，免除整章重吐）。`;
