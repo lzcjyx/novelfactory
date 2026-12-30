@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import type {
-  BookRepositoryPort,
   ClockPort,
   LlmClientPort,
   LoreSimilarityPort,
@@ -11,172 +10,36 @@ import type {
 import { ContextAssembler } from '@main/domain/memory/contextAssembler';
 import { CharacterStateService } from '@main/domain/state/characterStateService';
 import { resolveChapterArcMeta } from '@shared/utils/chapterArcMeta';
-import type {
-  PipelineStreamEvent,
-  SceneBeat
-} from '@shared/contracts/pipeline';
-import type {
-  BetaReaderSettings,
-  BookRecord,
-  ChapterRecord,
-  ChapterVersionRecord,
-  ChapterVersionSource,
-  CharacterRecord,
-  PipelineStage,
-  TokenUsage,
-  VolumeRecord
-} from '@shared/types/domain';
+import type { SceneBeat } from '@shared/contracts/pipeline';
+import type { ChapterVersionRecord, PipelineStage } from '@shared/types/domain';
 import { abortableSleep, normalizeDelayMs, type SleepFn } from './abortableSleep';
 import { BeatPlanner } from './beatPlanner';
 import { BetaReader } from './betaReader';
 import { CriticGate, type EvaluatedCriticReport } from './criticGate';
+import {
+  buildWriterStreamCallbacks,
+  findMentionedCharacterIds,
+  parseBeatsJson,
+  parseCriticReportSafe,
+  parseStyleBannedPhrases,
+  runCriticStageLoop,
+  zeroUsage,
+  type BudgetCheckResult,
+  type ChapterPipelineCheckpoint,
+  type ChapterPipelineOptions,
+  type ChapterPipelineResult,
+  type ChapterPipelineRunInput
+} from './chapterPipelineHelpers';
 import { SceneWriter } from './sceneWriter';
-import { StateExtractor, type StateExtractorOutput } from './stateExtractor';
+import { StateExtractor } from './stateExtractor';
 
-export interface ChapterPipelineOptions {
-  passThreshold?: number;
-  maxCriticRetries?: number;
-  inputBudgetTokens?: number;
-  segmentedThresholdWords?: number;
-  wordToleranceRatio?: number;
-  autoExpandUnderLength?: boolean;
-  enforceMinWords?: boolean;
-  minChapterWords?: number;
-  arcChunkSize?: number;
-  enableVolumeSummary?: boolean;
-  interStageDelayMs?: number;
-  betaReader?: BetaReaderSettings;
-}
-
-export interface ChapterPipelineCheckpoint {
-  chapterIndex: number;
-  stage: PipelineStage;
-  retryCount: number;
-}
-
-export interface BudgetCheckResult {
-  exceeded: boolean;
-  reason?: string;
-}
-
-export interface ChapterPipelineRunInput {
-  repo: BookRepositoryPort;
-  book: BookRecord;
-  volume: VolumeRecord;
-  chapter: ChapterRecord;
-  runId: string;
-  startStage?: PipelineStage;
-  initialRetryCount?: number;
-  writeSource?: ChapterVersionSource;
-  humanFeedback?: string;
-  options?: ChapterPipelineOptions;
-  abortSignal?: AbortSignal;
-  budgetCheck?: () => BudgetCheckResult;
-  onCostAccrued?: (costUsd: number) => void;
-  onCheckpoint?: (checkpoint: ChapterPipelineCheckpoint) => void;
-  onCommitInTransaction?: (committed: { wordCount: number; versionId: string }) => void;
-  onEvent?: (event: PipelineStreamEvent) => void;
-}
-
-export type ChapterPipelineResult =
-  | {
-      outcome: 'finalized';
-      chapter: ChapterRecord;
-      version: ChapterVersionRecord;
-      criticReport: EvaluatedCriticReport | null;
-      extraction: StateExtractorOutput;
-      spentUsd: number;
-    }
-  | {
-      outcome: 'paused_critic';
-      chapter: ChapterRecord;
-      version: ChapterVersionRecord;
-      criticReport: EvaluatedCriticReport;
-      retryCount: number;
-      pauseReason: string;
-      spentUsd: number;
-    }
-  | {
-      outcome: 'paused_budget';
-      chapter: ChapterRecord;
-      version: ChapterVersionRecord | null;
-      stage: PipelineStage;
-      retryCount: number;
-      pauseReason: string;
-      spentUsd: number;
-    };
-
-function parseBeatsJson(raw: string): SceneBeat[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SceneBeat[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseStyleBannedPhrases(styleProfileJson: string): string[] {
-  try {
-    const parsed = JSON.parse(styleProfileJson) as { bannedPhrases?: unknown };
-    return Array.isArray(parsed.bannedPhrases)
-      ? parsed.bannedPhrases.filter((p): p is string => typeof p === 'string')
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseStringArraySafe(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((s): s is string => typeof s === 'string')
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseCriticReportSafe(
-  raw: string | null
-): EvaluatedCriticReport | null {
-  if (!raw) {
-    return null;
-  }
-  try {
-    return JSON.parse(raw) as EvaluatedCriticReport;
-  } catch {
-    return null;
-  }
-}
-
-function zeroUsage(): TokenUsage {
-  return {
-    promptTokens: 0,
-    completionTokens: 0,
-    reasoningTokens: 0,
-    cachedTokens: 0,
-    totalTokens: 0
-  };
-}
-
-function findMentionedCharacterIds(
-  characters: readonly CharacterRecord[],
-  text: string
-): string[] {
-  const lower = text.toLowerCase();
-  const matched: string[] = [];
-  for (const char of characters) {
-    if (!char.isActive) {
-      continue;
-    }
-    const terms = [char.name, ...parseStringArraySafe(char.aliasesJson)];
-    if (terms.some((term) => term.trim() && lower.includes(term.toLowerCase()))) {
-      matched.push(char.id);
-    }
-  }
-  return matched;
-}
+export type {
+  BudgetCheckResult,
+  ChapterPipelineCheckpoint,
+  ChapterPipelineOptions,
+  ChapterPipelineResult,
+  ChapterPipelineRunInput
+};
 
 export class ChapterPipeline {
   private readonly beatPlanner: BeatPlanner;
@@ -322,9 +185,7 @@ export class ChapterPipeline {
       checkpoint('beat', 0);
     }
 
-    // -------------------------------------------------------------------------
     // Stage 1: Beat Planner
-    // -------------------------------------------------------------------------
     if (stage === 'beat') {
       checkAbort();
       const budgetPause = checkBudgetBeforeStage('beat');
@@ -393,9 +254,7 @@ export class ChapterPipeline {
       });
     }
 
-    // -------------------------------------------------------------------------
     // Stage 2: Context Assembler (zero LLM cost, deterministic)
-    // -------------------------------------------------------------------------
     let assembled =
       stage === 'extract'
         ? null
@@ -426,9 +285,7 @@ export class ChapterPipeline {
       .filter((c) => c.isActive && c.name !== povCharacterName)
       .map((c) => c.name);
 
-    // -------------------------------------------------------------------------
     // Stage 3: Scene Writer (streaming prose + live StyleGuard)
-    // -------------------------------------------------------------------------
     if (stage === 'write') {
       checkAbort();
       const budgetPause = checkBudgetBeforeStage('write');
@@ -502,54 +359,14 @@ export class ChapterPipeline {
         humanFeedback: input.humanFeedback,
         runId: input.runId,
         abortSignal: input.abortSignal,
-        callbacks: {
-          onReasoningDelta: (delta) =>
-            input.onEvent?.({
-              type: 'writer_reasoning',
-              runId: input.runId,
-              bookId: input.book.id,
-              chapterId: chapter.id,
-              chapterIndex: chapter.chapterIndex,
-              delta,
-              timestamp: this.clock.nowMs()
-            }),
-          onTextDelta: (delta, beatIndex, totalBeats) =>
-            input.onEvent?.({
-              type: 'writer_text',
-              runId: input.runId,
-              bookId: input.book.id,
-              chapterId: chapter.id,
-              chapterIndex: chapter.chapterIndex,
-              delta,
-              ...(beatIndex !== undefined ? { beatIndex } : {}),
-              ...(totalBeats !== undefined ? { totalBeats } : {}),
-              timestamp: this.clock.nowMs()
-            }),
-          onBeatReset: (info) =>
-            input.onEvent?.({
-              type: 'writer_beat_reset',
-              runId: input.runId,
-              bookId: input.book.id,
-              chapterId: chapter.id,
-              chapterIndex: chapter.chapterIndex,
-              beatIndex: info.beatIndex,
-              totalBeats: info.totalBeats,
-              attempt: info.attempt,
-              maxAttempts: info.maxAttempts,
-              reason: info.reason,
-              timestamp: this.clock.nowMs()
-            }),
-          onStyleWarning: (message) =>
-            input.onEvent?.({
-              type: 'writer_style_warning',
-              runId: input.runId,
-              bookId: input.book.id,
-              chapterId: chapter.id,
-              chapterIndex: chapter.chapterIndex,
-              message,
-              timestamp: this.clock.nowMs()
-            })
-        }
+        callbacks: buildWriterStreamCallbacks({
+          onEvent: input.onEvent,
+          clock: this.clock,
+          runId: input.runId,
+          bookId: input.book.id,
+          chapterId: chapter.id,
+          chapterIndex: chapter.chapterIndex
+        })
       });
 
       recordCost(writeOut.costUsd);
@@ -573,9 +390,7 @@ export class ChapterPipeline {
       });
     }
 
-    // -------------------------------------------------------------------------
     // Stage 4: Critic Gate + Auto-Repair Loop
-    // -------------------------------------------------------------------------
     let latestCriticReport: EvaluatedCriticReport | null = activeVersion
       ? parseCriticReportSafe(activeVersion.criticReportJson)
       : null;
@@ -603,265 +418,44 @@ export class ChapterPipeline {
         });
       }
 
-      const prevChapter =
-        chapter.chapterIndex > 1
-          ? input.repo.getChapterByIndex(chapter.chapterIndex - 1)
-          : null;
-      const prevTailSummary = prevChapter?.summaryShort
-        ? `第${prevChapter.chapterIndex}章摘要：${prevChapter.summaryShort}`
-        : assembled.promptVariables.prev_chapter_tail_prose;
-
-      const worldAndLoreFacts = [
-        assembled.promptVariables.p0_world_rules,
-        assembled.promptVariables.p2_triggered_lore
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      while (true) {
-        checkAbort();
-        const budgetPause = checkBudgetBeforeStage('critic');
-        if (budgetPause) {
-          return budgetPause;
-        }
-
-        await waitInterStageCooldown();
-        emitStage('critic', retryCount + 1);
-        const criticOut = await this.criticGate.evaluate({
-          book: input.book,
-          chapter,
-          draftProse: activeVersion.contentMd,
-          beats,
-          worldAndLoreFacts,
-          characterSnapshotsFacts:
-            assembled.promptVariables.p1_character_cards_and_snapshots,
-          prevChapterTailSummary: prevTailSummary,
-          povCharacterName,
-          nonPovCharacterNames,
-          customBannedPhrases,
-          passThreshold,
-          wordToleranceRatio,
-          enforceMinWords: input.options?.enforceMinWords,
-          minWordCount: input.options?.minChapterWords,
-          runId: input.runId,
-          abortSignal: input.abortSignal
-        });
-
-        latestCriticReport = criticOut.report;
-        hasCalledLlm = true;
-        input.repo.updateChapterVersionCriticReport(
-          activeVersion.id,
-          JSON.stringify(criticOut.report)
-        );
-        activeVersion = input.repo.getChapterVersion(activeVersion.id) ?? activeVersion;
-        recordCost(criticOut.costUsd);
-
-        input.onEvent?.({
-          type: 'critic_result',
-          runId: input.runId,
-          bookId: input.book.id,
-          chapterId: chapter.id,
-          chapterIndex: chapter.chapterIndex,
-          attempt: retryCount + 1,
-          passed: criticOut.report.passed,
-          totalScore: criticOut.report.total_score,
-          criticalCount: criticOut.report.criticalCount,
-          timestamp: this.clock.nowMs()
-        });
-
-        if (criticOut.report.passed) {
-          const betaCfg = input.options?.betaReader;
-          if (betaCfg?.enabled) {
-            await waitInterStageCooldown();
-            try {
-              const betaOut = await this.betaReader.evaluate({
-                book: input.book,
-                chapter,
-                draftProse: activeVersion.contentMd,
-                prevChapterSummary: prevTailSummary,
-                platformTaste: betaCfg.platformTaste,
-                blockingThreshold: betaCfg.blockingThreshold,
-                role: betaCfg.role,
-                runId: input.runId,
-                abortSignal: input.abortSignal
-              });
-              recordCost(betaOut.costUsd);
-              latestCriticReport = {
-                ...criticOut.report,
-                betaReaderReport: betaOut.report
-              };
-              input.repo.updateChapterVersionCriticReport(
-                activeVersion.id,
-                JSON.stringify(latestCriticReport)
-              );
-              activeVersion =
-                input.repo.getChapterVersion(activeVersion.id) ?? activeVersion;
-              if (betaOut.report.blocked) {
-                input.repo.updateChapterStatus(chapter.id, 'critic_paused');
-                chapter = input.repo.getChapter(chapter.id) ?? chapter;
-                checkpoint('critic', retryCount);
-                return {
-                  outcome: 'paused_critic',
-                  chapter,
-                  version: activeVersion,
-                  criticReport: latestCriticReport,
-                  retryCount,
-                  pauseReason: `商业追读力试读未达标（${betaOut.report.total_score}/${betaCfg.blockingThreshold} 分，弃读风险 ${betaOut.report.drop_off_risk}）：${betaOut.report.reader_verdict}`,
-                  spentUsd: chapterSpentUsd
-                };
-              }
-            } catch (err) {
-              if (
-                err &&
-                typeof err === 'object' &&
-                ((err as { name?: string }).name === 'AbortError' ||
-                  (err as { code?: string }).code === 'ABORTED')
-              ) {
-                throw err;
-              }
-              input.onEvent?.({
-                type: 'writer_style_warning',
-                runId: input.runId,
-                bookId: input.book.id,
-                chapterId: chapter.id,
-                chapterIndex: chapter.chapterIndex,
-                message: `Beta Reader 追读力试读暂不可用（已非阻塞放行）：${err instanceof Error ? err.message : String(err)}`,
-                timestamp: this.clock.nowMs()
-              });
-            }
-          }
-          input.repo.updateChapterStatus(chapter.id, 'approved');
-          chapter = input.repo.getChapter(chapter.id) ?? chapter;
-          checkpoint('extract', retryCount);
-          break;
-        }
-
-        // Retries exhausted -> pause and wait for human decision
-        if (retryCount >= maxCriticRetries) {
-          input.repo.updateChapterStatus(chapter.id, 'critic_paused');
-          chapter = input.repo.getChapter(chapter.id) ?? chapter;
-          const pauseReason =
-            criticOut.report.criticalCount > 0
-              ? `质检未通过（存在 ${criticOut.report.criticalCount} 项 critical 硬伤，得分 ${criticOut.report.total_score}/${passThreshold}）`
-              : `质检未通过（得分 ${criticOut.report.total_score} 低于阈值 ${passThreshold}，已自动返修 ${retryCount} 次）`;
-          checkpoint('critic', retryCount);
-          return {
-            outcome: 'paused_critic',
-            chapter,
-            version: activeVersion,
-            criticReport: criticOut.report,
-            retryCount,
-            pauseReason,
-            spentUsd: chapterSpentUsd
-          };
-        }
-
-        // Budget check before launching auto-repair write
-        const repairBudgetPause = checkBudgetBeforeStage('critic');
-        if (repairBudgetPause) {
-          return repairBudgetPause;
-        }
-
-        checkAbort();
-        await waitInterStageCooldown();
-        input.repo.updateChapterStatus(chapter.id, 'generating');
-        chapter = input.repo.getChapter(chapter.id) ?? chapter;
-        emitStage('write', retryCount + 2);
-        const repaired = await this.sceneWriter.repairDraft({
-          book: input.book,
-          chapter,
-          promptVariables: assembled.promptVariables,
-          beats,
-          originalDraft: activeVersion.contentMd,
-          criticIssues: criticOut.report.issues,
-          overallRepairPrompt: criticOut.report.overall_repair_prompt,
-          localRuleWarnings: criticOut.report.localRuleReport.warnings,
-          povCharacterName,
-          nonPovCharacterNames,
-          customBannedPhrases,
-          wordToleranceRatio,
-          autoExpandUnderLength: input.options?.autoExpandUnderLength,
-          minChapterWords: input.options?.minChapterWords,
-          interCallDelayMs: interStageDelayMs,
-          humanFeedback: input.humanFeedback,
-          runId: input.runId,
-          abortSignal: input.abortSignal,
-          callbacks: {
-            onReasoningDelta: (delta) =>
-              input.onEvent?.({
-                type: 'writer_reasoning',
-                runId: input.runId,
-                bookId: input.book.id,
-                chapterId: chapter.id,
-                chapterIndex: chapter.chapterIndex,
-                delta,
-                timestamp: this.clock.nowMs()
-              }),
-            onTextDelta: (delta, beatIndex, totalBeats) =>
-              input.onEvent?.({
-                type: 'writer_text',
-                runId: input.runId,
-                bookId: input.book.id,
-                chapterId: chapter.id,
-                chapterIndex: chapter.chapterIndex,
-                delta,
-                ...(beatIndex !== undefined ? { beatIndex } : {}),
-                ...(totalBeats !== undefined ? { totalBeats } : {}),
-                timestamp: this.clock.nowMs()
-              }),
-            onBeatReset: (info) =>
-              input.onEvent?.({
-                type: 'writer_beat_reset',
-                runId: input.runId,
-                bookId: input.book.id,
-                chapterId: chapter.id,
-                chapterIndex: chapter.chapterIndex,
-                beatIndex: info.beatIndex,
-                totalBeats: info.totalBeats,
-                attempt: info.attempt,
-                maxAttempts: info.maxAttempts,
-                reason: info.reason,
-                timestamp: this.clock.nowMs()
-              }),
-            onStyleWarning: (message) =>
-              input.onEvent?.({
-                type: 'writer_style_warning',
-                runId: input.runId,
-                bookId: input.book.id,
-                chapterId: chapter.id,
-                chapterIndex: chapter.chapterIndex,
-                message,
-                timestamp: this.clock.nowMs()
-              })
-          }
-        });
-
-        recordCost(repaired.costUsd);
-        hasCalledLlm = true;
-        const nextRetry = retryCount + 1;
-        const rewrittenId = randomUUID();
-        activeVersion = input.repo.transaction(() => {
-          const saved = input.repo.createChapterVersion({
-            id: rewrittenId,
-            chapterId: chapter.id,
-            source: 'critic_rewrite',
-            contentMd: repaired.contentMd,
-            contextManifestJson: JSON.stringify(assembled!.manifest),
-            criticReportJson: null,
-            modelUsed: repaired.model,
-            tokenUsageJson: JSON.stringify(repaired.usage ?? zeroUsage())
-          });
-          input.repo.setActiveChapterVersion(chapter.id, saved.id);
-          chapter = input.repo.getChapter(chapter.id) ?? chapter;
-          checkpoint('critic', nextRetry);
-          return saved;
-        });
+      const criticLoopResult = await runCriticStageLoop({
+        criticGate: this.criticGate,
+        betaReader: this.betaReader,
+        sceneWriter: this.sceneWriter,
+        clock: this.clock,
+        input,
+        chapter,
+        activeVersion,
+        assembled,
+        beats,
+        povCharacterName,
+        nonPovCharacterNames,
+        customBannedPhrases,
+        passThreshold,
+        maxCriticRetries,
+        wordToleranceRatio,
+        interStageDelayMs,
+        getRetryCount: () => retryCount,
+        getSpentUsd: () => chapterSpentUsd,
+        recordCost,
+        markLlmCalled: () => {
+          hasCalledLlm = true;
+        },
+        emitStage,
+        checkpoint,
+        checkBudgetBeforeStage,
+        checkAbort,
+        waitInterStageCooldown
+      });
+      chapter = criticLoopResult.chapter;
+      activeVersion = criticLoopResult.activeVersion;
+      latestCriticReport = criticLoopResult.latestCriticReport;
+      if (criticLoopResult.paused) {
+        return criticLoopResult.paused;
       }
     }
 
-    // -------------------------------------------------------------------------
     // Stage 5: State Extractor, Rolling Summaries & Atomic Commit
-    // -------------------------------------------------------------------------
     if (!activeVersion) {
       throw new Error(
         `Chapter ${chapter.chapterIndex} entered extract stage without an active version.`

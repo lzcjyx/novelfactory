@@ -3,21 +3,14 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  Heart,
   Package,
   Plus,
-  Save,
-  Shield,
   Trash2,
   Upload,
   UserCircle2
 } from 'lucide-react';
 import type { CharacterSnapshotRecord, RoleTier } from '@shared/types/domain';
 import { Badge, RoleTierBadge } from '@renderer/components/Badge';
-import {
-  CharacterAvatarPortraitBar,
-  CharacterTraitsBeliefsEditor
-} from './CharacterStateAndAvatarPanel';
 import {
   triggerBase64Download,
   triggerTextDownload,
@@ -31,6 +24,11 @@ import {
 } from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
+import {
+  CharacterSnapshotTimeline,
+  parseCharacterJsonArray
+} from './CharacterSnapshotTimeline';
+import { CharacterStaticCardForm } from './CharacterStaticCardForm';
 
 interface ParsedV2CardFields {
   description: string;
@@ -53,15 +51,6 @@ function parseV2Fields(raw: string): ParsedV2CardFields {
     };
   } catch {
     return { description: '', personality: '', scenario: '', mesExample: '', firstMes: '' };
-  }
-}
-
-function parseJsonArray<T>(raw: string): T[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
   }
 }
 
@@ -143,7 +132,7 @@ export function CharacterCardsTab() {
     setEditId(activeChar.id);
     setConfirmDeleteDraft(false);
     setName(activeChar.name);
-    setAliasesText(parseJsonArray<string>(activeChar.aliasesJson).join(', '));
+    setAliasesText(parseCharacterJsonArray<string>(activeChar.aliasesJson).join(', '));
     setRoleTier(activeChar.roleTier);
     const fields = parseV2Fields(activeChar.coreCardV2Json);
     setDescription(fields.description);
@@ -676,306 +665,50 @@ export function CharacterCardsTab() {
 
         <div className="flex-1 overflow-y-auto">
           {subTab === 'static' ? (
-            <div className="space-y-4">
-              {activeChar && (
-                <CharacterAvatarPortraitBar
-                  bookId={bookId}
-                  character={activeChar}
-                  onUpdated={refreshActiveBook}
-                />
-              )}
-              <div className="grid gap-3 md:grid-cols-3">
-                <div className="space-y-1">
-                  <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                    角色姓名
-                  </label>
-                  <input
-                    className="nf-input w-full px-3 py-1.5 text-[13px]"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="例如：沈烬"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                    触发别名（逗号分隔）
-                  </label>
-                  <input
-                    className="nf-input w-full px-3 py-1.5 text-[13px]"
-                    value={aliasesText}
-                    onChange={(e) => setAliasesText(e.target.value)}
-                    placeholder="烬哥, 执秤人"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                    定位层级
-                  </label>
-                  <select
-                    className="nf-input w-full px-2.5 py-1.5 text-[13px]"
-                    value={roleTier}
-                    onChange={(e) => setRoleTier(e.target.value as RoleTier)}
-                  >
-                    <option value="protagonist">主角 (protagonist)</option>
-                    <option value="major">核心配角 (major)</option>
-                    <option value="supporting">普通配角 (supporting)</option>
-                    <option value="antagonist">反派 (antagonist)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                  人设描述 (description)
-                </label>
-                <textarea
-                  rows={4}
-                  className="nf-input w-full p-3 text-[13px] leading-relaxed"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
-              </div>
-
-              <div className="grid gap-3 md:grid-cols-2">
-                <div className="space-y-1">
-                  <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                    核心性格底线 (personality)
-                  </label>
-                  <textarea
-                    rows={4}
-                    className="nf-input w-full p-3 text-[12.5px] leading-relaxed"
-                    value={personality}
-                    onChange={(e) => setPersonality(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                    对白声线样本 (mes_example)
-                  </label>
-                  <textarea
-                    rows={4}
-                    className="nf-input w-full p-3 text-[12.5px] leading-relaxed"
-                    value={mesExample}
-                    onChange={(e) => setMesExample(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-                  初始处境与背景 (scenario)
-                </label>
-                <textarea
-                  rows={2}
-                  className="nf-input w-full p-3 text-[12.5px] leading-relaxed"
-                  value={scenario}
-                  onChange={(e) => setScenario(e.target.value)}
-                />
-              </div>
-
-              <div className="flex justify-end pt-1">
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleSaveCard()}
-                  className="nf-btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px]"
-                >
-                  <Save size={13} />
-                  保存静态角色卡
-                </button>
-              </div>
-            </div>
+            <CharacterStaticCardForm
+              bookId={bookId}
+              activeChar={activeChar}
+              name={name}
+              setName={setName}
+              aliasesText={aliasesText}
+              setAliasesText={setAliasesText}
+              roleTier={roleTier}
+              setRoleTier={setRoleTier}
+              description={description}
+              setDescription={setDescription}
+              personality={personality}
+              setPersonality={setPersonality}
+              mesExample={mesExample}
+              setMesExample={setMesExample}
+              scenario={scenario}
+              setScenario={setScenario}
+              isBusy={isBusy}
+              onAvatarUpdated={refreshActiveBook}
+              onSave={handleSaveCard}
+            />
           ) : (
-            <div className="space-y-5">
-              <div
-                className="space-y-2.5 border-b pb-4"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-medium">
-                    预览截至第{' '}
-                    <span className="font-mono-data font-semibold" style={{ color: 'var(--mark-warm)' }}>
-                      {sliderChapter}
-                    </span>{' '}
-                    章末的角色状态
-                  </span>
-                  <span className="font-mono-data text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    第 0 — {maxChapter} 章
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={maxChapter}
-                  value={sliderChapter}
-                  onChange={(e) => setSliderChapter(Number(e.target.value))}
-                  className="nf-range w-full"
-                  data-testid="char-snapshot-slider"
-                />
-              </div>
-
-              {!effectiveSnapshot ? (
-                <p className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  截至第 {sliderChapter} 章暂无动态状态快照。可在下方手动登记持久伤残或非对称认知创建快照。
-                </p>
-              ) : (
-                <div className="space-y-5">
-                  <div className="grid gap-4 sm:grid-cols-4">
-                    <div>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>生效章节</div>
-                      <div className="font-mono-data mt-0.5 text-[13.5px] font-semibold">
-                        第 {effectiveSnapshot.effectiveChapterIndex} 章
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>所在地点</div>
-                      <div className="mt-0.5 text-[13.5px] font-medium">
-                        {effectiveSnapshot.location || '未知'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>境界 / 战力</div>
-                      <div className="mt-0.5 text-[13.5px] font-medium" style={{ color: 'var(--mark-warm)' }}>
-                        {effectiveSnapshot.powerRealm || '未设定'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>生命状态</div>
-                      <div className="mt-1">
-                        <Badge tone={effectiveSnapshot.isAlive ? 'ok' : 'danger'} dot>
-                          {effectiveSnapshot.isAlive ? '存活' : '死亡'}
-                        </Badge>
-                      </div>
-                    </div>
-                  </div>
-
-                  {effectiveSnapshot.physicalMentalStatus && (
-                    <div
-                      className="border-t pt-3 text-[12.5px]"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    >
-                      <span style={{ color: 'var(--text-muted)' }}>伤势 / 情绪：</span>
-                      {effectiveSnapshot.physicalMentalStatus}
-                    </div>
-                  )}
-
-                  <div
-                    className="grid gap-5 border-t pt-4 md:grid-cols-2"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-                        <Package size={13} style={{ color: 'var(--text-muted)' }} />
-                        持有道具 / 线索
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {parseJsonArray<string>(effectiveSnapshot.inventoryJson).length === 0 ? (
-                          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>无</span>
-                        ) : (
-                          parseJsonArray<string>(effectiveSnapshot.inventoryJson).map((item) => (
-                            <Badge key={item} tone="neutral">{item}</Badge>
-                          ))
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-                        <Shield size={13} style={{ color: 'var(--status-info)' }} />
-                        已获知情报
-                      </div>
-                      <ul className="space-y-1 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                        {parseJsonArray<string>(effectiveSnapshot.knownSecretsJson).length === 0 ? (
-                          <li style={{ color: 'var(--text-muted)' }}>暂无秘密记录</li>
-                        ) : (
-                          parseJsonArray<string>(effectiveSnapshot.knownSecretsJson).map((sec) => (
-                            <li key={sec}>· {sec}</li>
-                          ))
-                        )}
-                      </ul>
-                    </div>
-                  </div>
-
-                  <div
-                    className="space-y-2 border-t pt-4"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-                      <Heart size={13} style={{ color: 'var(--status-danger)' }} />
-                      当前关系态度
-                    </div>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {(() => {
-                        const rels = parseJsonArray<{
-                          targetId: string;
-                          attitudeScore: number;
-                          label: string;
-                          note: string;
-                        }>(effectiveSnapshot.relationshipsJson);
-                        if (rels.length === 0) {
-                          return (
-                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                              暂无关系记录
-                            </span>
-                          );
-                        }
-                        return rels.map((rel) => (
-                          <div
-                            key={rel.targetId}
-                            className="flex items-center justify-between border-b py-2 text-[12px]"
-                            style={{ borderColor: 'var(--border-subtle)' }}
-                          >
-                            <div>
-                              <div className="font-medium">
-                                {charNameMap.get(rel.targetId) ?? rel.targetId} · {rel.label}
-                              </div>
-                              {rel.note && (
-                                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  {rel.note}
-                                </div>
-                              )}
-                            </div>
-                            <Badge
-                              tone={
-                                rel.attitudeScore >= 20
-                                  ? 'ok'
-                                  : rel.attitudeScore <= -20
-                                    ? 'danger'
-                                    : 'neutral'
-                              }
-                            >
-                              {rel.attitudeScore >= 0 ? `+${rel.attitudeScore}` : rel.attitudeScore}
-                            </Badge>
-                          </div>
-                        ));
-                      })()}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {activeChar && (
-                <CharacterTraitsBeliefsEditor
-                  bookId={bookId}
-                  characterId={activeChar.id}
-                  chapterIndex={sliderChapter}
-                  snapshot={effectiveSnapshot}
-                  onSaved={(updated) => {
-                    setSnapshots((prev) => {
-                      const idx = prev.findIndex((s) => s.id === updated.id);
-                      if (idx >= 0) {
-                        const next = [...prev];
-                        next[idx] = updated;
-                        return next;
-                      }
-                      return [...prev, updated].sort(
-                        (a, b) => a.effectiveChapterIndex - b.effectiveChapterIndex
-                      );
-                    });
-                  }}
-                />
-              )}
-            </div>
+            <CharacterSnapshotTimeline
+              bookId={bookId}
+              activeChar={activeChar}
+              sliderChapter={sliderChapter}
+              setSliderChapter={setSliderChapter}
+              maxChapter={maxChapter}
+              effectiveSnapshot={effectiveSnapshot}
+              charNameMap={charNameMap}
+              onSnapshotSaved={(updated) => {
+                setSnapshots((prev) => {
+                  const idx = prev.findIndex((s) => s.id === updated.id);
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    next[idx] = updated;
+                    return next;
+                  }
+                  return [...prev, updated].sort(
+                    (a, b) => a.effectiveChapterIndex - b.effectiveChapterIndex
+                  );
+                });
+              }}
+            />
           )}
         </div>
       </div>
