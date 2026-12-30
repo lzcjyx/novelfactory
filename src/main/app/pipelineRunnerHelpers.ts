@@ -16,18 +16,21 @@ import type {
 import type { BookGateService } from './bookGateService';
 import { PipelineStateError } from './pipelineErrors';
 import type {
+  GlobalRepositoryPort,
   LlmClientPort,
   LoreSimilarityPort,
   MemoryChunkBuilderPort,
   MemoryRetrieverPort,
   PromptTemplateResolverPort
 } from '@main/domain/ports';
+import type { ExplicitGeminiCacheConfig } from './explicitGeminiCacheSession';
 import type { CharacterStateService } from '@main/domain/state/characterStateService';
 import type { SleepFn } from '@main/domain/pipeline';
 import type { ResumePipelineAction } from '@shared/contracts/pipeline';
 
 export interface PipelineRunnerDeps {
   llm: LlmClientPort;
+  globalRepo?: GlobalRepositoryPort;
   gateService?: BookGateService;
   retriever?: MemoryRetrieverPort | null;
   chunkBuilder?: MemoryChunkBuilderPort | null;
@@ -35,6 +38,7 @@ export interface PipelineRunnerDeps {
   promptResolver?: PromptTemplateResolverPort | null;
   getBetaReaderSettings?: () => BetaReaderSettings | undefined;
   getWriterModelId?: () => string | undefined;
+  getExplicitGeminiCacheConfig?: () => ExplicitGeminiCacheConfig;
   characterStateService?: CharacterStateService;
   clock?: ClockPort;
   getInterStageDelayMs?: () => number;

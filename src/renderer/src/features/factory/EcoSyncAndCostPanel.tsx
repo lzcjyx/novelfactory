@@ -46,6 +46,7 @@ export function EcoSyncAndCostPanel() {
   const [offPeakSchedule, setOffPeakSchedule] = useState<OffPeakScheduleStatus | null>(null);
   const [providers, setProviders] = useState<ProviderProfileMeta[]>([]);
   const [usageLogs, setUsageLogs] = useState<UsageLogRecord[]>([]);
+  const [enableExplicitGeminiCache, setEnableExplicitGeminiCache] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
 
   const proxyZeroCacheWarnings = useMemo(
@@ -55,7 +56,7 @@ export function EcoSyncAndCostPanel() {
 
   const loadAll = async () => {
     try {
-      const [op, c, bj, wd, upd, sched, provs, logs] = await Promise.all([
+      const [op, c, bj, wd, upd, sched, provs, logs, runtime] = await Promise.all([
         getApi().getOffPeakStatus(),
         getApi().listGeminiCaches(bookId ? { bookId } : undefined),
         getApi().listBatchJobs(bookId ? { bookId } : undefined),
@@ -63,7 +64,8 @@ export function EcoSyncAndCostPanel() {
         getApi().getUpdateStatus(),
         getApi().getOffPeakSchedule(),
         getApi().listProviders(),
-        getApi().listUsageLogs({ limit: 80 })
+        getApi().listUsageLogs({ limit: 80 }),
+        getApi().getRuntimeSettings()
       ]);
       setOffPeak(op);
       setCaches(c);
@@ -73,6 +75,7 @@ export function EcoSyncAndCostPanel() {
       setOffPeakSchedule(sched);
       setProviders(provs);
       setUsageLogs(logs);
+      setEnableExplicitGeminiCache(Boolean(runtime.enableExplicitGeminiCache));
       if (!batchVolId && volumes[0]) setBatchVolId(volumes[0].id);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
@@ -273,6 +276,28 @@ export function EcoSyncAndCostPanel() {
     }
   };
 
+  const handleToggleExplicitGeminiCache = async (checked: boolean) => {
+    setIsBusy(true);
+    try {
+      const current = await getApi().getRuntimeSettings();
+      const saved = await getApi().saveRuntimeSettings({
+        ...current,
+        enableExplicitGeminiCache: checked
+      });
+      setEnableExplicitGeminiCache(Boolean(saved.enableExplicitGeminiCache));
+      pushToast(
+        'ok',
+        checked
+          ? '已开启直连 Gemini 显式缓存（仅 ≥4,096t 且 ≥5 章批跑生效）'
+          : '已关闭显式缓存，默认使用零存储费隐式前缀缓存'
+      );
+    } catch (error) {
+      pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   return (
     <section
       className="space-y-4 rounded-lg border p-4"
@@ -362,6 +387,17 @@ export function EcoSyncAndCostPanel() {
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             记录 <code>cachedContents</code> 资源与 TTL 到期时间，防止孤儿缓存持续计费。
           </div>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 pt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={enableExplicitGeminiCache}
+              disabled={isBusy}
+              onChange={(e) => void handleToggleExplicitGeminiCache(e.target.checked)}
+              data-testid="explicit-gemini-cache-checkbox"
+              className="nf-checkbox h-3.5 w-3.5"
+            />
+            批量连跑启用显式缓存（默认关闭，仅直连 Gemini ≥4,096t & ≥5 章生效）
+          </label>
           {proxyZeroCacheWarnings.length > 0 && (
             <div
               className="mt-1.5 flex items-start gap-1.5 rounded border px-2 py-1.5 text-[11px] leading-relaxed"

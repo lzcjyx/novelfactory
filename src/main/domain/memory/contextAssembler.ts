@@ -14,6 +14,7 @@ import {
   resolveChapterArcMeta
 } from '@shared/utils/chapterArcMeta';
 import type {
+  CharacterDynamicState,
   CharacterRecord,
   ContextManifest,
   ContextManifestDroppedItem,
@@ -22,6 +23,9 @@ import type {
 } from '@shared/types/domain';
 import { packP2LoreAndSummaries } from './contextBudgetPacker';
 import {
+  buildAntiInfoLeakDirective,
+  buildAntiMotifDirective,
+  extractForeshadowingKeywords,
   formatCharacterBlock,
   formatWorldRulesCompact,
   importanceWeight,
@@ -291,8 +295,10 @@ export class ContextAssembler {
 
     const includedCharacterSnapshots: ContextManifest['includedCharacterSnapshots'] = [];
     const characterBlocks: string[] = [];
+    const snapshotsByCharId = new Map<string, CharacterDynamicState | null>();
     for (const char of featuredCharacters) {
       const snap = stateService.getCharacterStateBeforeChapter(this.repo, char.id, input.chapterIndex);
+      snapshotsByCharId.set(char.id, snap);
       const block = formatCharacterBlock(char, snap, nameById);
       const blockTokens = countTokens(block);
       if (usedTotal + blockTokens <= totalBudget) {
@@ -515,7 +521,8 @@ export class ContextAssembler {
           lastReferencedChapter: fs.lastReferencedChapter,
           relatedEntityTerms: parseStringArraySafe(fs.relatedCharacterIdsJson)
             .map((id) => nameById.get(id))
-            .filter((name): name is string => Boolean(name))
+            .filter((name): name is string => Boolean(name)),
+          keywords: extractForeshadowingKeywords(fs.title, fs.description)
         })),
         topK: maxRagHits,
         abortSignal: input.abortSignal
@@ -620,6 +627,29 @@ export class ContextAssembler {
       ? buildDnaHookProtectionDirective(styleProfile.narrativeDnaFingerprint)
       : '';
 
+    const antiInfoLeakDirective = buildAntiInfoLeakDirective({
+      featuredCharacters,
+      snapshotsByCharId,
+      uniqueItems: this.repo.listUniqueItems?.() ?? [],
+      nameById
+    });
+
+    const recentProseForMotif: Array<{ chapterIndex: number; contentMd: string }> = [];
+    const priorForMotif = this.repo.listChaptersBefore(input.chapterIndex, 6);
+    for (const ch of priorForMotif) {
+      if (!ch.activeVersionId) continue;
+      const ver = this.repo.getChapterVersion(ch.activeVersionId);
+      if (ver?.contentMd.trim()) {
+        recentProseForMotif.push({ chapterIndex: ch.chapterIndex, contentMd: ver.contentMd });
+      }
+    }
+    const antiMotifDirective = buildAntiMotifDirective({
+      recentChapters: recentProseForMotif,
+      characters: allCharacters,
+      loreEntries: allLore,
+      bannedPhrases: styleAnchor.bannedPhrases
+    });
+
     const promptVariables: AssembledPromptVariables = {
       pov_mode: book.povMode,
       banned_phrases_list: styleAnchor.bannedPhrases.join('、'),
@@ -628,6 +658,8 @@ export class ContextAssembler {
       ...(dnaHookProtectionDirective
         ? { dna_hook_protection_directive: dnaHookProtectionDirective }
         : {}),
+      ...(antiMotifDirective ? { anti_motif_directive: antiMotifDirective } : {}),
+      ...(antiInfoLeakDirective ? { anti_info_leak_directive: antiInfoLeakDirective } : {}),
       p0_world_rules: p0WorldRulesCombined || '（暂无额外世界铁律）',
       p1_character_cards_and_snapshots:
         characterBlocks.join('\n\n') || '（本章暂无指定出场角色档案）',

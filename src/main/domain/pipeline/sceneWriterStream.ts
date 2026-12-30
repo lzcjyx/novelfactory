@@ -71,6 +71,7 @@ export async function consumeSceneStream(
     povCharacterName?: string;
     nonPovCharacterNames?: readonly string[];
     customBannedPhrases?: readonly string[];
+    cachedContentName?: string | null;
     emittedKeys?: Set<string>;
     callbacks?: SceneWriterCallbacks;
     onChunkReceived?: () => void;
@@ -123,6 +124,7 @@ export async function consumeSceneStream(
   const stream = runtime.llm.generateStreamForRole('writer', {
     systemPrompt: params.systemPrompt,
     userPrompt: params.userPrompt,
+    ...(params.cachedContentName ? { cachedContentName: params.cachedContentName } : {}),
     abortSignal: params.abortSignal,
     metadata: {
       bookId: params.book.id,
@@ -210,6 +212,7 @@ export async function expandSingleSegment(
       | 'nonPovCharacterNames'
       | 'customBannedPhrases'
       | 'humanFeedback'
+      | 'writerCachedContentName'
       | 'runId'
       | 'abortSignal'
       | 'callbacks'
@@ -256,6 +259,7 @@ export async function expandSingleSegment(
     povCharacterName: params.input.povCharacterName,
     nonPovCharacterNames: params.input.nonPovCharacterNames,
     customBannedPhrases: params.input.customBannedPhrases,
+    cachedContentName: params.input.writerCachedContentName,
     emittedKeys: params.emittedKeys,
     callbacks: callbacksWithoutTextAppend
   });

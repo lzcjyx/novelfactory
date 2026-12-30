@@ -211,7 +211,8 @@ export const AiRuntimeSettingsSchema = z.object({
     .min(0)
     .max(60_000)
     .default(DEFAULT_AI_RUNTIME_SETTINGS.interStageDelayMs),
-  betaReader: BetaReaderSettingsSchema.optional()
+  betaReader: BetaReaderSettingsSchema.optional(),
+  enableExplicitGeminiCache: z.boolean().optional()
 });
 
 export type AiRuntimeSettings = z.infer<typeof AiRuntimeSettingsSchema>;
@@ -250,7 +251,10 @@ export function resolveAiRuntimeSettings(raw: unknown): AiRuntimeSettings {
       rawStageDelay !== undefined
         ? Math.max(0, Math.min(60_000, Math.round(rawStageDelay)))
         : DEFAULT_AI_RUNTIME_SETTINGS.interStageDelayMs,
-    ...(parsedBeta.success ? { betaReader: parsedBeta.data } : {})
+    ...(parsedBeta.success ? { betaReader: parsedBeta.data } : {}),
+    ...(typeof obj['enableExplicitGeminiCache'] === 'boolean'
+      ? { enableExplicitGeminiCache: obj['enableExplicitGeminiCache'] }
+      : {})
   };
 }
 

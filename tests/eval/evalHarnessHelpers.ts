@@ -57,6 +57,13 @@ export interface EvalCheckpointChapterRecord {
   snapshotsAfterChapter: CharacterSnapshotRecord[];
   stateExtractStatus: 'ok' | 'fallback' | 'mock';
   stateExtractError?: string;
+  antiMotifInjected?: boolean;
+  antiInfoLeakInjected?: boolean;
+  initialCriticScore?: number;
+  initialOocCount?: number;
+  repairApplied?: boolean;
+  repairMode?: 'targeted_patch' | 'full_rewrite';
+  repairCostUsd?: number;
 }
 
 export interface EvalCheckpointPayload {

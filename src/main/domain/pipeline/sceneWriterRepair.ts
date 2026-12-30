@@ -144,6 +144,7 @@ export async function repairDraftImpl(
             povCharacterName: input.povCharacterName,
             nonPovCharacterNames: input.nonPovCharacterNames,
             customBannedPhrases: input.customBannedPhrases,
+            cachedContentName: input.writerCachedContentName,
             emittedKeys,
             callbacks: patchCallbacks,
             onChunkReceived: () => {
@@ -341,6 +342,7 @@ export async function repairDraftImpl(
     povCharacterName: input.povCharacterName,
     nonPovCharacterNames: input.nonPovCharacterNames,
     customBannedPhrases: input.customBannedPhrases,
+    cachedContentName: input.writerCachedContentName,
     callbacks: input.callbacks
   });
 

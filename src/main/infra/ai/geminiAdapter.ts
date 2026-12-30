@@ -127,7 +127,11 @@ export class GeminiAdapter implements AiProviderAdapterPort {
     );
 
     const config: GenerateContentConfig = {
-      ...(systemInstruction ? { systemInstruction } : {}),
+      ...(request.cachedContentName
+        ? { cachedContent: request.cachedContentName }
+        : systemInstruction
+          ? { systemInstruction }
+          : {}),
       ...(request.temperature !== undefined || binding.temperature !== undefined
         ? { temperature: request.temperature ?? binding.temperature }
         : {}),
@@ -188,7 +192,11 @@ export class GeminiAdapter implements AiProviderAdapterPort {
     );
 
     const config: GenerateContentConfig = {
-      ...(systemInstruction ? { systemInstruction } : {}),
+      ...(request.cachedContentName
+        ? { cachedContent: request.cachedContentName }
+        : systemInstruction
+          ? { systemInstruction }
+          : {}),
       ...(request.temperature !== undefined || binding.temperature !== undefined
         ? { temperature: request.temperature ?? binding.temperature }
         : {}),
@@ -307,7 +315,11 @@ export class GeminiAdapter implements AiProviderAdapterPort {
           };
 
     const config: GenerateContentConfig = {
-      ...(systemInstruction ? { systemInstruction } : {}),
+      ...(request.cachedContentName
+        ? { cachedContent: request.cachedContentName }
+        : systemInstruction
+          ? { systemInstruction }
+          : {}),
       ...(request.temperature !== undefined || binding.temperature !== undefined
         ? { temperature: request.temperature ?? binding.temperature }
         : {}),

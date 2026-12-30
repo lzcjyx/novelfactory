@@ -114,6 +114,7 @@ export interface LlmBaseRequest {
   maxOutputTokens?: number;
   thinking?: ThinkingOptions;
   enableCacheControl?: boolean;
+  cachedContentName?: string;
   samplingOptions?: SamplingOptions;
   abortSignal?: AbortSignal;
   metadata?: {
@@ -592,6 +593,7 @@ export interface MemoryRetrievalQuery {
     plantedChapterIndex: number;
     lastReferencedChapter: number;
     relatedEntityTerms?: string[];
+    keywords?: string[];
   }>;
   topK?: number;
   abortSignal?: AbortSignal;

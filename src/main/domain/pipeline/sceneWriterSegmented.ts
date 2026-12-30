@@ -112,8 +112,8 @@ export async function writeSegmentedImpl(
             ].join('\n\n');
 
     const paceTightenNote =
-      autoExpand &&
-      surplus > Math.round(beat.target_words * 0.15) &&
+      (autoExpand || totalPlannedWords > 0) &&
+      surplus > Math.round(beat.target_words * 0.1) &&
       totalPlannedWords > 0
         ? `\n\n【字数节奏收束提醒】前序节拍累计已超出预算 ${surplus} 字。本节拍请保持干脆紧致，严格控制在 ${beatRange.minWords}–${beatRange.maxWords} 字以内，严禁铺陈冗长、重复描写环境或拖慢推进节奏！`
         : '';
@@ -164,6 +164,8 @@ export async function writeSegmentedImpl(
       dynamicStyleSamples: beatDynamicStyleSamples,
       dnaHookProtectionDirective:
         input.promptVariables.dna_hook_protection_directive,
+      antiMotifDirective: input.promptVariables.anti_motif_directive,
+      antiInfoLeakDirective: input.promptVariables.anti_info_leak_directive,
       p0WorldRules: input.promptVariables.p0_world_rules,
       p2TriggeredLore: input.promptVariables.p2_triggered_lore,
       p1CharacterCardsAndSnapshots:
@@ -242,6 +244,7 @@ export async function writeSegmentedImpl(
           povCharacterName: input.povCharacterName,
           nonPovCharacterNames: input.nonPovCharacterNames,
           customBannedPhrases: input.customBannedPhrases,
+          cachedContentName: input.writerCachedContentName,
           emittedKeys,
           callbacks: attemptCallbacks,
           onChunkReceived: () => {

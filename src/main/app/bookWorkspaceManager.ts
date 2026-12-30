@@ -733,6 +733,7 @@ export class BookWorkspaceManager {
     const promptResolver = createPromptResolverImpl(this.deps.globalRepo, repo);
     const pipelineRunner = new PipelineRunner({
       llm: this.deps.modelRouter,
+      globalRepo: this.deps.globalRepo,
       gateService,
       retriever,
       chunkBuilder: retriever,
@@ -740,6 +741,15 @@ export class BookWorkspaceManager {
       promptResolver,
       getBetaReaderSettings: () => resolveAiRuntimeSettings(this.deps.globalRepo.getSetting(AI_RUNTIME_SETTINGS_KEY)).betaReader,
       getWriterModelId: () => this.deps.globalRepo.getAgentRoute('writer')?.primary.model,
+      getExplicitGeminiCacheConfig: () => {
+        const enabled = Boolean(resolveAiRuntimeSettings(this.deps.globalRepo.getSetting(AI_RUNTIME_SETTINGS_KEY)).enableExplicitGeminiCache);
+        const primary = this.deps.globalRepo.getAgentRoute('writer')?.primary;
+        let provider = null;
+        if (enabled && primary) {
+          try { provider = this.deps.globalRepo.getDecryptedProvider(primary.providerId); } catch { provider = null; }
+        }
+        return { enabled, provider, model: primary?.model };
+      },
       clock: this.clock,
       getInterStageDelayMs: () => resolveAiRuntimeSettings(this.deps.globalRepo.getSetting(AI_RUNTIME_SETTINGS_KEY)).interStageDelayMs,
       onEvent: (event) => {

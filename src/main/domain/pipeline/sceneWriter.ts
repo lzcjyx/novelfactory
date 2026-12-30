@@ -69,7 +69,7 @@ export class SceneWriter {
       input.wordToleranceRatio,
       minChapterWords
     );
-    const beatsFormatted = formatSceneBeats(input.beats);
+    const beatsFormatted = `${formatSceneBeats(input.beats)}\n\n【字数上限收束提醒】本章目标约 ${input.book.targetChapterWords} 字，请严格落在 ${minWords}–${maxWords} 字内；进入收尾节拍请果断落钩，避免发散超长。`;
 
     const writerOverride = this.runtime.promptResolver?.resolve('prose_scene_writer');
     const prompt = buildProseWriterPrompt({
@@ -81,6 +81,8 @@ export class SceneWriter {
       dynamicStyleSamples: input.promptVariables.dynamic_style_samples,
       dnaHookProtectionDirective:
         input.promptVariables.dna_hook_protection_directive,
+      antiMotifDirective: input.promptVariables.anti_motif_directive,
+      antiInfoLeakDirective: input.promptVariables.anti_info_leak_directive,
       p0WorldRules: input.promptVariables.p0_world_rules,
       p2TriggeredLore: input.promptVariables.p2_triggered_lore,
       p1CharacterCardsAndSnapshots:
@@ -111,6 +113,7 @@ export class SceneWriter {
       povCharacterName: input.povCharacterName,
       nonPovCharacterNames: input.nonPovCharacterNames,
       customBannedPhrases: input.customBannedPhrases,
+      cachedContentName: input.writerCachedContentName,
       callbacks: input.callbacks
     });
 

@@ -17,6 +17,7 @@ import type {
   PipelineStage
 } from '@shared/types/domain';
 import { BookGateService } from './bookGateService';
+import { prepareBatchExplicitGeminiCache } from './explicitGeminiCacheSession';
 import {
   PipelineGateError,
   PipelineLockError,
@@ -128,13 +129,30 @@ export class PipelineRunner {
 
       this.emitRunStatus(input.bookId, run);
 
-      return await this.executeRunLoop({
+      const pendingCount = rangeChapters.filter((c) => c.status !== 'finalized').length;
+      const cacheSession = await prepareBatchExplicitGeminiCache({
+        config: this.deps.getExplicitGeminiCacheConfig?.(),
+        globalRepo: this.deps.globalRepo,
         repo: input.repo,
         bookId: input.bookId,
-        run,
-        execution,
-        options: input.options
+        firstChapterIndex: firstPending.chapterIndex,
+        plannedChapterCount: pendingCount,
+        promptResolver: this.deps.promptResolver
       });
+      const runOptions: ChapterPipelineOptions | undefined = cacheSession.cacheName
+        ? { ...input.options, writerCachedContentName: cacheSession.cacheName }
+        : input.options;
+      try {
+        return await this.executeRunLoop({
+          repo: input.repo,
+          bookId: input.bookId,
+          run,
+          execution,
+          options: runOptions
+        });
+      } finally {
+        await cacheSession.cleanup();
+      }
     } finally {
       this.releaseLock(input.bookId, placeholder);
     }

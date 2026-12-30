@@ -35,6 +35,7 @@ export interface ChapterPipelineOptions {
   interStageDelayMs?: number;
   betaReader?: BetaReaderSettings;
   tokenModelId?: string | null;
+  writerCachedContentName?: string | null;
 }
 
 export interface ChapterPipelineCheckpoint {
@@ -306,9 +307,18 @@ export async function runCriticStageLoop(
       chapter,
       draftProse: activeVersion.contentMd,
       beats,
-      worldAndLoreFacts,
-      characterSnapshotsFacts:
+      worldAndLoreFacts: [
+        worldAndLoreFacts,
+        assembled.promptVariables.anti_motif_directive
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      characterSnapshotsFacts: [
         assembled.promptVariables.p1_character_cards_and_snapshots,
+        assembled.promptVariables.anti_info_leak_directive
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
       prevChapterTailSummary: prevTailSummary,
       povCharacterName: params.povCharacterName,
       nonPovCharacterNames: params.nonPovCharacterNames,
@@ -473,6 +483,7 @@ export async function runCriticStageLoop(
       minChapterWords: input.options?.minChapterWords,
       interCallDelayMs: params.interStageDelayMs,
       humanFeedback: input.humanFeedback,
+      writerCachedContentName: input.options?.writerCachedContentName,
       runId: input.runId,
       abortSignal: input.abortSignal,
       callbacks: buildWriterStreamCallbacks({

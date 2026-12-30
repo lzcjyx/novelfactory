@@ -34,6 +34,7 @@ export interface SceneWriterInput {
   minChapterWords?: number;
   interCallDelayMs?: number;
   humanFeedback?: string;
+  writerCachedContentName?: string | null;
   runId?: string;
   abortSignal?: AbortSignal;
   callbacks?: SceneWriterCallbacks;
@@ -56,6 +57,7 @@ export interface CriticRepairInput {
   minChapterWords?: number;
   interCallDelayMs?: number;
   humanFeedback?: string;
+  writerCachedContentName?: string | null;
   runId?: string;
   abortSignal?: AbortSignal;
   callbacks?: SceneWriterCallbacks;

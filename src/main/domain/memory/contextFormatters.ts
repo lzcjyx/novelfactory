@@ -3,9 +3,12 @@ import type {
   CharacterRecord,
   ContextManifest,
   ForeshadowingRecord,
+  LoreEntryRecord,
   NarrativeDnaFingerprint,
-  PovMode
+  PovMode,
+  UniqueItemRecord
 } from '@shared/types/domain';
+import { scanCrossChapterMotifs } from '@main/domain/style/styleGuardV2';
 
 export interface ContextAssemblyInput {
   bookId: string;
@@ -30,6 +33,8 @@ export interface AssembledPromptVariables {
   style_few_shot_samples: string;
   dynamic_style_samples?: string;
   dna_hook_protection_directive?: string;
+  anti_motif_directive?: string;
+  anti_info_leak_directive?: string;
   p0_world_rules: string;
   p1_character_cards_and_snapshots: string;
   p1_open_foreshadowing: string;
@@ -114,6 +119,21 @@ export function formatCharacterBlock(
     if (snapshot.knownSecrets.length > 0) {
       lines.push(`- 已知情报边界：${snapshot.knownSecrets.join('；')}`);
     }
+    if (snapshot.permanentTraits && snapshot.permanentTraits.length > 0) {
+      lines.push(`- 持久体貌/不可逆特征（严禁写反或无故消失）：${snapshot.permanentTraits.join('；')}`);
+    }
+    if (snapshot.asymmetricBeliefs && snapshot.asymmetricBeliefs.length > 0) {
+      const beliefParts = snapshot.asymmetricBeliefs.map((b) => {
+        const tag =
+          b.beliefState === 'unaware'
+            ? '不知情'
+            : b.beliefState === 'false_belief'
+              ? '误信'
+              : '已知';
+        return `${tag}「${b.topic}」${b.note ? `(${b.note})` : ''}`;
+      });
+      lines.push(`- 认知/信息差状态：${beliefParts.join('；')}`);
+    }
     if (snapshot.relationships.length > 0) {
       const relSummary = snapshot.relationships
         .map((rel) => {
@@ -172,4 +192,140 @@ export function importanceWeight(importance: ForeshadowingRecord['importance']):
     case 'flavor':
       return 1;
   }
+}
+
+const FORESHADOW_STOP_WORDS = new Set([
+  '的', '了', '与', '和', '或', '之', '中', '下', '上', '里', '后', '前', '是', '在',
+  '被', '把', '有', '无', '不', '这', '那', '一个', '一些', '秘密', '真相', '伏笔',
+  '线索', '暗藏', '发现', '似乎', '可能', '尚未', '已经', '关于', '以及'
+]);
+
+export function extractForeshadowingKeywords(title: string, description: string): string[] {
+  const tokens = new Set<string>();
+  const isCleanTerm = (term: string): boolean =>
+    term.length >= 2 &&
+    !FORESHADOW_STOP_WORDS.has(term) &&
+    !/^[的了与和之在是有不]/.test(term) &&
+    !/[的了与和之在是有不]$/.test(term);
+
+  const addSegmented = (raw: string, isTitle: boolean) => {
+    const pieces = raw
+      .split(/[的了与和或之上下里后前是在被把有无不这那中，。、；：！？（）()「」『』\s/]+/)
+      .map((s) => s.trim())
+      .filter((s) => /^[\u4e00-\u9fff]{2,}$/.test(s));
+
+    for (const piece of pieces) {
+      if (piece.length <= 6 && isCleanTerm(piece)) {
+        tokens.add(piece);
+      }
+      if (isTitle && piece.length === 4) {
+        const left = piece.slice(0, 2);
+        const right = piece.slice(2, 4);
+        if (isCleanTerm(left)) tokens.add(left);
+        if (isCleanTerm(right)) tokens.add(right);
+      } else if (isTitle && piece.length > 2) {
+        for (let i = 0; i <= piece.length - 2; i += 1) {
+          const sub = piece.slice(i, i + 2);
+          if (isCleanTerm(sub)) tokens.add(sub);
+        }
+      } else if (!isTitle && piece.length >= 4) {
+        for (let i = 0; i + 2 <= piece.length; i += 2) {
+          const pair = piece.slice(i, i + 2);
+          if (isCleanTerm(pair)) tokens.add(pair);
+        }
+        if (piece.length % 2 === 1) {
+          const tail = piece.slice(-2);
+          if (isCleanTerm(tail)) tokens.add(tail);
+        }
+      }
+    }
+  };
+  addSegmented(title, true);
+  addSegmented(description, false);
+  return [...tokens].slice(0, 14);
+}
+
+export function buildAntiInfoLeakDirective(params: {
+  featuredCharacters: readonly CharacterRecord[];
+  snapshotsByCharId: ReadonlyMap<string, CharacterDynamicState | null>;
+  uniqueItems: readonly UniqueItemRecord[];
+  nameById: ReadonlyMap<string, string>;
+}): string {
+  const lines: string[] = [];
+
+  for (const char of params.featuredCharacters) {
+    const snap = params.snapshotsByCharId.get(char.id);
+    if (!snap) continue;
+    for (const belief of snap.asymmetricBeliefs ?? []) {
+      if (belief.beliefState === 'unaware') {
+        lines.push(
+          `- 信息差禁令：【${char.name}】当前尚不知晓「${belief.topic}」${belief.note ? `（${belief.note}）` : ''}，严禁在台词、判断或行动中提前点破。`
+        );
+      } else if (belief.beliefState === 'false_belief') {
+        lines.push(
+          `- 误信约束：【${char.name}】当前误信「${belief.topic}」${belief.note ? `（${belief.note}）` : ''}，须按其错误认知反应，不得上帝视角纠偏。`
+        );
+      }
+    }
+    if (!snap.isAlive) {
+      lines.push(`- 存活禁令：【${char.name}】已死亡，仅可出现在回忆或他人提及中，严禁直接登场互动。`);
+    }
+    for (const trait of snap.permanentTraits ?? []) {
+      if (trait.trim()) {
+        lines.push(`- 体貌硬约束：【${char.name}】保留不可逆特征「${trait.trim()}」，不得写反或凭空痊愈。`);
+      }
+    }
+  }
+
+  for (const item of params.uniqueItems) {
+    if (!item.isUnique) continue;
+    if (item.currentHolderId) {
+      const holderName = params.nameById.get(item.currentHolderId) ?? item.currentHolderId;
+      lines.push(
+        `- 唯一道具归属：「${item.name}」当前仅由【${holderName}】持有${item.location ? `（位置：${item.location}）` : ''}；未发生明确拆封/交接描写前，他人不得凭空持有、查验或洞悉其内部隐藏细节。`
+      );
+    } else if (item.location) {
+      lines.push(
+        `- 唯一道具位置：「${item.name}」当前位于「${item.location}」（无持有人），须先抵达并取得后方可使用。`
+      );
+    }
+  }
+
+  if (lines.length === 0) {
+    return '';
+  }
+  return [
+    '【信息差与物品状态硬断言（写前必核、严禁穿帮）】',
+    ...lines.slice(0, 16)
+  ].join('\n');
+}
+
+export function buildAntiMotifDirective(params: {
+  recentChapters: ReadonlyArray<{ chapterIndex: number; contentMd: string }>;
+  characters: readonly CharacterRecord[];
+  loreEntries: readonly LoreEntryRecord[];
+  bannedPhrases: readonly string[];
+}): string {
+  const valid = params.recentChapters.filter((c) => c.contentMd.trim().length > 0);
+  if (valid.length < 2) {
+    return '';
+  }
+  const hits = scanCrossChapterMotifs(valid, {
+    characters: params.characters,
+    loreEntries: params.loreEntries,
+    bannedPhrases: params.bannedPhrases,
+    minChapterCount: valid.length >= 4 ? 3 : 2,
+    maxResults: 8
+  }).filter((h) => !h.alreadyBanned);
+
+  if (hits.length === 0) {
+    return '';
+  }
+  const lines = hits.map(
+    (h) => `- 「${h.phrase}」（近 ${valid.length} 章中已在 ${h.chapterCount} 章出现共 ${h.totalCount} 次）`
+  );
+  return [
+    `【跨章高频母题临时避让（近 ${valid.length} 章重复出现，本章请换用新鲜细节与动词表达，避免机械复读）】`,
+    ...lines
+  ].join('\n');
 }

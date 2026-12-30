@@ -78,6 +78,7 @@ export interface AiRuntimeSettings {
   sessionLimitCooldownMs: number;
   interStageDelayMs: number;
   betaReader?: BetaReaderSettings;
+  enableExplicitGeminiCache?: boolean;
 }
 
 export interface McpServerStatus {

@@ -66,8 +66,12 @@ export function computeForeshadowingAffinity(
         (term) => term.trim().length >= 2 && lowerText.includes(term.toLowerCase())
       )
     );
+    const matchedKeywords = (hint.keywords ?? []).filter(
+      (kw) => kw.trim().length >= 2 && lowerText.includes(kw.trim().toLowerCase())
+    );
+    const keywordMatch = matchedKeywords.length > 0;
 
-    if (titleMatch || relatedTermMatch) {
+    if (titleMatch || relatedTermMatch || keywordMatch) {
       hasContentMatch = true;
     }
 
@@ -86,6 +90,14 @@ export function computeForeshadowingAffinity(
       if (0.75 > bestScore) {
         bestScore = 0.75;
         bestLabel = `foreshadowing_mention(${hint.title})`;
+      }
+    }
+
+    if (keywordMatch) {
+      const kwScore = matchedKeywords.length >= 2 ? 0.68 : 0.55;
+      if (kwScore > bestScore) {
+        bestScore = kwScore;
+        bestLabel = `foreshadowing_keyword(${hint.title}:${matchedKeywords[0]})`;
       }
     }
 

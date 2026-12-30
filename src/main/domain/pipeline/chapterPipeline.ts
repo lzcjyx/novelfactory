@@ -360,6 +360,7 @@ export class ChapterPipeline {
         minChapterWords: input.options?.minChapterWords,
         interCallDelayMs: interStageDelayMs,
         humanFeedback: input.humanFeedback,
+        writerCachedContentName: input.options?.writerCachedContentName,
         runId: input.runId,
         abortSignal: input.abortSignal,
         callbacks: buildWriterStreamCallbacks({

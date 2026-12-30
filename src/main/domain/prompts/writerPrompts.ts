@@ -47,6 +47,8 @@ export interface ProseWriterPromptVars {
   styleFewShotSamples: string;
   dynamicStyleSamples?: string;
   dnaHookProtectionDirective?: string;
+  antiMotifDirective?: string;
+  antiInfoLeakDirective?: string;
   p0WorldRules: string;
   p2TriggeredLore: string;
   p1CharacterCardsAndSnapshots: string;
@@ -128,6 +130,14 @@ export function buildProseWriterPrompt(
 
   if (vars.dnaHookProtectionDirective?.trim()) {
     userPrompt = `${vars.dnaHookProtectionDirective.trim()}\n\n${userPrompt}`;
+  }
+
+  if (vars.antiMotifDirective?.trim()) {
+    userPrompt = `${vars.antiMotifDirective.trim()}\n\n${userPrompt}`;
+  }
+
+  if (vars.antiInfoLeakDirective?.trim()) {
+    userPrompt = `${vars.antiInfoLeakDirective.trim()}\n\n${userPrompt}`;
   }
 
   if (vars.chapterIndex <= 3) {
