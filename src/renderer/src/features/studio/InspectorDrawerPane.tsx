@@ -11,6 +11,11 @@ import {
 import type { CriticIssue, CriticReport } from '@shared/contracts/pipeline';
 import type { BetaReaderReport, ContextManifest } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
+import { PlantEvidenceList } from '@renderer/components/PlantEvidenceList';
+import { ContinuityLeads } from '@renderer/components/ContinuityLeads';
+import { CONTINUITY_LABELS, continuityGrade, type ContinuitySignal } from '@shared/contracts/continuity';
+import { resolveChapterArcMeta } from '@shared/utils/chapterArcMeta';
+import { checkPlantEvidence, getPlantTasks } from '@shared/utils/plantEvidence';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { EMPTY_PIPELINE_RUNS } from '@renderer/lib/emptyBookArrays';
@@ -18,6 +23,11 @@ import { getApi } from '@renderer/lib/ipc';
 import { ChapterSwipesSection } from './ChapterSwipesSection';
 
 type DrawerTab = 'manifest' | 'critic';
+
+function issueLabel(issue: CriticIssue) {
+  const grade = continuityGrade(issue);
+  return grade ? `${issue.category} · ${CONTINUITY_LABELS[grade]}` : issue.category;
+}
 
 function safeParseJson<T>(raw: string | null | undefined): T | null {
   if (!raw || raw === '{}') return null;
@@ -44,6 +54,14 @@ export function InspectorDrawerPane() {
 
   const activeVersion = chapterDetail?.activeVersion ?? null;
   const activeChapter = chapterDetail?.chapter ?? null;
+  const plan = useWorkspaceStore((s) => s.bookState?.chapters.find((c) => c.id === activeChapter?.id)) ?? activeChapter;
+  const volume = useWorkspaceStore((s) => s.bookState?.volumes.find((v) => v.id === plan?.volumeId));
+  // Manual edits and Batch drafts have no critic report. Check the saved version against the current plan.
+  const plantEvidence = useMemo(() => {
+    if (!plan || !activeVersion) return [];
+    const tasks = getPlantTasks(resolveChapterArcMeta(plan, volume).foreshadowingActions);
+    return checkPlantEvidence(tasks, activeVersion.contentMd);
+  }, [plan, volume, activeVersion]);
 
   const rawManifestMeta = useMemo(
     () => safeParseJson<Record<string, unknown>>(activeVersion?.contextManifestJson),
@@ -70,7 +88,7 @@ export function InspectorDrawerPane() {
 
   const criticReport = useMemo(
     () =>
-      safeParseJson<CriticReport & { betaReaderReport?: BetaReaderReport | null }>(
+      safeParseJson<CriticReport & { betaReaderReport?: BetaReaderReport | null; continuitySignals?: ContinuitySignal[] }>(
         activeVersion?.criticReportJson
       ),
     [activeVersion?.criticReportJson]
@@ -224,7 +242,7 @@ export function InspectorDrawerPane() {
             color: tab === 'critic' ? 'var(--text-primary)' : 'var(--text-muted)'
           }}
         >
-          {criticReport && !criticReport.passed ? (
+          {(criticReport && !criticReport.passed) || plantEvidence.some((r) => r.status === 'missing') ? (
             <ShieldAlert size={13} style={{ color: 'var(--status-danger)' }} />
           ) : (
             <ShieldCheck size={13} strokeWidth={1.6} />
@@ -240,6 +258,7 @@ export function InspectorDrawerPane() {
       </div>
 
       <div className="pane-scroll flex-1 overflow-y-auto px-3.5 py-4">
+        {tab === 'critic' && <PlantEvidenceList rows={plantEvidence} />}
         {tab === 'manifest' ? (
           !manifest ? (
             <p
@@ -528,6 +547,8 @@ export function InspectorDrawerPane() {
               </div>
             </div>
 
+            <ContinuityLeads rows={criticReport.continuitySignals}
+              onLocate={(quote) => activeChapter && requestEditorJump(activeChapter.id, quote)} />
             {/* Issues List */}
             <section className="space-y-2.5">
               <h4
@@ -560,7 +581,7 @@ export function InspectorDrawerPane() {
                         {issue.severity}
                       </Badge>
                       <span className="font-mono-data text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                        {issue.category}
+                        {issueLabel(issue)}
                       </span>
                     </div>
                     {issue.quote && (

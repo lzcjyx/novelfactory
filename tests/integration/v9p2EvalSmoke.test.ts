@@ -46,9 +46,13 @@ describe('V9 P2 offline eval CLI', () => {
     expect(resumed.chapterCount).toBe(10);
     expect(resumed.longHorizon).toMatchObject({
       resumedFromChapter: 8, recallChecks: 6, recallHits: 6, checkableRecallChecks: 6,
+      plantMatches: 2, payoffMatches: 4,
       budgetTrippedAtChapter: null, cumulativeCost: 0.0303
     });
     const evidence: EvalRecallDiagnostic[] = resumed.longHorizon.recallDiagnostics;
+    expect(resumed.longHorizon.plantResults).toEqual(first.longHorizon.plantResults);
+    expect(resumed.longHorizon.sourceInContext).toBe(evidence.filter((d) => d.sourceInContext).length);
+    expect(resumed.longHorizon.termsInContext).toBe(evidence.filter((d) => d.allRequiredInContext).length);
     expect(evidence.slice(0, 2)).toEqual(first.longHorizon.recallDiagnostics);
     for (const d of evidence) {
       expect(d.topHits.every((h) => h.chapterIndex < d.queryChapterIndex)).toBe(true);
@@ -60,6 +64,7 @@ describe('V9 P2 offline eval CLI', () => {
     const quote = '苏砚竟然知道密信中的军需暗号。';
     const fixed = '苏砚看着封口，试探着问了半句。';
     const draft = Array.from({ length: 24 }, (_, i) => i === 9 ? quote :
+      i === 1 ? '林渊掀起老铜秤，发现秤砣底下蹭着一点暗红印泥。' :
       `第${i + 1}段，林渊坐在驿站窗边，手中握着账册，听见远处的脚步声渐渐消失在雪地里。`
     ).join('\n\n');
     let reviews = 0;
@@ -81,6 +86,10 @@ describe('V9 P2 offline eval CLI', () => {
       const result = await runEval(['--chapters=1', '--fresh'], server.url);
       expect(reviews).toBe(2);
       expect(result.chapters[0]).toMatchObject({ criticPassed: true, wordHit: true });
+      expect(result.longHorizon.continuity).toMatchObject({
+        initial: { blockingLeaks: { count: 1, chapters: [1], exactQuotes: 1 } },
+        final: { blockingLeaks: { count: 0, chapters: [] }, generalOoc: { count: 0 } }
+      });
       expect(result.longHorizon.repairDetails).toEqual([expect.objectContaining({
         mode: 'targeted_patch', passed: true, trigger: expect.stringContaining('major/info_leak'),
         beforeIssues: 1, afterIssues: 0, note: expect.stringContaining('局部定向修补完成')
@@ -94,6 +103,7 @@ describe('V9 P2 offline eval CLI', () => {
       const previousCalls = server.receivedBodies.length;
       const replay = await runEval(['--chapters=1', '--resume'], server.url);
       expect(replay.longHorizon.repairDetails).toEqual(result.longHorizon.repairDetails);
+      expect(replay.longHorizon.continuity).toEqual(result.longHorizon.continuity);
       expect(server.receivedBodies).toHaveLength(previousCalls);
     } finally {
       await server.close();

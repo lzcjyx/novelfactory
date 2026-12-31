@@ -166,6 +166,8 @@ export async function writeSegmentedImpl(
         input.promptVariables.dna_hook_protection_directive,
       antiMotifDirective: input.promptVariables.anti_motif_directive,
       antiInfoLeakDirective: input.promptVariables.anti_info_leak_directive,
+      plantTasks: input.promptVariables.plant_tasks,
+      plantSegment: { priorProse: segments.join('\n\n'), last: i === input.beats.length - 1 },
       p0WorldRules: input.promptVariables.p0_world_rules,
       p2TriggeredLore: input.promptVariables.p2_triggered_lore,
       p1CharacterCardsAndSnapshots:

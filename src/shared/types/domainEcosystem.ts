@@ -218,6 +218,7 @@ export interface OffPeakScheduleStatus {
 }
 
 export interface BatchImportResult {
+  plantPausedChapters: number[];
   importedCount: number;
   skippedCount: number;
   errors: string[];

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ContinuitySignalSchema } from './continuity';
 import { PromptPresetIdSchema, SavePromptTemplateInputSchema } from './pipelineIpcExtra';
 
 const source = z.union([z.literal('draft'), z.literal('active'), PromptPresetIdSchema]);
@@ -35,6 +36,11 @@ const outcome = z.discriminatedUnion('ok', [
     ok: z.literal(true), prose: z.string(), model: z.string(), truncated: z.boolean(),
     words: z.number(), avgSentenceLength: z.number(), dialogueRatio: z.number(),
     banned: z.array(z.object({ phrase: z.string(), count: z.number() })),
+    continuitySignals: z.array(ContinuitySignalSchema),
+    plantEvidence: z.array(z.object({
+      title: z.string(), status: z.enum(['manual', 'matched', 'missing']),
+      matchedTerms: z.array(z.string()), missingTerms: z.array(z.string())
+    })),
     inputTokens: z.number(), outputTokens: z.number(), costUsd: z.number().nullable(), elapsedMs: z.number()
   }),
   z.object({ ok: z.literal(false), error: z.string(), costUsd: z.number().nullable() })

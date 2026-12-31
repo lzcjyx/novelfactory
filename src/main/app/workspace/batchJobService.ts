@@ -3,7 +3,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { GlobalRepositoryPort } from '@main/domain/ports';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
-import type { BatchJobRecord } from '@shared/types/domain';
+import type { BatchImportResult, BatchJobRecord } from '@shared/types/domain';
+import { buildPlantDirective } from '@main/domain/prompts/plantDirective';
+import { resolveChapterArcMeta } from '@shared/utils/chapterArcMeta';
+import { checkPlantEvidence, getPlantTasks } from '@shared/utils/plantEvidence';
 import { PipelineStateError } from '../pipelineErrors';
 import type { OpenedBookContext } from './types';
 
@@ -42,7 +45,13 @@ export function exportVolumeBatchJsonlImpl(params: {
   const sysPrefix = `你是长篇小说《${book.title}》的资深网文作家。视角：${book.povMode}。世界铁律：${book.worldRulesJson.slice(0, 1600)}`;
 
   for (const ch of chapters) {
-    const userPrompt = `请创作第${ch.chapterIndex}章《${ch.title}》，目标约 ${book.targetChapterWords} 字。\n细纲：${ch.outlineBrief || '按卷纲推进。'}\n章末钩子：${ch.chapterHook ?? '留悬念。'}`;
+    const arc = resolveChapterArcMeta(ch, volume);
+    const userPrompt = [
+      `请创作第${ch.chapterIndex}章《${ch.title}》，目标约 ${book.targetChapterWords} 字。`,
+      `细纲：${ch.outlineBrief || '按卷纲推进。'}`,
+      `章末钩子：${arc.chapterHook || '留悬念。'}`,
+      buildPlantDirective(getPlantTasks(arc.foreshadowingActions))
+    ].filter(Boolean).join('\n');
     estInputTokens += estimateTokenCount(sysPrefix) + estimateTokenCount(userPrompt);
     estOutputTokens += Math.round(book.targetChapterWords * 1.4);
 
@@ -102,12 +111,7 @@ export function exportVolumeBatchJsonlImpl(params: {
     : { ...record, createdAt: Date.now(), updatedAt: Date.now() };
 }
 
-export interface BatchImportResultSummary {
-  importedCount: number;
-  skippedCount: number;
-  errors: string[];
-  updatedChapterIds: string[];
-}
+export type BatchImportResultSummary = BatchImportResult;
 
 function parseBatchLinePayload(
   line: string
@@ -170,6 +174,7 @@ export function importBatchResultJsonlImpl(params: {
   let skippedCount = 0;
   const errors: string[] = [];
   const updatedChapterIds: string[] = [];
+  const plantPausedChapters: number[] = [];
 
   params.ctx.repo.transaction(() => {
     for (let i = 0; i < lines.length; i += 1) {
@@ -196,6 +201,10 @@ export function importBatchResultJsonlImpl(params: {
         continue;
       }
       const wordCount = item.content.replace(/\s+/g, '').length;
+      const volume = params.ctx.repo.getVolume(chapter.volumeId);
+      const tasks = getPlantTasks(resolveChapterArcMeta(chapter, volume).foreshadowingActions);
+      const missing = checkPlantEvidence(tasks, item.content).some((row) => row.status === 'missing');
+      if (missing) plantPausedChapters.push(chapter.chapterIndex);
       const version = params.ctx.repo.createChapterVersion({
         id: `ver-batch-${randomUUID().slice(0, 12)}`,
         chapterId: chapter.id,
@@ -209,7 +218,7 @@ export function importBatchResultJsonlImpl(params: {
       params.ctx.repo.updateChapter(chapter.id, {
         activeVersionId: version.id,
         wordCount,
-        status: 'approved'
+        status: missing ? 'critic_paused' : 'approved'
       });
       importedCount += 1;
       updatedChapterIds.push(chapter.id);
@@ -226,5 +235,5 @@ export function importBatchResultJsonlImpl(params: {
     }
   }
 
-  return { importedCount, skippedCount, errors, updatedChapterIds };
+  return { importedCount, skippedCount, errors, updatedChapterIds, plantPausedChapters };
 }

@@ -9,6 +9,8 @@ import type {
   UniqueItemRecord
 } from '@shared/types/domain';
 import { scanCrossChapterMotifs } from '@main/domain/style/styleGuardV2';
+import type { PlantTask } from '@shared/utils/plantEvidence';
+import type { ContinuityFrame } from './continuity';
 
 export interface ContextAssemblyInput {
   bookId: string;
@@ -35,6 +37,8 @@ export interface AssembledPromptVariables {
   dna_hook_protection_directive?: string;
   anti_motif_directive?: string;
   anti_info_leak_directive?: string;
+  plant_tasks?: PlantTask[];
+  continuity_frame?: ContinuityFrame;
   p0_world_rules: string;
   p1_character_cards_and_snapshots: string;
   p1_open_foreshadowing: string;
@@ -50,9 +54,21 @@ export interface ContextAssemblyResult {
   promptVariables: AssembledPromptVariables;
 }
 
+/** A rolling summary can omit the exact handoff or observation the critic needs. */
+export function criticPreviousContext(assembled: ContextAssemblyResult, summary: string): string {
+  const tail = assembled.promptVariables.prev_chapter_tail_prose;
+  if (!summary.trim()) return tail;
+  // A planned hook may stand in for an unwritten chapter; never label it as prose.
+  if (!assembled.manifest.items.some((item) => item.sourceType === 'prev_chapter_tail')) return summary;
+  const excerpt = Array.from(tail).slice(-500).join('').trim();
+  if (!excerpt || summary.includes(excerpt)) return summary;
+  return `${summary}\n【上一章末尾原文节选（以原文为准，节选未提及不等于从未发生）】\n${excerpt}`;
+}
+
 /** Keep per-chapter constraints in the user message, outside the cached writer prefix. */
 export function buildReviewFacts(vars: AssembledPromptVariables, includeWorldRules = true) {
   return {
+    plantTasks: vars.plant_tasks,
     worldRulesAndLore: [
       includeWorldRules && vars.p0_world_rules,
       vars.p2_triggered_lore,
@@ -261,6 +277,7 @@ export function extractForeshadowingKeywords(title: string, description: string)
 }
 
 export function buildAntiInfoLeakDirective(params: {
+  continuity?: ContinuityFrame;
   featuredCharacters: readonly CharacterRecord[];
   snapshotsByCharId: ReadonlyMap<string, CharacterDynamicState | null>;
   uniqueItems: readonly UniqueItemRecord[];
@@ -278,7 +295,7 @@ export function buildAntiInfoLeakDirective(params: {
         );
       } else if (belief.beliefState === 'false_belief') {
         lines.push(
-          `- 误信约束：【${char.name}】当前误信「${belief.topic}」${belief.note ? `（${belief.note}）` : ''}，须按其错误认知反应，不得上帝视角纠偏。`
+          `- 误信约束：【${char.name}】当前误信「${belief.topic}」${belief.note ? `（${belief.note}）` : ''}，须按其错误认知反应；若本章纠正，先写明其获得的反证。`
         );
       }
     }
@@ -292,6 +309,10 @@ export function buildAntiInfoLeakDirective(params: {
     }
   }
 
+  const leads = params.continuity?.custody.filter((c) => c.source === 'previous_tail') ?? [];
+  for (const lead of leads) {
+    lines.push(`- 上章动作线索（非账本，先核对原文）：${lead.holder}曾接触「${lead.item}」。若易主，先写清交接。`);
+  }
   for (const item of params.uniqueItems) {
     if (!item.isUnique) continue;
     if (item.currentHolderId) {
@@ -310,13 +331,15 @@ export function buildAntiInfoLeakDirective(params: {
     return '';
   }
   return [
-    '【信息差与物品状态硬断言（写前必核、严禁穿帮）】',
+    '【章前认知与物品状态（按事件先后核对）】',
+    '读者知道不等于角色知道，误信不等于事实。可依线索试探，确认须先有可见或可听的依据；接触物品不等于看过内情。',
     ...lines.slice(0, 16)
   ].join('\n');
 }
 
 export function buildAntiMotifDirective(params: {
   recentChapters: ReadonlyArray<{ chapterIndex: number; contentMd: string }>;
+  requiredPlantTerms?: readonly string[];
   characters: readonly CharacterRecord[];
   loreEntries: readonly LoreEntryRecord[];
   bannedPhrases: readonly string[];
@@ -332,7 +355,7 @@ export function buildAntiMotifDirective(params: {
     bannedPhrases: params.bannedPhrases,
     minChapterCount: 3,
     maxResults: 8
-  }).filter((h) => !h.alreadyBanned);
+  }).filter((h) => !h.alreadyBanned && !params.requiredPlantTerms?.some((term) => term.includes(h.phrase)));
 
   if (hits.length === 0) {
     return '';

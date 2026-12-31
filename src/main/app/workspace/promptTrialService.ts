@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ContextAssembler } from '@main/domain/memory/contextAssembler';
+import { reviewContinuity, type ContinuityFrame } from '@main/domain/memory/continuity';
 import { estimateTokenCount } from '@main/domain/memory/tokenCounter';
 import { findMentionedCharacterIds, parseBeatsJson, parseStyleBannedPhrases } from '@main/domain/pipeline/chapterPipelineHelpers';
 import { buildSinglePassWriterPrompt } from '@main/domain/pipeline/sceneWriter';
@@ -12,6 +13,7 @@ import type { ModelRouter } from '@main/infra/ai/modelRouter';
 import { calculateUsageCostUsd } from '@main/infra/ai/pricing';
 import { HybridRetriever } from '@main/infra/retrieval';
 import { SceneBeatSchema } from '@shared/contracts/pipeline';
+import { checkPlantEvidence, type PlantTask } from '@shared/utils/plantEvidence';
 import type {
   AdoptPromptTrial, PreparePromptTrial, PromptTrialPreview, PromptTrialRef,
   PromptTrialResult, RunPromptTrial, TrialOutcome, TrialSource, TrialTemplate
@@ -43,6 +45,8 @@ interface Trial {
   priced: boolean;
   povMode: PovMode;
   banned: string[];
+  plantTasks: PlantTask[];
+  continuity?: ContinuityFrame;
   variants: Record<Side, Variant>;
   state: 'prepared' | 'running' | 'finished';
   eligible: Set<Side>;
@@ -173,6 +177,8 @@ export class PromptTrialService {
       id: trialId, ctx, chapterId: chapter.id, chapterIndex: chapter.chapterIndex,
       revision, active, binding: route.binding, routeKey: route.key, priced: route.priced,
       povMode: book.povMode, banned: parseStyleBannedPhrases(book.styleProfileJson),
+      plantTasks: promptVariables.plant_tasks ?? [],
+      continuity: promptVariables.continuity_frame,
       variants: { a, b }, state: 'prepared', eligible: new Set(), controller: new AbortController(), expires
     });
     const promptTokens = a.inputTokens + b.inputTokens;
@@ -227,6 +233,8 @@ export class PromptTrialService {
         ok: true, prose, model: result.model, truncated, words: style.wordCount,
         avgSentenceLength: stats.avgSentenceLength, dialogueRatio: stats.dialogueRatio,
         banned: style.bannedPhraseHits.map(({ phrase, count }) => ({ phrase, count })),
+        plantEvidence: checkPlantEvidence(trial.plantTasks, prose),
+        continuitySignals: reviewContinuity(trial.continuity, prose),
         inputTokens: result.usage.promptTokens, outputTokens: result.usage.completionTokens,
         costUsd, elapsedMs: Date.now() - start
       };

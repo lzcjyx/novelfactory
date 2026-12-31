@@ -165,6 +165,7 @@ describe('V7 P1: Workshop RAG & Outline Proposal, Batch Import, Off-Peak Runner,
         volumeId: vol.id,
         chapterIndex: 2,
         title: '灰烬',
+        foreshadowingActionsJson: JSON.stringify([{ action: 'plant', title: '缺角副牌', note: '[必现:副牌]' }]),
         outlineBrief: '',
         beatsJson: '[]',
         activeVersionId: null,
@@ -210,6 +211,8 @@ describe('V7 P1: Workshop RAG & Outline Proposal, Batch Import, Off-Peak Runner,
       expect(summary.importedCount).toBe(2);
       expect(brepo.getChapter(ch1.id)?.status).toBe('approved');
       expect(brepo.getChapter(ch2.id)?.activeVersionId).toBeTruthy();
+      expect(brepo.getChapter(ch2.id)?.status).toBe('critic_paused');
+      expect(summary.plantPausedChapters).toEqual([2]);
       expect(grepo.listBatchJobs(book.id)[0]?.status).toBe('completed');
     } finally {
       gdb.close();

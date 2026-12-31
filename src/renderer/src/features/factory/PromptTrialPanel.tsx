@@ -6,6 +6,8 @@ import type {
 } from '@shared/contracts/promptTrial';
 import { Badge } from '@renderer/components/Badge';
 import { DiffViewer } from '@renderer/components/DiffViewer';
+import { PlantEvidenceList } from '@renderer/components/PlantEvidenceList';
+import { ContinuityLeads } from '@renderer/components/ContinuityLeads';
 import { EMPTY_CHAPTERS } from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
@@ -72,6 +74,10 @@ function TrialColumn({ side, preview, result, busy, onAdopt }: {
           <p className="px-3.5 pb-2 text-[11px] break-words" style={{ color: banned ? 'var(--status-warn)' : 'var(--status-ok)' }}>
             {banned ? result.banned.map((hit) => `${hit.phrase} × ${hit.count}`).join('、') : '未命中禁词'}
           </p>
+          <div className="px-3.5">
+            <PlantEvidenceList rows={result.plantEvidence} />
+            <ContinuityLeads rows={result.continuitySignals} />
+          </div>
           {result.truncated && <p className="px-3.5 pb-2 text-xs" style={{ color: 'var(--status-warn)' }}>输出已截断，不能采纳。</p>}
           <div className="pane-scroll font-serif-prose max-h-96 min-h-40 flex-1 overflow-auto border-t p-4 text-[14px] leading-loose whitespace-pre-wrap [overflow-wrap:anywhere]"
             style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}>{result.prose}</div>

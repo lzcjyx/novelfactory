@@ -10,6 +10,7 @@ import {
   buildStateExtractorPrompt
 } from '@main/domain/prompts';
 import { CharacterStateService } from '@main/domain/state';
+import { itemsBeforeChapter, visibleInventory } from '@main/domain/state/itemTimeline';
 import { countProseWords } from '@main/domain/style/styleGuard';
 import { StateExtractionSchema } from '@shared/contracts/pipeline';
 import type { ChapterRecord, MemoryChunkRecord } from '@shared/types/domain';
@@ -54,7 +55,8 @@ export class StateExtractor {
 
     const openForeshadowing = input.repo
       .listForeshadowing()
-      .filter((f) => f.status === 'open' || f.status === 'hinted');
+      .filter((f) => f.plantedChapterIndex < input.chapter.chapterIndex &&
+        (f.status === 'open' || f.status === 'hinted'));
 
     const preSnapshots = stateService.getAllCharacterStatesBeforeChapter(
       input.repo,
@@ -67,12 +69,19 @@ export class StateExtractor {
     const foreshadowMapText = openForeshadowing
       .map((f) => `- ${f.id}: 《${f.title}》(${f.status}, 第${f.plantedChapterIndex}章)`)
       .join('\n');
-    const snapshotSummaryText = Array.from(preSnapshots.values())
+    const priorItems = itemsBeforeChapter(input.repo.listUniqueItems?.() ?? [], input.chapter.chapterIndex);
+    const snapshotLines = Array.from(preSnapshots.values())
       .map((snap) => {
         const name = charNameById.get(snap.characterId) ?? snap.characterId;
-        return `- ${name}(${snap.characterId}): 地点=${snap.location || '未知'}, 境界=${snap.powerRealm || '未知'}, 状态=${snap.physicalMentalStatus || '正常'}, 存活=${snap.isAlive ? '是' : '否'}, 物品=[${snap.inventory.join('、')}], 已知秘密=[${snap.knownSecrets.join('；')}]`;
-      })
-      .join('\n');
+        const beliefs = (snap.asymmetricBeliefs ?? []).map((b) => `${b.beliefState}「${b.topic}」${b.note}`).join('；');
+        const inventory = visibleInventory(snap, priorItems);
+        return `- ${name}(${snap.characterId}): 地点=${snap.location || '未知'}, 境界=${snap.powerRealm || '未知'}, 状态=${snap.physicalMentalStatus || '正常'}, 存活=${snap.isAlive ? '是' : '否'}, 物品=[${inventory.join('、')}], 已知秘密=[${snap.knownSecrets.join('；')}]${beliefs ? `，认知=[${beliefs}]` : ''}`;
+      });
+    for (const item of priorItems) {
+      if (!input.finalProse.includes(item.name)) continue;
+      snapshotLines.push(`- 唯一道具「${item.name}」：持有人ID=${item.currentHolderId ?? '无'}，位置=${item.location || '未知'}`);
+    }
+    const snapshotSummaryText = snapshotLines.join('\n');
 
     const existingLoreSummary = formatExistingLoreSummary(
       input.repo,

@@ -204,6 +204,7 @@ export const CriticIssueSeveritySchema = z.enum(['critical', 'major', 'minor']);
 
 export const CriticIssueCategorySchema = z.enum([
   'lore_conflict',
+  'foreshadowing',
   'ooc',
   'info_leak',
   'power_creep',
@@ -321,6 +322,8 @@ export const AsymmetricBeliefOutputSchema = z.object({
 export const UniqueItemTransferOutputSchema = z.object({
   item_name: z.string().min(1),
   action: z.enum(['acquire', 'lose', 'transfer']),
+  to_character_id: z.string().trim().nullable().optional(),
+  evidence_quote: z.string().trim().optional(),
   description: z.string().default('')
 });
 

@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { commitItemChanges } from '@main/domain/state/itemTimeline';
+import { resolveChapterArcMeta } from '@shared/utils/chapterArcMeta';
+import { checkPlantEvidence, getPlantTasks } from '@shared/utils/plantEvidence';
 import type { BookRepositoryPort, LoreSimilarityMatch } from '@main/domain/ports';
 import {
   buildDraftCharaCardV2Object,
@@ -181,7 +184,9 @@ export function commitExtractionTransaction(params: {
         newlyLearnedSecrets: [
           ...(prev.newlyLearnedSecrets ?? []),
           ...(delta.newlyLearnedSecrets ?? [])
-        ]
+        ],
+        asymmetricBeliefs: [...(prev.asymmetricBeliefs ?? []), ...(delta.asymmetricBeliefs ?? [])],
+        permanentTraitsAdd: [...(prev.permanentTraitsAdd ?? []), ...(delta.permanentTraitsAdd ?? [])]
       });
     };
 
@@ -265,60 +270,13 @@ export function commitExtractionTransaction(params: {
           topic: b.topic,
           beliefState: b.belief_state,
           note: b.note
-        })),
-        uniqueItemTransfers: (delta.unique_item_transfers ?? []).map((t) => ({
-          itemName: t.item_name,
-          action: t.action,
-          description: t.description
         }))
       });
-
-      if (
-        input.repo.listUniqueItems &&
-        input.repo.upsertUniqueItem &&
-        delta.unique_item_transfers &&
-        delta.unique_item_transfers.length > 0
-      ) {
-        const existingItems = input.repo.listUniqueItems();
-        for (const transfer of delta.unique_item_transfers) {
-          const cleanName = transfer.item_name.trim();
-          if (!cleanName) continue;
-          const found = existingItems.find((i) => i.name.trim() === cleanName);
-          let history: Array<{ chapterIndex: number; holderId: string | null; action: string }> = [];
-          if (found?.holderHistoryJson) {
-            try {
-              const parsed = JSON.parse(found.holderHistoryJson);
-              if (Array.isArray(parsed)) history = parsed;
-            } catch {
-              history = [];
-            }
-          }
-          const nextHolderId =
-            transfer.action === 'acquire'
-              ? resolvedId
-              : transfer.action === 'lose' && found?.currentHolderId === resolvedId
-                ? null
-                : transfer.action === 'transfer'
-                  ? null
-                  : found?.currentHolderId ?? null;
-          history.push({
-            chapterIndex: input.chapter.chapterIndex,
-            holderId: nextHolderId,
-            action: transfer.action
-          });
-          input.repo.upsertUniqueItem({
-            id: found?.id ?? randomUUID(),
-            name: cleanName,
-            description: transfer.description || found?.description || '',
-            isUnique: found?.isUnique ?? true,
-            currentHolderId: nextHolderId,
-            holderHistoryJson: JSON.stringify(history),
-            location: delta.location ?? found?.location ?? '',
-            lastChapterIndex: input.chapter.chapterIndex
-          });
-        }
-      }
     }
+
+    commitItemChanges({ repo: input.repo, chapterIndex: input.chapter.chapterIndex,
+      chapterId: input.chapter.id, prose: input.finalProse, deltas: extraction.character_deltas,
+      resolveCharId, skipped: skippedReferences });
 
     const validDeltas = deltaOrder.map((id) => validDeltaByCharId.get(id)!);
     const deltaResult = stateService.applyChapterCharacterDeltas(
@@ -347,11 +305,15 @@ export function commitExtractionTransaction(params: {
     });
 
     const currentForeshadowing = input.repo.listForeshadowing();
+    // Manual approvals and imports may bypass the critic. A plan is not ledger evidence.
+    const tasks = getPlantTasks(resolveChapterArcMeta(input.chapter, input.volume).foreshadowingActions);
+    const missingPlants = new Set(checkPlantEvidence(tasks, input.finalProse)
+      .filter((entry) => entry.status === 'missing').map((entry) => normalizeLoreTitleKey(entry.title)));
     const foreshadowById = new Map(currentForeshadowing.map((f) => [f.id, f]));
     const plantedAtChapterKeys = new Set(
       currentForeshadowing
         .filter((f) => f.plantedChapterIndex === input.chapter.chapterIndex)
-        .map((f) => normalizeTitleKey(f.title))
+        .map((f) => normalizeLoreTitleKey(f.title))
     );
 
     let plantedForeshadowingCount = 0;
@@ -359,7 +321,11 @@ export function commitExtractionTransaction(params: {
 
     for (const update of extraction.foreshadowing_updates) {
       if (update.action === 'plant') {
-        const titleKey = normalizeTitleKey(update.title);
+        const titleKey = normalizeLoreTitleKey(update.title);
+        if (missingPlants.has(titleKey)) {
+          skippedReferences.push(`《${update.title}》缺少计划必现原词，未登记为已埋伏笔`);
+          continue;
+        }
         if (plantedAtChapterKeys.has(titleKey)) continue;
         plantedAtChapterKeys.add(titleKey);
         const validRelated = Array.from(
@@ -386,6 +352,10 @@ export function commitExtractionTransaction(params: {
       }
 
       const existing = foreshadowById.get(update.foreshadowing_id);
+      if (existing && existing.plantedChapterIndex >= input.chapter.chapterIndex) {
+        skippedReferences.push(`忽略尚未在前文埋设的伏笔「${existing.title}」的 ${update.action} 更新`);
+        continue;
+      }
       if (!existing) {
         skippedReferences.push(
           `忽略未知伏笔ID "${update.foreshadowing_id}" 的 ${update.action} 更新`

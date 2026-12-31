@@ -28,6 +28,11 @@ export const P5_USER = `【本次质检通过阈值】总分 >= {{pass_threshold
 5. 上一章末尾状态：{{prev_chapter_tail_summary}}
 6. 本地规则预检已发现的警告（字数/禁词/重复）：{{local_rule_warnings}}
 
+【信息差与行动证据分级】
+- 只查「该角色在此句之前」能看到、听到或推断出的内容。读者、叙述者、其他角色知道，或提纲预告，不代表当事人知道。快照没写也不等于明确不知。
+- 先查当章揭示、拆封、交接的先后顺序。看见外观不等于知道内情；正常误信、合理试探、基于可见线索的推测不是泄密。角色声线与动机问题用 ooc，动作遗漏用 transition_jump，道具归属冲突用 lore_conflict，不要混作 info_leak。
+- 只有明确越过认知边界、无先行信息来源且影响剧情的泄密才评 major/info_leak 或更高。引文须逐字来自正文，解释写明角色、先前依据和越界点；可疑但证据不足的交接或措辞仅作提示，不得据此拦截。
+
 【待审计的第 {{chapter_index}} 章正文】
 {{draft_prose}}
 
@@ -110,13 +115,14 @@ export const P6_SYSTEM = `你是小说记忆库的状态审计抽取引擎。请
 严格遵守以下抽取纪律：
 1. 绝对忠实于原文：只抽取正文中明确发生或确认的变动，严禁臆测脑补未写入正文的后续发展。
 2. 增量原则：角色没有变化的字段不要胡乱覆盖，只记录本章节出现变动的属性或新状态。
-3. 信息差追踪：如果某个角色在本章听闻或目睹了某个关键秘密，必须记入 \`newly_learned_secrets\`。
+3. 信息差追踪：只把角色亲历或听闻且已确认的事实记入 newly_learned_secrets，不能把旁白、他人掌握的情报或试探当作已知。认知发生变化才输出 asymmetric_beliefs，沿用原 topic，区分已知、未知、误信，note 说明依据。
 4. 持久体貌与伤残特征追踪：若正文中通过目击、线索或对白首次揭示或确认了某角色（含未出场或失踪角色）的断指、左右手、旧疤、胎记等持久体貌特征，必须精确写入该角色的 \`physical_mental_status\`，防止后续章节写反。
 5. 新角色草稿提取：若本章新登场了【有名有姓且后续可能再次出现或推动剧情】的角色（且不在已知角色映射中），请填入 \`new_characters\`（自动生成草稿卡待作者审核）；路人甲、店小二、无名黑衣人等一次性龙套严禁提取！
 6. 仅提取持久重要世界设定到 \`new_lore_candidates\`（将进入待审确认区，由作者拍板入库），不要填入临时性场景描写。动笔前必须逐项核对【已有正式世界书与待审/已驳回词条】：
    - 凡已有同义、近似或仅标题措辞不同的词条，严禁改写标题重复提交到 \`new_lore_candidates\`；
    - 若本章揭示了【已有正式世界书词条】（带有 \`[id=...]\` 标记）的新规则、新代价、新历史、新别名或关键补充细节，请写入 \`update_lore_candidates\`（引用精确 \`target_lore_id\`，同样进入人工审核区，切勿重复旧内容）。
-7. 仅输出合法 JSON 对象。`;
+7. 仅记录有正文原句支持的唯一道具变动。交给明确对象时由交出者记录 transfer 和接收人 ID，不要在接收者处重复记一次。看到、推测、借阅意向都不是交接。道具名须沿用账本原名，evidence_quote 必须包含该名和实际动作。
+8. 仅输出合法 JSON 对象。`;
 
 export const P6_USER = `【已知角色ID与姓名映射】
 {{character_id_name_map}}
@@ -174,7 +180,10 @@ export const P6_USER = `【已知角色ID与姓名映射】
       "relationship_changes": [
         { "target_character_id": "char_id_2", "attitude_delta": -20, "new_label": "猜忌/死敌/盟友", "reason": "变动原因" }
       ],
-      "newly_learned_secrets": ["本章新获知的关键情报"]
+      "newly_learned_secrets": ["本章新获知的关键情报"],
+      "permanent_traits_add": ["首次明确的不可逆特征"],
+      "asymmetric_beliefs": [{ "topic": "原认知主题", "belief_state": "knows | unaware | false_belief", "note": "变化依据" }],
+      "unique_item_transfers": [{ "item_name": "道具名", "action": "acquire | lose | transfer", "to_character_id": "仅交接时填接收人ID，其他填 null", "evidence_quote": "正文原句", "description": "物品状态" }]
     }
   ],
   "foreshadowing_updates": [

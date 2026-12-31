@@ -88,6 +88,10 @@ describe('V9 P1.5 targeted fixes', () => {
     const third = { chapterIndex: 3, contentMd: '风雪渐紧，陈年灼疤隐隐作痛。' };
     const result = directive([...pair, third]);
     expect(result).toContain('陈年灼疤');
+    expect(buildAntiMotifDirective({
+      recentChapters: [...pair, third], characters: [], loreEntries: [], bannedPhrases: [],
+      requiredPlantTerms: ['陈年灼疤']
+    })).not.toContain('陈年灼疤');
     expect(result).not.toContain('核账铜印');
     expect(directive([
       { chapterIndex: 1, contentMd: '核账铜印。核账铜印。' },

@@ -6,6 +6,11 @@ import {
 import { analyzeStyle } from '@main/domain/style/styleGuard';
 import { LONG_CHAPTER_WORD_THRESHOLD } from '@shared/presets/genres';
 import { decideCriticPass, DEFAULT_CRITIC_THRESHOLD } from './criticDecision';
+import { reviewPlants } from './plantReview';
+import { reviewContinuity, type ContinuityFrame } from '@main/domain/memory/continuity';
+import type { ContinuitySignal } from '@shared/contracts/continuity';
+import { resolveChapterArcMeta } from '@shared/utils/chapterArcMeta';
+import { getPlantTasks, type PlantEvidence, type PlantTask } from '@shared/utils/plantEvidence';
 import {
   CriticReportSchema,
   normalizeCriticReportPayload,
@@ -25,6 +30,8 @@ export interface CriticGateInput {
   book: BookRecord;
   chapter: ChapterRecord;
   draftProse: string;
+  plantTasks?: readonly PlantTask[];
+  continuity?: ContinuityFrame;
   beats: readonly SceneBeat[];
   worldAndLoreFacts: string;
   characterSnapshotsFacts: string;
@@ -45,6 +52,8 @@ export interface EvaluatedCriticReport extends CriticReport {
   criticalCount: number;
   blockReason: string | null;
   localRuleReport: StyleGuardReport;
+  plantEvidence?: PlantEvidence[];
+  continuitySignals?: ContinuitySignal[];
   betaReaderReport?: BetaReaderReport | null;
 }
 
@@ -97,10 +106,13 @@ export class CriticGate {
       ...(effectiveMinWordCount !== undefined ? { minWordCount: effectiveMinWordCount } : {})
     });
 
-    const localWarningsText =
-      localRuleReport.warnings.length > 0
-        ? localRuleReport.warnings.map((w, idx) => `${idx + 1}. ${w}`).join('\n')
-        : '（本地规则预检未发现字数、禁词、视角或重复警告）';
+    const signals = reviewContinuity(input.continuity, input.draftProse);
+    const warnings = [...localRuleReport.warnings];
+    for (const signal of signals) {
+      const question = signal.kind === 'knowledge_gap' ? '如何获知' : '是否发生交接';
+      warnings.push(`待核对（不是定论，不据此直接扣分）：${signal.prior}；本章「${signal.quote}」。请查${signal.actor}${question}，有前文依据则忽略。`);
+    }
+    const localWarningsText = warnings.map((w, idx) => `${idx + 1}. ${w}`).join('\n');
 
     const override = this.options.promptResolver?.resolve('consistency_and_style_critic');
     const prompt = buildCriticPrompt({
@@ -139,7 +151,11 @@ export class CriticGate {
       }
     });
 
-    const enforcedIssues: CriticIssue[] = [...response.data.issues];
+    const plants = reviewPlants(
+      input.plantTasks ?? getPlantTasks(resolveChapterArcMeta(input.chapter).foreshadowingActions),
+      input.draftProse
+    );
+    const enforcedIssues: CriticIssue[] = [...plants.issues, ...response.data.issues];
     let overallRepairPrompt = response.data.overall_repair_prompt;
 
     // Deterministically block chapters falling below the enforced minimum word count.
@@ -164,6 +180,8 @@ export class CriticGate {
     return {
       report: {
         ...response.data,
+        ...(plants.evidence.length ? { plantEvidence: plants.evidence } : {}),
+        ...(signals.length ? { continuitySignals: signals } : {}),
         issues: enforcedIssues,
         overall_repair_prompt: overallRepairPrompt,
         ...decideCriticPass({ total_score: response.data.total_score, issues: enforcedIssues }, passThreshold),

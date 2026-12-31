@@ -72,6 +72,9 @@ test.describe('V8 P1: Audit Inline Jump, Batch JSONL Wizard & Updater Card', () 
           `INSERT INTO chapters (id, volume_id, chapter_index, title, outline_brief, beats_json, active_version_id, status, summary_short, word_count, created_at, updated_at)
            VALUES ('ch-batch-2', ?, 2, '黑水渡口', '细纲2', '[]', NULL, 'planned', '', 0, ?, ?)`
         ).run(seeded.volId, now, now);
+        db.prepare('UPDATE chapters SET foreshadowing_actions_json = ? WHERE id = ?').run(
+          JSON.stringify([{ action: 'plant', title: '缺角副牌', note: '[必现:副牌]' }]), 'ch-batch-2'
+        );
         db.prepare(
           `INSERT INTO character_snapshots (id, character_id, effective_chapter_index, is_alive, location, power_realm, physical_mental_status, inventory_json, known_secrets_json, relationships_json, permanent_traits_json, asymmetric_beliefs_json, created_at)
            VALUES ('snap-1', ?, 0, 1, '黑水驿', '引火境', '左臂重伤', '[]', '[]', '[]', '["左臂断"]', '[]', ?)`
@@ -148,6 +151,8 @@ test.describe('V8 P1: Audit Inline Jump, Batch JSONL Wizard & Updater Card', () 
       await window.getByTestId('nav-studio').click();
       await window.getByText('黑水渡口').first().click();
       await expect(window.locator('.cm-content')).toContainText('浓雾压在黑水渡口');
+      await window.getByTestId('inspector-tab-critic').click();
+      await expect(window.getByTestId('plant-evidence')).toContainText('缺少原词：副牌');
     } finally {
       await electronApp.close();
       rmSync(userDataDir, { recursive: true, force: true });

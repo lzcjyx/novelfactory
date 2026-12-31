@@ -122,9 +122,11 @@ export function EcoSyncAndCostPanel() {
         jobId
       });
       await Promise.all([loadAll(), refreshActiveBook()]);
+      const paused = res.plantPausedChapters;
       pushToast(
-        res.importedCount > 0 ? 'ok' : 'warn',
-        `回填完成：导入 ${res.importedCount} 章，跳过 ${res.skippedCount} 行`
+        res.importedCount > 0 && !paused.length ? 'ok' : 'warn',
+        `回填完成：导入 ${res.importedCount} 章，跳过 ${res.skippedCount} 行` +
+          (paused.length ? `。${paused.length} 章缺少伏笔原词，已保留草稿，请查看质检报告。` : '')
       );
     } catch (err) {
       pushToast('danger', err instanceof Error ? err.message : String(err));

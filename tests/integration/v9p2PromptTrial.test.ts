@@ -115,6 +115,9 @@ describe('V9 P2e writer A/B trials', () => {
     expect(bindingA).toMatchObject(primary);
     expect(bindingB).toEqual(bindingA);
     expect(reqA.userPrompt).toContain(ctx.repo.getChapter(input.chapterId)!.outlineBrief);
+    expect(reqA.userPrompt).toContain('正文须逐一写出原词：副牌');
+    expect(reqA.systemPrompt).not.toContain('副牌');
+    expect(result.a).toMatchObject({ plantEvidence: [{ status: 'missing', missingTerms: ['副牌'] }] });
     expect(reqA.userPrompt).toBe(reqB.userPrompt);
     expect(reqA.systemPrompt).not.toBe(reqB.systemPrompt);
     expect(result.a).toMatchObject({ ok: true, banned: [{ phrase: '风声很轻', count: 1 }], costUsd: 0.001 });

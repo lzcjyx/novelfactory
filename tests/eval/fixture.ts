@@ -1,4 +1,5 @@
-import type { BookRecord, VolumeRecord } from '@shared/types/domain';
+import type { BookRecord, ChapterForeshadowingAction, VolumeRecord } from '@shared/types/domain';
+import type { PlantTask } from '@shared/utils/plantEvidence';
 
 export const EVAL_WORD_RANGE = { minWords: 700, maxWords: 1100 } as const;
 
@@ -219,18 +220,21 @@ export const EVAL_LONG_CONTINUATION_CHAPTERS: EvalFixtureChapter[] = [
   }
 ];
 
-export interface EvalForeshadowingSeed {
+export interface EvalForeshadowingSeed extends PlantTask {
   id: string;
-  title: string;
   keywords: readonly string[];
   plantedChapterIndex: number;
   expectedRecallMinChapter: number;
+  payoffChapters: readonly number[];
 }
 
 export const EVAL_FORESHADOWING_SEEDS: readonly EvalForeshadowingSeed[] = [
   {
     id: 'fs-copper-scale',
     title: '老铜秤与暗红印泥',
+    requiredTerms: ['老铜秤', '暗红印泥'],
+    note: '验秤时让林渊瞥见秤砣底部的印泥，暂不解释来源。',
+    payoffChapters: [8, 10],
     keywords: ['老铜秤', '暗红印泥', '秤砣'],
     plantedChapterIndex: 1,
     expectedRecallMinChapter: 8
@@ -238,11 +242,19 @@ export const EVAL_FORESHADOWING_SEEDS: readonly EvalForeshadowingSeed[] = [
   {
     id: 'fs-badge-half',
     title: '缺角副牌',
+    requiredTerms: ['副牌'],
+    note: '借灰炉火光辨出缺角硬物是调令副牌，不提前解释其用途。',
+    payoffChapters: [9, 10],
     keywords: ['副牌', '缺角'],
     plantedChapterIndex: 3,
     expectedRecallMinChapter: 8
   }
 ] as const;
+
+export function evalPlantActions(chapterIndex: number): ChapterForeshadowingAction[] {
+  return EVAL_FORESHADOWING_SEEDS.filter((s) => s.plantedChapterIndex === chapterIndex)
+    .map((s) => ({ action: 'plant', title: s.title, note: `[必现:${s.requiredTerms.join('、')}] ${s.note}` }));
+}
 
 export function getEvalChapters(count = 3): EvalFixtureChapter[] {
   const safeCount = Math.max(1, Math.min(10, Math.floor(count)));

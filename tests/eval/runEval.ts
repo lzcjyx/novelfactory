@@ -7,15 +7,14 @@ import type {
   CharacterSnapshotRecord,
   ProviderType
 } from '../../src/shared/types/domain';
-import {
-  buildBetaReaderPrompt,
-  buildProseWriterPrompt
-} from '../../src/main/domain/prompts';
+import { buildBetaReaderPrompt } from '../../src/main/domain/prompts';
+import { checkPlantEvidence, type PlantEvidence } from '../../src/shared/utils/plantEvidence';
 import { ContextAssembler } from '../../src/main/domain/memory/contextAssembler';
-import { buildReviewFacts } from '../../src/main/domain/memory/contextFormatters';
+import { reviewContinuity } from '../../src/main/domain/memory/continuity';
+import { buildReviewFacts, criticPreviousContext } from '../../src/main/domain/memory/contextFormatters';
 import { CriticGate } from '../../src/main/domain/pipeline/criticGate';
 import { LoreMatcher } from '../../src/main/domain/memory/loreMatcher';
-import { SceneWriter } from '../../src/main/domain/pipeline/sceneWriter';
+import { buildSinglePassWriterPrompt, SceneWriter } from '../../src/main/domain/pipeline/sceneWriter';
 import { StateExtractor } from '../../src/main/domain/pipeline/stateExtractor';
 import { buildStyleAuditV2Report } from '../../src/main/domain/style';
 import {
@@ -42,15 +41,18 @@ import {
   buildFallbackSummary,
   buildRecallDiagnostics,
   captureEvalMemory,
+  collectContinuityIssues,
   createOpenAiCompatLlmClient,
   findTermsInText,
   generateTextViaStream,
   loadEvalCheckpoint,
+  recordMockPlants,
   replayCompletedChapterIntoDb,
   restoreEvalMemory,
   saveEvalCheckpointAtomic,
   seedEvalBookDatabase,
   summarizeOocIssues,
+  summarizeContinuity,
   validateCheckpointCompatibility,
   type EvalCheckpointChapterRecord,
   type EvalCheckpointPayload,
@@ -177,7 +179,7 @@ async function runClosedLoopEval(params: {
   const rerankModel = process.env['EVAL_RERANK_MODEL'];
   const rerankBaseUrl = process.env['EVAL_RERANK_BASE_URL'] ?? process.env['EVAL_BASE_URL'] ?? '';
   const rerankLabel = mode === 'real' && useRerank && rerankModel && rerankBaseUrl ? rerankModel : 'off';
-  const protocol = `v9p2:repair=${withRepair}:rerank=${rerankLabel}`;
+  const protocol = `v9p25-continuity:repair=${withRepair}:rerank=${rerankLabel}`;
   const existingCkpt = resume ? loadEvalCheckpoint(checkpointPath) : null;
   if (resume && !existingCkpt) throw new Error('No checkpoint to resume. Use --fresh to start a new run.');
   const completedRecords: EvalCheckpointChapterRecord[] = [];
@@ -317,41 +319,25 @@ async function runClosedLoopEval(params: {
       const chapterRecall = await buildRecallDiagnostics({
         retriever,
         plantedProseByChapter,
+        contextChunks: repo.getMemoryChunksByIds(assembled.manifest.ragChunks.map((c) => c.chunkId)),
         queryChapterIndex: ch.chapterIndex,
         seeds: EVAL_FORESHADOWING_SEEDS
       });
       recallDiagnostics.push(...chapterRecall);
 
-      const softWrapUpNote = `\n\n【字数上限收束提醒】目标约 ${book.targetChapterWords} 字（${minWords}–${maxWords} 字），进入收尾请果断落钩，避免超过 ${maxWords} 字。`;
-      const writerPrompt = buildProseWriterPrompt({
-        povMode: book.povMode,
-        bannedPhrasesList: assembled.promptVariables.banned_phrases_list,
-        minWords,
-        maxWords,
-        styleFewShotSamples: assembled.promptVariables.style_few_shot_samples,
-        dnaHookProtectionDirective:
-          assembled.promptVariables.dna_hook_protection_directive,
-        antiMotifDirective: assembled.promptVariables.anti_motif_directive,
-        antiInfoLeakDirective: assembled.promptVariables.anti_info_leak_directive,
-        p0WorldRules: assembled.promptVariables.p0_world_rules,
-        p2TriggeredLore: assembled.promptVariables.p2_triggered_lore,
-        p1CharacterCardsAndSnapshots:
-          assembled.promptVariables.p1_character_cards_and_snapshots,
-        p2RollingSummaries: assembled.promptVariables.p2_rolling_summaries,
-        p3RagMemories: assembled.promptVariables.p3_rag_memories,
-        p1OpenForeshadowing: assembled.promptVariables.p1_open_foreshadowing,
-        prevChapterTailProse: assembled.promptVariables.prev_chapter_tail_prose,
-        chapterIndex: ch.chapterIndex,
-        chapterTitle: ch.title,
-        chapterBeatsFormatted: `${ch.outlineBrief}${softWrapUpNote}`
-      });
+      const { prompt: writerPrompt } = buildSinglePassWriterPrompt({
+        book, chapter: chapterRecord, beats: [], promptVariables: assembled.promptVariables,
+        minChapterWords: minWords, wordToleranceRatio
+      }, undefined, ch.outlineBrief);
+      let initialPlantEvidence: PlantEvidence[] | undefined;
 
       let prose = ch.mockDraft;
       let criticScore = 84 + (ch.chapterIndex % 5);
       let initialCriticScore = criticScore;
       let criticPassed = true;
       let oocIssues: EvalOocIssueDetail[] = [];
-      let initialOocCount = 0;
+      let initialOocIssues: EvalOocIssueDetail[] = [];
+      let initialSignals: EvalCheckpointChapterRecord['initialSignals'];
       let repairApplied = false;
       let repairMode: 'targeted_patch' | 'full_rewrite' | undefined;
       let repairCostUsd = 0;
@@ -396,18 +382,20 @@ async function runClosedLoopEval(params: {
           draftProse,
           beats,
           worldAndLoreFacts: facts.worldRulesAndLore,
+          plantTasks: facts.plantTasks,
+          continuity: assembled.promptVariables.continuity_frame,
           characterSnapshotsFacts: facts.characterSnapshots,
-          prevChapterTailSummary: assembled.promptVariables.p2_rolling_summaries || prevTail.slice(-200),
+          prevChapterTailSummary: criticPreviousContext(assembled, completedRecords[idx - 1]?.summaryShort ?? ''),
           customBannedPhrases: EVAL_BANNED_PHRASES,
           minWordCount: minWords,
           wordToleranceRatio
         });
         let critic = await review(prose);
+        initialPlantEvidence = critic.report.plantEvidence;
         initialCriticScore = critic.report.total_score;
         initialBlockReason = critic.report.blockReason;
-        initialOocCount = critic.report.issues.filter(
-          (i) => i.category === 'ooc' || i.category === 'info_leak'
-        ).length;
+        initialOocIssues = collectContinuityIssues(critic.report.issues, ch.chapterIndex, prose);
+        initialSignals = critic.report.continuitySignals ?? [];
         promptTokens = draft.usage.promptTokens + critic.usage.promptTokens;
         cachedTokens = draft.usage.cachedTokens + critic.usage.cachedTokens;
         costUsd = draft.costUsd + critic.costUsd;
@@ -470,15 +458,7 @@ async function runClosedLoopEval(params: {
         criticScore = critic.report.total_score;
         criticPassed = critic.report.passed;
         finalBlockReason = critic.report.blockReason;
-        oocIssues = critic.report.issues
-          .filter((i) => i.category === 'ooc' || i.category === 'info_leak')
-          .map((i) => ({
-            chapterIndex: ch.chapterIndex,
-            category: i.category,
-            severity: i.severity,
-            quote: i.quote.slice(0, 80),
-            explanation: i.explanation.slice(0, 140)
-          }));
+        oocIssues = collectContinuityIssues(critic.report.issues, ch.chapterIndex, prose);
         betaReport = beta.data;
         promptTokens += beta.usage.promptTokens;
         cachedTokens += beta.usage.cachedTokens;
@@ -532,6 +512,7 @@ async function runClosedLoopEval(params: {
           }
         }
       } else {
+        recordMockPlants(repo, ch.chapterIndex, prose);
         betaReport = {
           total_score: 80 + (ch.chapterIndex % 6),
           platform_taste: 'qidian',
@@ -572,7 +553,15 @@ async function runClosedLoopEval(params: {
         });
       }
 
+      const finalPlantEvidence = checkPlantEvidence(assembled.promptVariables.plant_tasks ?? [], prose);
+      const finalSignals = reviewContinuity(assembled.promptVariables.continuity_frame, prose);
+      if (mode === 'mock' && finalPlantEvidence.some((entry) => entry.status === 'missing')) {
+        criticPassed = false;
+        finalBlockReason = '伏笔埋设未通过';
+      }
       const nextRecord: EvalCheckpointChapterRecord = {
+        initialPlantEvidence: initialPlantEvidence ?? finalPlantEvidence,
+        finalPlantEvidence,
         sample: {
           chapterIndex: ch.chapterIndex,
           title: ch.title,
@@ -605,7 +594,8 @@ async function runClosedLoopEval(params: {
         antiMotifInjected,
         antiInfoLeakInjected,
         initialCriticScore,
-        initialOocCount,
+        initialOocCount: initialOocIssues.length,
+        initialOocIssues, initialSignals: initialSignals ?? finalSignals, finalSignals,
         initialBlockReason,
         finalBlockReason,
         repairApplied,
@@ -699,8 +689,18 @@ async function main(): Promise<void> {
   const ch1Diagnostics = recallDiagnostics.filter((d) => d.plantedChapterIndex === 1);
   const ch1RecallHits = ch1Diagnostics.filter((d) => d.hit).length;
   const ch1RecallChecks = ch1Diagnostics.length;
-  const checkableRecall = recallDiagnostics.filter((d) => d.seedTermsInPlanted.length > 0);
+  const checkableRecall = recallDiagnostics.filter((d) => d.checkable);
   const checkableRecallHits = checkableRecall.filter((d) => d.hit).length;
+  const sourceInContext = recallDiagnostics.filter((d) => d.sourceInContext).length;
+  const termsInContext = recallDiagnostics.filter((d) => d.allRequiredInContext).length;
+  const plantResults = records.flatMap((r) => (r.finalPlantEvidence ?? []).map((row, i) => ({
+    chapterIndex: r.sample.chapterIndex, initial: r.initialPlantEvidence?.[i], final: row
+  })));
+  const payoffResults = records.flatMap(({ sample }) => checkPlantEvidence(
+    EVAL_FORESHADOWING_SEEDS.filter((seed) => seed.payoffChapters.includes(sample.chapterIndex)), sample.prose
+  ).map((row) => ({ chapterIndex: sample.chapterIndex, ...row })));
+  const plantMatches = plantResults.filter((row) => row.final.status === 'matched').length;
+  const payoffMatches = payoffResults.filter((row) => row.status === 'matched').length;
   const repairDetails = records
     .filter((r) => r.repairApplied)
     .map((r) => ({
@@ -743,6 +743,12 @@ async function main(): Promise<void> {
     .filter((m) => m.suggestedBan)
     .map((m) => `${m.phrase}(${m.chapterCount}ch/${m.totalCount}x)`);
   const allOocIssues = records.flatMap((r) => r.oocIssues);
+  const continuity = {
+    initial: summarizeContinuity(records.flatMap((r) => r.initialOocIssues ?? [])),
+    final: summarizeContinuity(allOocIssues),
+    initialSignals: records.reduce((sum, r) => sum + (r.initialSignals?.length ?? 0), 0),
+    finalSignals: records.reduce((sum, r) => sum + (r.finalSignals?.length ?? 0), 0)
+  };
   const issueBreakdown = summarizeOocIssues(allOocIssues);
   const blockedChapters = records.filter((r) => !r.sample.criticPassed).map((r) => ({
     chapterIndex: r.sample.chapterIndex,
@@ -764,6 +770,7 @@ async function main(): Promise<void> {
       ch1RecallChecks > 0 ? Number((ch1RecallHits / ch1RecallChecks).toFixed(3)) : 0,
     checkableRecallHits,
     checkableRecallChecks: checkableRecall.length,
+    plantResults, plantMatches, payoffResults, payoffMatches, sourceInContext, termsInContext,
     nonEntityMotifCount: nonEntityMotifs.length,
     nonEntityMotifs,
     stickyLoreActivations,
@@ -783,12 +790,15 @@ async function main(): Promise<void> {
     resumeCheckpointStage: budgetTrippedAtChapter ? 'write' : null,
     recallDiagnostics,
     issueBreakdown,
+    continuity,
     blockedChapters,
     oocIssues: allOocIssues,
     chapterEvidence: records.map((r) => ({
       chapterIndex: r.sample.chapterIndex,
       title: r.sample.title,
       proseLength: r.sample.prose.replace(/\s+/g, '').length,
+      initialOocIssues: r.initialOocIssues,
+      initialSignals: r.initialSignals, finalSignals: r.finalSignals,
       seedKeywordMatches: findTermsInText(
         r.sample.prose,
         EVAL_FORESHADOWING_SEEDS.flatMap((s) => s.keywords)
@@ -816,12 +826,17 @@ async function main(): Promise<void> {
     `- 模型：\`${modelLabel}\` · ${mode === 'mock' ? '离线短样本，仅验证链路；字数、评分与费用不代表生成质量。' : '生产 CriticGate 初审与复审；评测保留未通过的终稿继续统计，不等于生产放行。'}`,
     `- 终稿未通过质检：${blockedChapters.map((c) => `第 ${c.chapterIndex} 章：${c.reason}`).join('；') || '无'}`,
     `- OOC / 信息差分项：${issueBreakdown.map((g) => `${g.key} ${g.count} 条（${g.chapters.length} 章）`).join('；') || '无'}`,
+    `- 严重泄密（major/critical）：初稿 ${continuity.initial.blockingLeaks.count} → 终稿 ${continuity.final.blockingLeaks.count} 条，涉及 ${continuity.final.blockingLeaks.chapters.length} 章，其中 ${continuity.final.blockingLeaks.exactQuotes} 条引文可逐字定位。`,
+    `- 终稿轻微信息差 ${continuity.final.minorLeaks.count} 条；人设硬伤 ${continuity.final.blockingOoc.count} 条，一般 OOC ${continuity.final.generalOoc.count} 条。`,
+    `- 本地连贯性疑点：初稿 ${continuity.initialSignals} → 终稿 ${continuity.finalSignals} 条（不计入模型问题率，不单独触发返修）。`,
     `- 断点续跑：${resumedFromChapter >= chapters.length ? `已完成（${resumedFromChapter}/${chapters.length} 直接汇总）` : resumedFromChapter > 0 ? `自第 ${resumedFromChapter + 1} 章恢复` : '从第 1 章启动'}（checkpoint: \`${checkpointPath}\`）`,
     `- 状态抽取：成功 \`${stateExtractOkCount}\` / 回退 \`${stateExtractFallbackCount}\`（mock 模式跳过 LLM 抽取）`,
     `- V9 P1 约束注入：Anti-Motif \`${antiMotifCount}/${records.length}\` 章 · Anti-Info-Leak \`${antiInfoLeakCount}/${records.length}\` 章 · Reranker: \`${rerankLabel}\``,
     `- 自动返修（\`--with-repair=${withRepair}\`）：触发 \`${repairCount}\` 章 · 返修增耗 \`$${totalRepairCostUsd.toFixed(4)}\``,
     `- 非专名母题诊断（排除角色/设定词条）：\`${nonEntityMotifs.length}\` 个${nonEntityMotifs.length > 0 ? `（${nonEntityMotifs.slice(0, 12).join('、')}）` : ''}`,
-    `- 伏笔 RAG 召回（按埋种章）：全部 \`${recallHits}/${recallChecks}\`（${recallChecks ? ((recallHits / recallChecks) * 100).toFixed(1) + '%' : '未到召回章'}）；仅计已落原词可检项 \`${checkableRecallHits}/${checkableRecall.length}\``,
+    `- 伏笔原词核验：埋种章 \`${plantMatches}/${plantResults.length}\`，计划回收章 \`${payoffMatches}/${payoffResults.length}\`。只核验指定原词，不代表剧情已回收。`,
+    `- 独立 Top-5 查询命中来源章：全部 \`${recallHits}/${recallChecks}\`；仅计必现词齐全的可检项 \`${checkableRecallHits}/${checkableRecall.length}\`。`,
+    `- 实际写手 P3：包含来源章切片 \`${sourceInContext}/${recallChecks}\`，其中原词齐全 \`${termsInContext}/${recallChecks}\`（不含 P1 账本及 P2 滚动摘要）。`,
     `- LoreMatcher 跨章 Sticky 续激活：\`${stickyLoreActivations}\` 次；Cooldown 跳过：\`${cooldownSkips}\` 次`,
     `- 章间软预算：已记录 $${cumulativeCost.toFixed(4)} / $${budgetLimitUsd.toFixed(4)}。${budgetTrippedAtChapter ? `第 ${budgetTrippedAtChapter} 章后已暂停；调高 --budget 并用 --resume 继续。` : '已完成。'}单章可超额，未计价请求不在内。`,
     '',
@@ -854,16 +869,24 @@ async function main(): Promise<void> {
     );
   }
 
+  if (plantResults.length) {
+    const describe = (row?: PlantEvidence) => !row ? '—' : row.status === 'missing'
+      ? `缺 ${row.missingTerms.join('、')}` : row.matchedTerms.join('、') || '人工核对';
+    lines.push('', '### 伏笔埋设与回收章原词证据', '',
+      ...plantResults.map((r) => `- 第 ${r.chapterIndex} 章《${r.final.title}》：初稿 ${describe(r.initial)} → 终稿 ${describe(r.final)}`),
+      ...payoffResults.map((r) => `- 第 ${r.chapterIndex} 章《${r.title}》回收章：${describe(r)}`));
+  }
+
   if (recallDiagnostics.length > 0) {
     lines.push(
       '',
       '### 伏笔召回证据表（按埋种章核验，区分「未写原词」vs「排序被压」）',
       '',
-      '| 查询章 | 埋种章 | 伏笔 | 埋种章实际命中词 | Top-5 召回章次 | 埋种章排名 | 判定 |',
-      '| :---: | :---: | :--- | :--- | :--- | :---: | :---: |',
+      '| 查询章 | 埋种章 | 伏笔 | 检索词命中 | 必现词 | Top-5 召回章次 | 来源章排名 | P3 来源章原词 |',
+      '| :---: | :---: | :--- | :--- | :--- | :--- | :---: | :--- |',
       ...recallDiagnostics.map(
         (d) =>
-          `| ${d.queryChapterIndex} | #${d.plantedChapterIndex} | ${d.seedTitle} | ${d.seedTermsInPlanted.join('、') || '（未出现原词）'} | ${d.topHits.map((h) => `#${h.chapterIndex}(${h.score})`).join(' ') || '无'} | ${d.plantedHitRank ?? '—'} | ${d.hit ? 'HIT' : 'MISS'} |`
+          `| ${d.queryChapterIndex} | #${d.plantedChapterIndex} | ${d.seedTitle} | ${d.seedTermsInPlanted.join('、') || '无'} | ${d.checkable ? '齐全' : `缺 ${d.missingRequiredTerms.join('、')}`} | ${d.topHits.map((h) => `#${h.chapterIndex}(${h.score})`).join(' ') || '无'} | ${d.plantedHitRank ?? 'MISS'} | ${d.sourceInContext ? d.requiredTermsInContext.join('、') || '未含原词' : '未送入'} |`
       )
     );
   }

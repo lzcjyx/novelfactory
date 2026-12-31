@@ -220,6 +220,9 @@ export function ArchitectVolumeChapterList(props: ArchitectVolumeChapterListProp
                     value={editChForeshadowing}
                     onChange={(e) => setEditChForeshadowing(e.target.value)}
                   />
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    例如 <code>plant:缺角副牌:[必现:副牌] 借火光辨认</code>。多个原词用顿号分隔，缺任一词将拦截自动通过；不标注则只提醒。
+                  </p>
                   <div className="flex justify-end gap-1.5">
                     <button
                       type="button"

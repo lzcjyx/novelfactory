@@ -233,8 +233,10 @@ export class ChapterPipeline {
         chapterArcMeta: currentArcMeta,
         prevChapterHook,
         prevChapterTailProse: preContext.promptVariables.prev_chapter_tail_prose,
-        featuredCharacterSnapshots:
+        featuredCharacterSnapshots: [
           preContext.promptVariables.p1_character_cards_and_snapshots,
+          preContext.promptVariables.anti_info_leak_directive
+        ].filter(Boolean).join('\n\n'),
         triggeredLoreCompact: [
           preContext.promptVariables.p0_world_rules,
           preContext.promptVariables.p2_triggered_lore

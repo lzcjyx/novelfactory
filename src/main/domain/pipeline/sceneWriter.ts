@@ -60,6 +60,7 @@ export function buildSinglePassWriterPrompt(
       input.promptVariables.dna_hook_protection_directive,
     antiMotifDirective: input.promptVariables.anti_motif_directive,
     antiInfoLeakDirective: input.promptVariables.anti_info_leak_directive,
+    plantTasks: input.promptVariables.plant_tasks,
     p0WorldRules: input.promptVariables.p0_world_rules,
     p2TriggeredLore: input.promptVariables.p2_triggered_lore,
     p1CharacterCardsAndSnapshots:

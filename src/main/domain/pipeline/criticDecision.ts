@@ -1,4 +1,5 @@
 import type { CriticIssue } from '@shared/contracts/pipeline';
+import { continuityGrade } from '@shared/contracts/continuity';
 
 export const DEFAULT_CRITIC_THRESHOLD = 75;
 
@@ -12,10 +13,13 @@ export function decideCriticPass(
 ) {
   const criticalCount = report.issues.filter((i) => i.severity === 'critical').length;
   const majorInfoLeakCount = report.issues.filter(
-    (i) => i.severity === 'major' && i.category === 'info_leak'
+    (i) => i.severity === 'major' && continuityGrade(i) === 'blocking_leak'
   ).length;
   const reasons: string[] = [];
   if (criticalCount) reasons.push(`${criticalCount} 项 critical 硬伤`);
+  if (report.issues.some((i) => i.category === 'foreshadowing' && i.severity === 'critical')) {
+    reasons.push('伏笔埋设未通过');
+  }
   if (majorInfoLeakCount) reasons.push(`${majorInfoLeakCount} 项严重信息差穿帮（major/info_leak）`);
   if (report.total_score < passThreshold) {
     reasons.push(`得分 ${report.total_score} 低于阈值 ${passThreshold}`);

@@ -4,6 +4,10 @@ import type {
   MemoryRetrieverPort
 } from '@main/domain/ports';
 import { CharacterStateService } from '@main/domain/state/characterStateService';
+import { itemsBeforeChapter, visibleInventory } from '@main/domain/state/itemTimeline';
+import { buildContinuityFrame } from './continuity';
+import { buildPlantDirective } from '@main/domain/prompts/plantDirective';
+import { getPlantTasks } from '@shared/utils/plantEvidence';
 import {
   buildStyleAnchor,
   selectDynamicStyleSamples
@@ -232,6 +236,26 @@ export class ContextAssembler {
       });
     }
 
+    const volumes = this.repo.listVolumes(input.bookId);
+    const currentVolume = chapterRecord
+      ? volumes.find((v) => v.id === chapterRecord.volumeId)
+      : volumes[volumes.length - 1];
+    const plannedActions = chapterRecord
+      ? resolveChapterArcMeta(chapterRecord, currentVolume).foreshadowingActions
+      : [];
+    const plantTasks = getPlantTasks(plannedActions);
+    const plantDirective = buildPlantDirective(plantTasks);
+    if (plantDirective) {
+      const tokenCount = countTokens(plantDirective);
+      p0Tokens += tokenCount;
+      baselineUsedTotal += estimateTokenCount(plantDirective);
+      items.push({
+        id: `p0:plant:${input.chapterIndex}`, tier: 'P0', sourceType: 'chapter_mission',
+        label: `本章埋设任务 · ${plantTasks.length} 条`, tokenCount,
+        reason: 'P0必保：来自本章细纲，不作为既有伏笔入账'
+      });
+    }
+
     const chapterMissionText = [
       `第 ${input.chapterIndex} 章：《${chapterTitle}》`,
       chapterOutlineBrief ? `本章细纲：${chapterOutlineBrief}` : null,
@@ -297,9 +321,30 @@ export class ContextAssembler {
     const characterBlocks: string[] = [];
     const snapshotsByCharId = new Map<string, CharacterDynamicState | null>();
     for (const char of featuredCharacters) {
-      const snap = stateService.getCharacterStateBeforeChapter(this.repo, char.id, input.chapterIndex);
-      snapshotsByCharId.set(char.id, snap);
-      const block = formatCharacterBlock(char, snap, nameById);
+      snapshotsByCharId.set(char.id, stateService.getCharacterStateBeforeChapter(this.repo, char.id, input.chapterIndex));
+    }
+    const priorItems = itemsBeforeChapter(this.repo.listUniqueItems?.() ?? [], input.chapterIndex);
+    const continuity = buildContinuityFrame({
+      chapterIndex: input.chapterIndex, previousTail: prevChapterTailProse,
+      namesById: nameById, snapshots: snapshotsByCharId, priorItems
+    });
+    const antiInfoLeakDirective = buildAntiInfoLeakDirective({
+      featuredCharacters, snapshotsByCharId, uniqueItems: priorItems, nameById, continuity
+    });
+    if (antiInfoLeakDirective) {
+      const tokenCount = countTokens(antiInfoLeakDirective);
+      usedTotal += tokenCount;
+      p0Tokens += tokenCount;
+      baselineUsedTotal += estimateTokenCount(antiInfoLeakDirective);
+      items.push({
+        id: `p0:continuity:${input.chapterIndex}`, tier: 'P0', sourceType: 'style_and_rules',
+        label: '认知边界与道具归属', tokenCount, reason: '保留章前事实；前文动作仅供核对'
+      });
+    }
+    for (const char of featuredCharacters) {
+      const snap = snapshotsByCharId.get(char.id) ?? null;
+      const block = formatCharacterBlock(char,
+        snap && { ...snap, inventory: visibleInventory(snap, priorItems) }, nameById);
       const blockTokens = countTokens(block);
       if (usedTotal + blockTokens <= totalBudget) {
         baselineUsedTotal += estimateTokenCount(block);
@@ -333,14 +378,6 @@ export class ContextAssembler {
         });
       }
     }
-
-    const volumes = this.repo.listVolumes(input.bookId);
-    const currentVolume = chapterRecord
-      ? volumes.find((v) => v.id === chapterRecord.volumeId)
-      : volumes[volumes.length - 1];
-    const chapterArcMeta = chapterRecord
-      ? resolveChapterArcMeta(chapterRecord, currentVolume)
-      : null;
 
     if (!prevChapterTailProse && input.chapterIndex > 1) {
       const prevChapter = this.repo.getChapterByIndex(input.chapterIndex - 1);
@@ -382,7 +419,7 @@ export class ContextAssembler {
       }
     }
 
-    const plannedActions = chapterArcMeta?.foreshadowingActions ?? [];
+    const ledgerActions = plannedActions.filter((a) => a.action !== 'plant');
     const activeForeshadowing = this.repo
       .listForeshadowing()
       .filter(
@@ -391,8 +428,8 @@ export class ContextAssembler {
           (f.status === 'open' || f.status === 'hinted')
       )
       .sort((a, b) => {
-        const aPlanned = findMatchingForeshadowingAction(a.title, plannedActions) ? 10 : 0;
-        const bPlanned = findMatchingForeshadowingAction(b.title, plannedActions) ? 10 : 0;
+        const aPlanned = findMatchingForeshadowingAction(a.title, ledgerActions) ? 10 : 0;
+        const bPlanned = findMatchingForeshadowingAction(b.title, ledgerActions) ? 10 : 0;
         const aLinked = parseStringArraySafe(a.relatedCharacterIdsJson).some((id) =>
           featuredIdsSet.has(id)
         )
@@ -416,7 +453,7 @@ export class ContextAssembler {
     const includedForeshadowingIds: string[] = [];
     for (const fs of activeForeshadowing) {
       const gap = input.chapterIndex - fs.lastReferencedChapter;
-      const plannedMatch = findMatchingForeshadowingAction(fs.title, plannedActions);
+      const plannedMatch = findMatchingForeshadowingAction(fs.title, ledgerActions);
       const plannedTag = plannedMatch ? `[本章计划:${plannedMatch.action}] ` : '';
       const line = `- ${plannedTag}[${fs.importance}/${fs.status}] 《${fs.title}》（第${fs.plantedChapterIndex}章埋下，已${gap}章未提及）：${fs.description}${plannedMatch?.note ? `（计划说明：${plannedMatch.note}）` : ''}`;
       const lineTokens = countTokens(line);
@@ -627,13 +664,6 @@ export class ContextAssembler {
       ? buildDnaHookProtectionDirective(styleProfile.narrativeDnaFingerprint)
       : '';
 
-    const antiInfoLeakDirective = buildAntiInfoLeakDirective({
-      featuredCharacters,
-      snapshotsByCharId,
-      uniqueItems: this.repo.listUniqueItems?.() ?? [],
-      nameById
-    });
-
     const recentProseForMotif: Array<{ chapterIndex: number; contentMd: string }> = [];
     const priorForMotif = this.repo.listChaptersBefore(input.chapterIndex, 6);
     for (const ch of priorForMotif) {
@@ -645,6 +675,7 @@ export class ContextAssembler {
     }
     const antiMotifDirective = buildAntiMotifDirective({
       recentChapters: recentProseForMotif,
+      requiredPlantTerms: plantTasks.flatMap((task) => task.requiredTerms),
       characters: allCharacters,
       loreEntries: allLore,
       bannedPhrases: styleAnchor.bannedPhrases
@@ -660,6 +691,8 @@ export class ContextAssembler {
         : {}),
       ...(antiMotifDirective ? { anti_motif_directive: antiMotifDirective } : {}),
       ...(antiInfoLeakDirective ? { anti_info_leak_directive: antiInfoLeakDirective } : {}),
+      ...(continuity.custody.length || continuity.unaware.length ? { continuity_frame: continuity } : {}),
+      ...(plantTasks.length ? { plant_tasks: plantTasks } : {}),
       p0_world_rules: p0WorldRulesCombined || '（暂无额外世界铁律）',
       p1_character_cards_and_snapshots:
         characterBlocks.join('\n\n') || '（本章暂无指定出场角色档案）',

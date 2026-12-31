@@ -14,15 +14,11 @@ function parseBeliefsJson(raw?: string): AsymmetricBelief[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' &&
+        ['unaware', 'knows', 'false_belief'].includes(item.beliefState)))
       .map((item): AsymmetricBelief => ({
         topic: typeof item.topic === 'string' ? item.topic.trim() : '',
-        beliefState:
-          item.beliefState === 'knows' ||
-          item.beliefState === 'unaware' ||
-          item.beliefState === 'false_belief'
-            ? item.beliefState
-            : 'unaware',
+        beliefState: item.beliefState as AsymmetricBelief['beliefState'],
         note: typeof item.note === 'string' ? item.note : ''
       }))
       .filter((b) => b.topic.length > 0);
@@ -87,6 +83,8 @@ function dedupeStrings(items: readonly string[]): string[] {
 export function parseCharacterSnapshot(
   record: CharacterSnapshotRecord
 ): CharacterDynamicState {
+  const asymmetricBeliefs = parseBeliefsJson(record.asymmetricBeliefsJson);
+  const unconfirmed = new Set(asymmetricBeliefs.filter((b) => b.beliefState !== 'knows').map((b) => b.topic));
   return {
     id: record.id,
     characterId: record.characterId,
@@ -96,9 +94,9 @@ export function parseCharacterSnapshot(
     physicalMentalStatus: record.physicalMentalStatus,
     inventory: parseStringArrayJson(record.inventoryJson),
     relationships: parseRelationshipsJson(record.relationshipsJson),
-    knownSecrets: parseStringArrayJson(record.knownSecretsJson),
+    knownSecrets: parseStringArrayJson(record.knownSecretsJson).filter((s) => !unconfirmed.has(s.trim())),
     permanentTraits: parseStringArrayJson(record.permanentTraitsJson ?? '[]'),
-    asymmetricBeliefs: parseBeliefsJson(record.asymmetricBeliefsJson),
+    asymmetricBeliefs,
     isAlive: record.isAlive,
     sourceChapterId: record.sourceChapterId,
     createdAt: record.createdAt
@@ -115,6 +113,8 @@ export interface CharacterSnapshotDiff {
   inventoryAdded: string[];
   inventoryRemoved: string[];
   secretsAdded: string[];
+  traitsAdded: string[];
+  beliefsChanged: AsymmetricBelief[];
   relationshipChanges: Array<{
     targetId: string;
     fromScore: number | null;
@@ -142,6 +142,12 @@ export function diffCharacterSnapshots(
     (item) => !afterInventory.has(item)
   );
   const secretsAdded = after.knownSecrets.filter((secret) => !prevSecrets.has(secret));
+  const traitsAdded = (after.permanentTraits ?? []).filter((t) => !before?.permanentTraits?.includes(t));
+  const prevBeliefs = new Map(before?.asymmetricBeliefs?.map((b) => [b.topic, b]));
+  const beliefsChanged = (after.asymmetricBeliefs ?? []).filter((b) => {
+    const prev = prevBeliefs.get(b.topic);
+    return prev?.beliefState !== b.beliefState || prev.note !== b.note;
+  });
 
   const relationshipChanges: CharacterSnapshotDiff['relationshipChanges'] = [];
   for (const rel of after.relationships) {
@@ -173,7 +179,7 @@ export function diffCharacterSnapshots(
       ? { from: prevStatus, to: after.physicalMentalStatus }
       : undefined;
   const isAliveChanged =
-    before !== null && prevAlive !== after.isAlive
+    prevAlive !== after.isAlive
       ? { from: prevAlive, to: after.isAlive }
       : undefined;
 
@@ -185,6 +191,8 @@ export function diffCharacterSnapshots(
     inventoryAdded.length > 0 ||
     inventoryRemoved.length > 0 ||
     secretsAdded.length > 0 ||
+    traitsAdded.length > 0 ||
+    beliefsChanged.length > 0 ||
     relationshipChanges.length > 0;
 
   return {
@@ -197,6 +205,8 @@ export function diffCharacterSnapshots(
     inventoryAdded,
     inventoryRemoved,
     secretsAdded,
+    traitsAdded,
+    beliefsChanged,
     relationshipChanges
   };
 }
@@ -259,11 +269,6 @@ export function mergeCharacterDelta(
   }
   const nextRelationships = Array.from(relMap.values());
 
-  const nextKnownSecrets = dedupeStrings([
-    ...(baseline?.knownSecrets ?? []),
-    ...(delta.newlyLearnedSecrets ?? [])
-  ]);
-
   const nextPermanentTraits = dedupeStrings([
     ...(baseline?.permanentTraits ?? []),
     ...(delta.permanentTraitsAdd ?? [])
@@ -272,6 +277,13 @@ export function mergeCharacterDelta(
   const beliefMap = new Map<string, AsymmetricBelief>();
   for (const b of baseline?.asymmetricBeliefs ?? []) {
     beliefMap.set(b.topic, { ...b });
+  }
+  // Only an exact topic can supersede an old boundary; explicit state updates below win.
+  for (const topic of dedupeStrings(delta.newlyLearnedSecrets ?? [])) {
+    const prior = beliefMap.get(topic);
+    if (prior && prior.beliefState !== 'knows') {
+      beliefMap.set(topic, { topic, beliefState: 'knows', note: '' });
+    }
   }
   for (const b of delta.asymmetricBeliefs ?? []) {
     if (!b.topic.trim()) continue;
@@ -282,6 +294,10 @@ export function mergeCharacterDelta(
     });
   }
   const nextAsymmetricBeliefs = Array.from(beliefMap.values());
+  const nextKnownSecrets = dedupeStrings([
+    ...(baseline?.knownSecrets ?? []),
+    ...(delta.newlyLearnedSecrets ?? [])
+  ]).filter((topic) => !beliefMap.has(topic) || beliefMap.get(topic)?.beliefState === 'knows');
 
   const nextId = randomUUID();
   const nextRecord: Omit<CharacterSnapshotRecord, 'createdAt'> = {
@@ -310,6 +326,8 @@ export function mergeCharacterDelta(
     inventory: nextInventory,
     relationships: nextRelationships,
     knownSecrets: nextKnownSecrets,
+    permanentTraits: nextPermanentTraits,
+    asymmetricBeliefs: nextAsymmetricBeliefs,
     isAlive: nextIsAlive,
     sourceChapterId,
     createdAt: 0

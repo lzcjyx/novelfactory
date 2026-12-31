@@ -230,6 +230,7 @@ describe('V6 P2: Series, Off-Peak, Gemini Cache, Batch JSONL, .anfskill, OPML/PD
         chapterIndex: 1,
         title: '残灯',
         outlineBrief: '发现旧信',
+        foreshadowingActionsJson: JSON.stringify([{ action: 'plant', title: '缺角副牌', note: '[必现:副牌]' }]),
         beatsJson: '[]',
         activeVersionId: null,
         status: 'planned',
@@ -246,6 +247,7 @@ describe('V6 P2: Series, Off-Peak, Gemini Cache, Batch JSONL, .anfskill, OPML/PD
       expect(job.chapterCount).toBe(1);
       const rawLine = readFileSync(job.jsonlPath, 'utf8').trim();
       expect(JSON.parse(rawLine).key).toBe('ch-1-ch1');
+      expect(JSON.parse(rawLine).request.contents[0].parts[0].text).toContain('正文须逐一写出原词：副牌');
     } finally {
       g.db.close();
       b.db.close();

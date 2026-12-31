@@ -1,5 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { checkPlantEvidence, type PlantEvidence } from '../../src/shared/utils/plantEvidence';
+import type { CriticIssue } from '../../src/shared/contracts/pipeline';
+import { continuityGrade, type ContinuitySignal } from '../../src/shared/contracts/continuity';
 import type {
   BookRepositoryPort,
   LlmBaseRequest,
@@ -14,6 +17,7 @@ import type {
   CharacterSnapshotRecord,
   LoreActivationState,
   LoreEntryRecord,
+  MemoryChunkRecord,
   ModelBinding,
   TokenUsage,
   VolumeRecord
@@ -21,16 +25,40 @@ import type {
 import {
   EVAL_BOOK_FIXTURE,
   EVAL_FORESHADOWING_SEEDS,
+  evalPlantActions,
   type EvalFixtureChapter
 } from './fixture';
 import type { EvalChapterSampleInput } from './metrics';
 
 export interface EvalOocIssueDetail {
+  quoteInProse?: boolean;
   chapterIndex: number;
   category: string;
   severity: string;
   quote: string;
   explanation: string;
+}
+
+export function collectContinuityIssues(issues: readonly CriticIssue[], chapterIndex: number, prose: string) {
+  return issues.filter((i) => continuityGrade(i) !== null).map((i) => ({
+    chapterIndex, category: i.category, severity: i.severity,
+    quoteInProse: Boolean(i.quote.trim()) && prose.includes(i.quote.trim()),
+    quote: i.quote.slice(0, 80), explanation: i.explanation.slice(0, 140)
+  }));
+}
+
+export function summarizeContinuity(issues: readonly EvalOocIssueDetail[]) {
+  const count = (grade: NonNullable<ReturnType<typeof continuityGrade>>) => {
+    const rows = issues.filter((i) => continuityGrade(i) === grade);
+    return {
+      count: rows.length, chapters: [...new Set(rows.map((r) => r.chapterIndex))],
+      exactQuotes: rows.filter((r) => r.quoteInProse).length
+    };
+  };
+  return {
+    blockingLeaks: count('blocking_leak'), minorLeaks: count('minor_leak'),
+    blockingOoc: count('blocking_ooc'), generalOoc: count('general_ooc')
+  };
 }
 
 export function summarizeOocIssues(issues: readonly EvalOocIssueDetail[]) {
@@ -54,6 +82,11 @@ export interface EvalRecallDiagnostic {
   plantedHitRank: number | null;
   seedTermsInCh1: string[];
   seedTermsInPlanted: string[];
+  missingRequiredTerms: string[];
+  checkable: boolean;
+  sourceInContext: boolean;
+  requiredTermsInContext: string[];
+  allRequiredInContext: boolean;
   topHits: Array<{ chapterIndex: number; score: number; reasons: string[] }>;
   ch1HitRank: number | null;
   hit: boolean;
@@ -63,8 +96,13 @@ export interface EvalCheckpointChapterRecord {
   sample: EvalChapterSampleInput;
   summaryShort: string;
   oocIssues: EvalOocIssueDetail[];
+  initialOocIssues?: EvalOocIssueDetail[];
+  initialSignals?: ContinuitySignal[];
+  finalSignals?: ContinuitySignal[];
   ragRetrievedChapters: number[];
   recallDiagnostics?: EvalRecallDiagnostic[];
+  initialPlantEvidence?: PlantEvidence[];
+  finalPlantEvidence?: PlantEvidence[];
   triggeredLoreTitles: string[];
   stickyActiveTitles: string[];
   suppressedLoreIds: string[];
@@ -287,6 +325,7 @@ export function seedEvalBookDatabase(
       chapterIndex: ch.chapterIndex,
       title: ch.title,
       outlineBrief: ch.outlineBrief,
+      foreshadowingActionsJson: JSON.stringify(evalPlantActions(ch.chapterIndex)),
       beatsJson: '[]',
       activeVersionId: null,
       status: 'planned',
@@ -321,11 +360,19 @@ export function seedEvalBookDatabase(
     repo.upsertLoreEntry(lore);
   }
 
+  return { book, volume };
+}
+
+/** Mock-only stand-in for extraction. Real runs use the actual extractor, never the plan. */
+export function recordMockPlants(repo: BookRepositoryPort, chapterIndex: number, prose: string) {
   for (const seed of EVAL_FORESHADOWING_SEEDS) {
+    if (seed.plantedChapterIndex !== chapterIndex) continue;
+    const proof = checkPlantEvidence([seed], prose)[0]!;
+    if (proof.status !== 'matched') continue;
     repo.upsertForeshadowing({
       id: seed.id,
       title: seed.title,
-      description: `第${seed.plantedChapterIndex}章埋下关键物证：${seed.keywords.join(' / ')}`,
+      description: `第${chapterIndex}章物证原词：${proof.matchedTerms.join(' / ')}`,
       importance: 'main_arc',
       plantedChapterIndex: seed.plantedChapterIndex,
       targetResolveVolume: 1,
@@ -335,8 +382,6 @@ export function seedEvalBookDatabase(
       lastReferencedChapter: seed.plantedChapterIndex
     });
   }
-
-  return { book, volume };
 }
 
 export async function replayCompletedChapterIntoDb(
@@ -405,6 +450,9 @@ export async function replayCompletedChapterIntoDb(
   }
 
   // Only fixtures without an index snapshot need to reconstruct their prose chunks.
+  if (retriever && record.stateExtractStatus === 'mock') {
+    recordMockPlants(repo, record.sample.chapterIndex, record.sample.prose);
+  }
   await retriever?.indexTextChunks({
     sourceType: 'chapter_prose',
     sourceId: chId,
@@ -429,6 +477,7 @@ export async function buildRecallDiagnostics(params: {
   retriever: HybridRetriever;
   ch1Prose?: string;
   plantedProseByChapter?: ReadonlyMap<number, string>;
+  contextChunks?: readonly Pick<MemoryChunkRecord, 'chapterIndex' | 'sourceType' | 'chunkText'>[];
   queryChapterIndex: number;
   seeds: typeof EVAL_FORESHADOWING_SEEDS;
 }): Promise<EvalRecallDiagnostic[]> {
@@ -443,6 +492,11 @@ export async function buildRecallDiagnostics(params: {
       params.plantedProseByChapter?.get(targetChapter) ??
       (targetChapter === 1 ? ch1Prose : '');
     const seedTermsInPlanted = findTermsInText(plantedProse, seed.keywords);
+    const proof = checkPlantEvidence([seed], plantedProse)[0]!;
+    const sourceChunks = (params.contextChunks ?? []).filter((chunk) =>
+      chunk.sourceType !== 'lore' && chunk.chapterIndex === targetChapter);
+    const contextText = sourceChunks.map((chunk) => chunk.chunkText).join('\n');
+    const contextProof = checkPlantEvidence([seed], contextText)[0]!;
     const res = await params.retriever.retrieve({
       currentChapterIndex: params.queryChapterIndex,
       queryText: `${seed.title} ${seed.keywords.join(' ')}`,
@@ -454,8 +508,8 @@ export async function buildRecallDiagnostics(params: {
       score: Number(h.score.toFixed(4)),
       reasons: h.reasons
     }));
-    const rankIdx = topHits.findIndex((h) => h.chapterIndex === targetChapter);
-    const ch1Idx = topHits.findIndex((h) => h.chapterIndex === 1);
+    const rankIdx = res.hits.findIndex((h) => h.chunk.sourceType !== 'lore' && h.chunk.chapterIndex === targetChapter);
+    const ch1Idx = res.hits.findIndex((h) => h.chunk.sourceType !== 'lore' && h.chunk.chapterIndex === 1);
     results.push({
       queryChapterIndex: params.queryChapterIndex,
       seedId: seed.id,
@@ -465,6 +519,11 @@ export async function buildRecallDiagnostics(params: {
       plantedHitRank: rankIdx >= 0 ? rankIdx + 1 : null,
       seedTermsInCh1: findTermsInText(ch1Prose, seed.keywords),
       seedTermsInPlanted,
+      missingRequiredTerms: proof.missingTerms,
+      checkable: proof.status === 'matched',
+      sourceInContext: sourceChunks.length > 0,
+      requiredTermsInContext: contextProof.matchedTerms,
+      allRequiredInContext: contextProof.status === 'matched',
       topHits,
       ch1HitRank: ch1Idx >= 0 ? ch1Idx + 1 : null,
       hit: rankIdx >= 0

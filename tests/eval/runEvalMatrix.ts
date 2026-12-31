@@ -6,6 +6,8 @@ import {
 } from '../../src/main/domain/style/narrativeDna';
 import { analyzeStyle, countProseWords } from '../../src/main/domain/style';
 import { decideCriticPass, DEFAULT_CRITIC_THRESHOLD } from '../../src/main/domain/pipeline/criticDecision';
+import { reviewPlants } from '../../src/main/domain/pipeline/plantReview';
+import { getPlantTasks } from '../../src/shared/utils/plantEvidence';
 import {
   buildBetaReaderPrompt,
   buildCriticPrompt,
@@ -20,7 +22,7 @@ import {
   normalizeCriticReportPayload
 } from '../../src/shared/contracts/pipeline';
 import type { ProviderType } from '../../src/shared/types/domain';
-import { EVAL_BOOK_FIXTURE, EVAL_WORD_RANGE } from './fixture';
+import { EVAL_BOOK_FIXTURE, EVAL_WORD_RANGE, evalPlantActions } from './fixture';
 
 interface MatrixVariantRow {
   variant: string;
@@ -118,7 +120,9 @@ async function runRealVariant(params: {
 
   for (const ch of EVAL_BOOK_FIXTURE.chapters) {
     const start = Date.now();
+    const plantTasks = getPlantTasks(evalPlantActions(ch.chapterIndex));
     const writerPrompt = buildProseWriterPrompt({
+      plantTasks,
       povMode: EVAL_BOOK_FIXTURE.book.povMode,
       bannedPhrasesList: mergedBanned.join('、'),
       ...EVAL_WORD_RANGE,
@@ -169,7 +173,12 @@ async function runRealVariant(params: {
     cachedTokens += draft.usage.cachedTokens + critic.usage.cachedTokens;
     costUsd += draft.costUsd + critic.costUsd;
 
-    const decision = decideCriticPass(critic.data, passThreshold);
+    const withPlantReview = () => ({
+      total_score: critic.data.total_score,
+      issues: [...reviewPlants(plantTasks, finalProse).issues, ...critic.data.issues]
+    });
+    const reviewed = withPlantReview();
+    const decision = decideCriticPass(reviewed, passThreshold);
     if (params.withRepair && !decision.passed) {
       repairedChapters += 1;
       console.log(
@@ -185,7 +194,8 @@ async function runRealVariant(params: {
         chapterIndex: ch.chapterIndex,
         chapterTitle: ch.title,
         originalDraft: finalProse,
-        criticIssues: critic.data.issues,
+        plantTasks,
+        criticIssues: reviewed.issues,
         overallRepairPrompt: critic.data.overall_repair_prompt ?? null,
         localRuleWarnings: [],
         worldRulesAndLore: EVAL_BOOK_FIXTURE.book.worldRulesJson,
@@ -231,7 +241,7 @@ async function runRealVariant(params: {
       repairIncrementalCostUsd += deltaCost;
     }
 
-    if (!decideCriticPass(critic.data, passThreshold).passed) blockedChapters.push(ch.chapterIndex);
+    if (!decideCriticPass(withPlantReview(), passThreshold).passed) blockedChapters.push(ch.chapterIndex);
     const betaPrompt = buildBetaReaderPrompt({
       chapterIndex: ch.chapterIndex,
       chapterTitle: ch.title,

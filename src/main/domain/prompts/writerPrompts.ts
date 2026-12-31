@@ -1,5 +1,7 @@
 import type { PovMode } from '@shared/types/domain';
 import type { CriticIssue } from '@shared/contracts/pipeline';
+import type { PlantTask } from '@shared/utils/plantEvidence';
+import { buildPlantDirective, buildPlantRetention, type PlantSegment } from './plantDirective';
 import { formatPovLabel } from './promptFormatters';
 import { renderPromptTemplate, type RenderedPromptPair } from './templateRenderer';
 
@@ -49,6 +51,8 @@ export interface ProseWriterPromptVars {
   dnaHookProtectionDirective?: string;
   antiMotifDirective?: string;
   antiInfoLeakDirective?: string;
+  plantTasks?: readonly PlantTask[];
+  plantSegment?: PlantSegment;
   p0WorldRules: string;
   p2TriggeredLore: string;
   p1CharacterCardsAndSnapshots: string;
@@ -140,6 +144,9 @@ export function buildProseWriterPrompt(
     userPrompt = `${vars.antiInfoLeakDirective.trim()}\n\n${userPrompt}`;
   }
 
+  const plantDirective = buildPlantDirective(vars.plantTasks, vars.plantSegment);
+  if (plantDirective) userPrompt = `${plantDirective}\n\n${userPrompt}`;
+
   if (vars.chapterIndex <= 3) {
     userPrompt = `${buildGoldenThreeDirective(vars.chapterIndex)}\n\n${userPrompt}`;
   }
@@ -160,6 +167,7 @@ export function buildProseWriterPrompt(
 }
 
 export interface BeatExpansionPromptVars {
+  plantTasks?: readonly PlantTask[];
   povMode: PovMode;
   bannedPhrasesList: string;
   styleFewShotSamples?: string;
@@ -194,6 +202,7 @@ export function buildBeatExpansionPrompt(
     vars.characterSnapshots?.trim()
       ? `【出场角色快照与信息边界（事实基准）】\n${vars.characterSnapshots.trim()}`
       : null,
+    buildPlantRetention(vars.plantTasks, vars.currentDraft),
     vars.chapterRoadmap?.trim()
       ? `【全章节拍路线图】\n${vars.chapterRoadmap.trim()}`
       : null,
@@ -225,6 +234,7 @@ export function buildBeatExpansionPrompt(
 }
 
 export interface CriticRepairPromptVars {
+  plantTasks?: readonly PlantTask[];
   povMode: PovMode;
   bannedPhrasesList: string;
   styleFewShotSamples?: string;
@@ -278,6 +288,7 @@ export function buildCriticRepairPrompt(
     `【世界规则与激活设定（事实基准）】\n${vars.worldRulesAndLore}`,
     `【出场角色快照与信息边界（事实基准）】\n${vars.characterSnapshots}`,
     `【本章节拍执行表】\n${vars.beatsFormatted}`,
+    buildPlantDirective(vars.plantTasks),
     `【本地规则警告】\n${localBlock}`,
     `【总编逐条审计意见】\n${issuesBlock}`,
     vars.overallRepairPrompt?.trim()
@@ -304,6 +315,7 @@ export function buildCriticRepairPrompt(
 }
 
 export interface TargetedPatchRepairPromptVars {
+  plantTasks?: readonly PlantTask[];
   povMode: PovMode;
   bannedPhrasesList: string;
   styleFewShotSamples?: string;
@@ -352,6 +364,7 @@ export function buildTargetedPatchRepairPrompt(
       ? `【出场角色快照与信息边界（事实基准）】\n${vars.characterSnapshots.trim()}`
       : null,
     localBlock,
+    buildPlantRetention(vars.plantTasks, vars.targetText),
     `【本处待解决的审计问题】\n${issuesBlock}`,
     vars.overallRepairPrompt?.trim()
       ? `【汇总修补参考（仅作用于本处，不要扩及其他段落）】\n${vars.overallRepairPrompt.trim()}`

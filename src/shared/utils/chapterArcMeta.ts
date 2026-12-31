@@ -155,6 +155,7 @@ export function computeUnfulfilledForeshadowingActions(
   const pending: ChapterForeshadowingAction[] = [];
   for (const act of actions) {
     const matched = ledger.find((entry) => {
+      if (act.action === 'plant' && entry.plantedChapterIndex !== chapterIndex) return false;
       const normEntry = normalizeTitle(entry.title);
       const normAct = normalizeTitle(act.title);
       if (!normEntry || !normAct) return false;

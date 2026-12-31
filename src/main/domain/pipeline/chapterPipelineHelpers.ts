@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BookRepositoryPort, ClockPort } from '@main/domain/ports';
 import type { ContextAssemblyResult } from '@main/domain/memory/contextAssembler';
-import { buildReviewFacts } from '@main/domain/memory/contextFormatters';
+import { buildReviewFacts, criticPreviousContext } from '@main/domain/memory/contextFormatters';
 import type {
   PipelineStreamEvent,
   SceneBeat
@@ -304,8 +304,10 @@ export async function runCriticStageLoop(
       draftProse: activeVersion.contentMd,
       beats,
       worldAndLoreFacts: facts.worldRulesAndLore,
+      plantTasks: facts.plantTasks,
+      continuity: assembled.promptVariables.continuity_frame,
       characterSnapshotsFacts: facts.characterSnapshots,
-      prevChapterTailSummary: prevTailSummary,
+      prevChapterTailSummary: criticPreviousContext(assembled, prevTailSummary),
       povCharacterName: params.povCharacterName,
       nonPovCharacterNames: params.nonPovCharacterNames,
       customBannedPhrases: params.customBannedPhrases,

@@ -425,6 +425,9 @@ export function planTargetedRepair(params: {
   let locatedIssueCount = 0;
 
   for (const issue of params.issues) {
+    if (issue.category === 'foreshadowing' && issue.severity === 'critical' && !issue.quote.trim()) {
+      return { mode: 'full_rewrite', reason: '缺少伏笔必现原词，原稿中没有唯一可定位的关联段落' };
+    }
     if (
       GLOBAL_INSTRUCTION_RE.test(issue.explanation) ||
       GLOBAL_INSTRUCTION_RE.test(issue.fix_instruction)
