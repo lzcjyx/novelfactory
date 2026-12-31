@@ -660,7 +660,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           eventLogs: [
             ...state.eventLogs.slice(-119),
             pushLog(
-              `质检结果（第${evt.chapterIndex}章 #${evt.attempt}）：${evt.totalScore}分 · ${evt.passed ? '通过' : '未通过'}（严重硬伤 ${evt.criticalCount}）`,
+              `质检结果（第${evt.chapterIndex}章 #${evt.attempt}）：${evt.totalScore}分 · ${evt.passed ? '通过' : '未通过'}${evt.blockReason ? `：${evt.blockReason}` : ''}`,
               evt.chapterIndex,
               'critic'
             )

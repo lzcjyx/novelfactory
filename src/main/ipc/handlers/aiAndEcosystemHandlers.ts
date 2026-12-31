@@ -62,6 +62,11 @@ import {
   WorkshopCreateOutlineProposalInputSchema
 } from '@shared/contracts/pipeline';
 import type { IpcHandlerContext } from './handlerContext';
+import { LocalMirrorInputSchema, LocalMirrorStatusSchema } from '@shared/contracts/localMirror';
+import {
+  AdoptPromptTrialSchema, PreparePromptTrialSchema, PromptTrialPreviewSchema,
+  PromptTrialRefSchema, PromptTrialResultSchema, RunPromptTrialSchema
+} from '@shared/contracts/promptTrial';
 
 export function registerAiAndEcosystemHandlers(ctx: IpcHandlerContext): void {
   const { services, handleSafe, requireWorkspace, requireGlobalRepo, requireModelRouter } = ctx;
@@ -199,6 +204,24 @@ export function registerAiAndEcosystemHandlers(ctx: IpcHandlerContext): void {
     const input = AddBannedPhraseInputSchema.parse(payload);
     return requireWorkspace().addBannedPhrase(input.bookId, input.phrase);
   });
+  handleSafe(IPC_CHANNELS.PROMPT_TRIAL_PREPARE, async (payload) => {
+    const input = PreparePromptTrialSchema.parse(payload);
+    const wm = requireWorkspace();
+    return PromptTrialPreviewSchema.parse(await wm.promptTrials.prepare(wm.ensureOpened(input.bookId), input));
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_TRIAL_RUN, async (payload) => {
+    const input = RunPromptTrialSchema.parse(payload);
+    const wm = requireWorkspace();
+    return PromptTrialResultSchema.parse(await wm.promptTrials.run(wm.ensureOpened(input.bookId), input));
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_TRIAL_CANCEL, (payload) => {
+    requireWorkspace().promptTrials.cancel(PromptTrialRefSchema.parse(payload));
+  });
+  handleSafe(IPC_CHANNELS.PROMPT_TRIAL_ADOPT, (payload) => {
+    const input = AdoptPromptTrialSchema.parse(payload);
+    const wm = requireWorkspace();
+    return wm.promptTrials.adopt(wm.ensureOpened(input.bookId), input);
+  });
   handleSafe(IPC_CHANNELS.PROMPT_LIST, (payload) => {
     const input = ListPromptTemplatesInputSchema.parse(payload);
     return requireWorkspace().listPromptTemplates(input?.bookId ?? null);
@@ -285,6 +308,29 @@ export function registerAiAndEcosystemHandlers(ctx: IpcHandlerContext): void {
   handleSafe(IPC_CHANNELS.BOOK_EXPORT_GIT_MIRROR, (payload) => {
     const input = ExportGitMirrorInputSchema.parse(payload);
     return requireWorkspace().exportGitMirror(input.bookId);
+  });
+  handleSafe(IPC_CHANNELS.BOOK_LOCAL_MIRROR, async (payload) => {
+    const { bookId, action } = LocalMirrorInputSchema.parse(payload);
+    const wm = requireWorkspace();
+    const source = wm.ensureOpened(bookId);
+    const mirror = wm.localMirror;
+    if (action === 'bind') {
+      if (!services.selectFolder) throw new Error('当前环境无法打开目录选择器。');
+      const title = source.repo.getBook(bookId)?.title;
+      const pick = await services.selectFolder({ title: `为《${title}》选择父目录（将新建明文镜像）` });
+      if (!pick.canceled && pick.path) {
+        if (wm.ensureOpened(bookId) !== source) throw new Error('书籍已重新打开，请重新选择目录。');
+        await mirror.bind(source, pick.path);
+      }
+    } else if (action === 'unbind') {
+      mirror.unbind(bookId);
+    } else if (action === 'sync') {
+      await mirror.sync(bookId);
+    } else if (action === 'reveal') {
+      if (!services.revealPath) throw new Error('当前环境无法打开镜像目录。');
+      await services.revealPath(mirror.revealDirectory(bookId));
+    }
+    return LocalMirrorStatusSchema.parse(mirror.status(bookId));
   });
   handleSafe(IPC_CHANNELS.WORKSHOP_CHAT_SEND, (payload) => {
     const input = WorkshopChatSendInputSchema.parse(payload);

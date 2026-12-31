@@ -1,3 +1,4 @@
+import { ModelBindingSchema } from '@shared/contracts/ai';
 import type {
   AgentRole,
   AgentRouteConfig,
@@ -28,11 +29,13 @@ export interface RouteRow {
   primary_temperature: number | null;
   primary_max_output_tokens: number | null;
   primary_thinking_json: string;
+  primary_options_json: string;
   fallback_provider_id: string | null;
   fallback_model: string | null;
   fallback_temperature: number | null;
   fallback_max_output_tokens: number | null;
   fallback_thinking_json: string;
+  fallback_options_json: string;
   updated_at: number;
 }
 
@@ -102,6 +105,17 @@ export function mapProviderMeta(row: ProviderRow): ProviderProfileMeta {
   };
 }
 
+const routeOptions = ModelBindingSchema.pick({ samplingOptions: true, cacheControl: true });
+
+export function encodeRouteOptions(binding?: ModelBinding): string {
+  return JSON.stringify(routeOptions.parse(binding ?? {}));
+}
+
+function decodeRouteOptions(raw: string) {
+  const parsed = routeOptions.safeParse(parseJsonSafe(raw, {}));
+  return parsed.success ? parsed.data : {};
+}
+
 export function mapRouteRow(row: RouteRow): AgentRouteConfig {
   const primaryThinking = parseJsonSafe<ThinkingOptions>(
     row.primary_thinking_json,
@@ -110,6 +124,7 @@ export function mapRouteRow(row: RouteRow): AgentRouteConfig {
   const primary: ModelBinding = {
     providerId: row.primary_provider_id,
     model: row.primary_model,
+    ...decodeRouteOptions(row.primary_options_json),
     ...(row.primary_temperature !== null
       ? { temperature: row.primary_temperature }
       : {}),
@@ -130,6 +145,7 @@ export function mapRouteRow(row: RouteRow): AgentRouteConfig {
     fallback = {
       providerId: row.fallback_provider_id,
       model: row.fallback_model,
+      ...decodeRouteOptions(row.fallback_options_json),
       ...(row.fallback_temperature !== null
         ? { temperature: row.fallback_temperature }
         : {}),

@@ -5,6 +5,7 @@ import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
 import { getApi } from '@renderer/lib/ipc';
 import { copyTextToClipboard } from '@renderer/lib/pathUtils';
 import { BookBackupsPanel } from './BookBackupsPanel';
+import { LocalMirrorPanel } from './LocalMirrorPanel';
 import { SectionHeading } from './factoryShared';
 
 export function LocalStoragePanel() {
@@ -164,6 +165,7 @@ export function LocalStoragePanel() {
           )}
         </div>
 
+        {activeBookId && <LocalMirrorPanel key={activeBookId} bookId={activeBookId} />}
         <BookBackupsPanel />
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t px-3.5 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>

@@ -27,6 +27,8 @@ export const IPC_CHANNELS = {
   BOOK_UPDATE: 'book:update',
   BOOK_EXPORT_MANUSCRIPT: 'book:exportManuscript',
   BOOK_EXPORT_GIT_MIRROR: 'book:exportGitMirror',
+  BOOK_LOCAL_MIRROR: 'book:localMirror',
+  BOOK_LOCAL_MIRROR_STATUS: 'book:localMirrorStatus',
   BOOK_EXPORT_ARCHIVE: 'book:exportArchive',
   BOOK_IMPORT_ARCHIVE: 'book:importArchive',
   BOOK_LIST_BACKUPS: 'book:listBackups',
@@ -62,6 +64,10 @@ export const IPC_CHANNELS = {
   PROMPT_APPLY_PRESET: 'prompt:applyPreset',
   PROMPT_LIST_HISTORY: 'prompt:listHistory',
   PROMPT_ROLLBACK: 'prompt:rollback',
+  PROMPT_TRIAL_PREPARE: 'prompt:prepareTrial',
+  PROMPT_TRIAL_RUN: 'prompt:runTrial',
+  PROMPT_TRIAL_CANCEL: 'prompt:cancelTrial',
+  PROMPT_TRIAL_ADOPT: 'prompt:adoptTrial',
 
   // Architect & approval gates
   ARCHITECT_GENERATE_BLUEPRINT: 'architect:generateBlueprint',

@@ -225,5 +225,15 @@ export const GLOBAL_MIGRATIONS: readonly SqliteMigration[] = [
         CREATE INDEX idx_batch_jobs_book ON batch_jobs(book_id, created_at DESC);
       `);
     }
+  },
+  {
+    version: 5,
+    name: '005_route_sampling_and_cache_options',
+    up(db) {
+      db.exec(`
+        ALTER TABLE model_routing_presets ADD COLUMN primary_options_json TEXT NOT NULL DEFAULT '{}';
+        ALTER TABLE model_routing_presets ADD COLUMN fallback_options_json TEXT NOT NULL DEFAULT '{}';
+      `);
+    }
   }
 ];

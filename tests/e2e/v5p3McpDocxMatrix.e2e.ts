@@ -91,12 +91,7 @@ test.describe('V5 P3: MCP Server, DOCX/Git Mirror Export, Matrix Grid & Graph Co
 
       // Architect -> Volume Pacing Matrix Grid
       await window.getByTestId('nav-architect').click();
-      await window.getByTestId('pacing-matrix-grid').scrollIntoViewIfNeeded().catch(() => undefined);
-      // Try switching to pacing tab if architect has one
-      const pacingBtn = window.getByRole('button', { name: /节奏/ }).first();
-      if (await pacingBtn.isVisible().catch(() => false)) {
-        await pacingBtn.click();
-      }
+      await window.getByTestId('volume-tab-pacing').click();
       await expect(window.getByTestId('pacing-matrix-grid')).toBeVisible({ timeout: 8000 });
 
       // Codex -> Relationship graph layout toggle

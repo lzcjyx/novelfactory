@@ -256,6 +256,12 @@ export function FactoryView() {
       fallbackMaxTokens = fbMaxRes.value;
     }
     const primaryThinking = modeToThinking(draft.primaryThinkingMode, draft.primaryThinking);
+    // Preserve advanced options when editing the same model, but never copy them to a new endpoint.
+    const saved = routes.find((r) => r.role === role);
+    const extras = (binding: AgentRouteConfig['primary'] | undefined, provider: string, model: string) =>
+      binding && binding.providerId === provider && binding.model === model.trim()
+        ? { samplingOptions: binding.samplingOptions, cacheControl: binding.cacheControl }
+        : {};
     return {
       ok: true,
       route: {
@@ -263,6 +269,7 @@ export function FactoryView() {
         primary: {
           providerId: draft.primaryProviderId,
           model: draft.primaryModel.trim(),
+          ...extras(saved?.primary, draft.primaryProviderId, draft.primaryModel),
           ...(draft.primaryTemperature !== undefined ? { temperature: draft.primaryTemperature } : {}),
           ...(primaryMaxRes.value !== undefined ? { maxOutputTokens: primaryMaxRes.value } : {}),
           ...(primaryThinking ? { thinking: primaryThinking } : {})
@@ -272,6 +279,7 @@ export function FactoryView() {
               fallback: {
                 providerId: draft.fallbackProviderId,
                 model: draft.fallbackModel.trim(),
+                ...extras(saved?.fallback, draft.fallbackProviderId, draft.fallbackModel),
                 ...(draft.fallbackTemperature !== undefined ? { temperature: draft.fallbackTemperature } : {}),
                 ...(fallbackMaxTokens !== undefined ? { maxOutputTokens: fallbackMaxTokens } : {}),
                 ...(draft.fallbackThinking ? { thinking: draft.fallbackThinking } : {})
@@ -566,7 +574,7 @@ export function FactoryView() {
         onSaveRuntimeSettings={() => void handleSaveRuntimeSettings()}
       />
 
-      <PromptLibraryPanel />
+      <PromptLibraryPanel key={bookState?.book.id ?? 'global'} inputBudgetTokens={inputBudgetTokens} />
       <McpServerPanel />
       <EcoSyncAndCostPanel />
       <BudgetPricingPanel />

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Replace, Search } from 'lucide-react';
 import type { CrossChapterSearchResult, SearchMatchField } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
@@ -30,7 +30,6 @@ export function CommandPaletteReplacePane({ onClose }: CommandPaletteReplacePane
   const refreshActiveBook = useWorkspaceStore((s) => s.refreshActiveBook);
   const refreshChapterDetail = useWorkspaceStore((s) => s.refreshChapterDetail);
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [replaceWith, setReplaceWith] = useState('');
   const [matchCase, setMatchCase] = useState(true);
@@ -44,11 +43,6 @@ export function CommandPaletteReplacePane({ onClose }: CommandPaletteReplacePane
   const [lastReplaceSummary, setLastReplaceSummary] = useState<string | null>(null);
   const [pendingVectorChapterIds, setPendingVectorChapterIds] = useState<string[]>([]);
   const [isReindexingVectors, setIsReindexingVectors] = useState(false);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => searchInputRef.current?.focus(), 20);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   useEffect(() => {
     setSearchResult(null);
@@ -207,7 +201,7 @@ export function CommandPaletteReplacePane({ onClose }: CommandPaletteReplacePane
               查找原词（精确字面匹配）
             </label>
             <input
-              ref={searchInputRef}
+              autoFocus
               value={findQuery}
               onChange={(e) => {
                 setFindQuery(e.target.value);

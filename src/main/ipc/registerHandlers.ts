@@ -13,6 +13,23 @@ import { registerAiAndEcosystemHandlers } from './handlers/aiAndEcosystemHandler
 
 export type { IpcServices };
 
+// These successful mutations change exported data without going through syncBookIndex.
+// Reads, streamed text and WebDAV operations never start a local write.
+const MIRROR_MUTATIONS = new Set<string>([
+  IPC_CHANNELS.ARCHITECT_GENERATE_BLUEPRINT, IPC_CHANNELS.ARCHITECT_UPDATE_MASTER_OUTLINE,
+  IPC_CHANNELS.ARCHITECT_APPROVE_MASTER_OUTLINE, IPC_CHANNELS.ARCHITECT_CREATE_VOLUME,
+  IPC_CHANNELS.ARCHITECT_GENERATE_VOLUME_CHAPTERS, IPC_CHANNELS.ARCHITECT_COMMIT_VOLUME_CHAPTERS,
+  IPC_CHANNELS.ARCHITECT_UPDATE_VOLUME, IPC_CHANNELS.ARCHITECT_APPROVE_VOLUME,
+  IPC_CHANNELS.ARCHITECT_CREATE_CHAPTER, IPC_CHANNELS.ARCHITECT_UPDATE_CHAPTER_OUTLINE,
+  IPC_CHANNELS.CHAPTER_SWAP_ORDER, IPC_CHANNELS.CHAPTER_ADOPT_SWIPE, IPC_CHANNELS.REPLAN_RESOLVE,
+  IPC_CHANNELS.CHARACTER_UPSERT, IPC_CHANNELS.CHARACTER_PROMOTE_DRAFT, IPC_CHANNELS.CHARACTER_DELETE_DRAFT,
+  IPC_CHANNELS.CHARACTER_IMPORT_V2_JSON, IPC_CHANNELS.CHARACTER_IMPORT_V2_PNG,
+  IPC_CHANNELS.CHARACTER_IMPORT_V3_JSON, IPC_CHANNELS.CHARACTER_IMPORT_CHARX,
+  IPC_CHANNELS.LORE_UPSERT, IPC_CHANNELS.LORE_CANDIDATE_REVIEW, IPC_CHANNELS.LORE_CANDIDATE_BATCH_REVIEW,
+  IPC_CHANNELS.ITEM_UPSERT, IPC_CHANNELS.ITEM_DELETE, IPC_CHANNELS.FORESHADOWING_UPSERT,
+  IPC_CHANNELS.BATCH_JOB_IMPORT_RESULT
+]);
+
 export function createVectorIndexProgressBroadcaster(
   getTargets: () => readonly WebContents[]
 ): (event: VectorIndexRebuildProgressEvent) => void {
@@ -77,7 +94,12 @@ export function registerIpcHandlers(services: IpcServices): void {
     ipcMain.removeHandler(channel);
     ipcMain.handle(channel, async (_event, payload: unknown) => {
       try {
-        return await handler(payload);
+        const result = await handler(payload);
+        if (MIRROR_MUTATIONS.has(channel) && payload && typeof payload === 'object' &&
+            'bookId' in payload && typeof payload.bookId === 'string') {
+          services.workspaceManager?.localMirror?.notify(payload.bookId);
+        }
+        return result;
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
         const safeMessage = redactSecrets(raw, getSecrets());

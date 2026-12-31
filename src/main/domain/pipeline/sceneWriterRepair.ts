@@ -1,3 +1,4 @@
+import { buildReviewFacts } from '@main/domain/memory/contextFormatters';
 import {
   buildCriticRepairPrompt,
   buildTargetedPatchRepairPrompt,
@@ -52,12 +53,6 @@ export async function repairDraftImpl(
     input.wordToleranceRatio,
     minChapterWords
   );
-  const worldRulesAndLore = [
-    input.promptVariables.p0_world_rules,
-    input.promptVariables.p2_triggered_lore
-  ]
-    .filter(Boolean)
-    .join('\n\n');
 
   let accruedReasoning = '';
   let accruedUsage = emptyUsage();
@@ -123,8 +118,7 @@ export async function repairDraftImpl(
         issues: hunk.issues,
         overallRepairPrompt: input.overallRepairPrompt,
         localRuleWarnings: input.localRuleWarnings,
-        worldRulesAndLore: input.promptVariables.p2_triggered_lore,
-        characterSnapshots: input.promptVariables.p1_character_cards_and_snapshots,
+        ...buildReviewFacts(input.promptVariables, false),
         humanFeedback: input.humanFeedback
       });
 
@@ -327,8 +321,7 @@ export async function repairDraftImpl(
     criticIssues: input.criticIssues,
     overallRepairPrompt: input.overallRepairPrompt,
     localRuleWarnings: input.localRuleWarnings,
-    worldRulesAndLore,
-    characterSnapshots: input.promptVariables.p1_character_cards_and_snapshots,
+    ...buildReviewFacts(input.promptVariables),
     beatsFormatted: formatSceneBeats(input.beats),
     humanFeedback: input.humanFeedback
   });

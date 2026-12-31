@@ -13,7 +13,7 @@ export function CodexView() {
   const setShowBookModal = useAppStore((s) => s.setShowBookModal);
   const tab = useAppStore((s) => s.codexSubTab);
   const setTab = useAppStore((s) => s.setCodexSubTab);
-  const hasBook = useWorkspaceStore((s) => Boolean(s.bookState));
+  const bookId = useWorkspaceStore((s) => s.bookState?.book.id);
   const charCount = useWorkspaceStore((s) => s.bookState?.characters.length ?? 0);
   const draftCharCount = useWorkspaceStore(
     (s) => s.bookState?.characters.filter((c) => c.isDraft).length ?? 0
@@ -25,7 +25,7 @@ export function CodexView() {
   const styleSampleCount = useWorkspaceStore((s) => s.bookState?.styleSamples.length ?? 0);
   const foreshadowCount = useWorkspaceStore((s) => s.bookState?.foreshadowing.length ?? 0);
 
-  if (!hasBook) {
+  if (!bookId) {
     return (
       <div className="flex h-full items-center justify-center p-10">
         <div className="max-w-sm space-y-3 text-center">
@@ -141,7 +141,7 @@ export function CodexView() {
         {tab === 'lore' && <LorebookTab />}
         {tab === 'styles' && <StyleSamplesTab />}
         {tab === 'ledger' && <LedgerTab />}
-        {tab === 'graph' && <RelationshipGraphTab />}
+        {tab === 'graph' && <RelationshipGraphTab key={bookId} />}
         {tab === 'audit' && <ConsistencyAuditTab onNavigateTab={setTab} />}
         {tab === 'series' && <SeriesUniverseTab />}
       </div>

@@ -77,6 +77,8 @@ import {
 } from './workspace/seriesService';
 import { exportVolumeBatchJsonlImpl, importBatchResultJsonlImpl } from './workspace/batchJobService';
 import { OffPeakAutoRunner } from './workspace/offPeakAutoRunner';
+import { LocalMirrorService } from './workspace/localMirrorService';
+import { PromptTrialService } from './workspace/promptTrialService';
 import { exportAnfSkillPackImpl, importAnfSkillPackImpl } from './workspace/anfSkillPackService';
 import {
   WebDavAutoSyncScheduler, downloadBytesFromWebDavImpl, getWebDavConfigImpl, listWebDavRemoteFilesImpl,
@@ -127,8 +129,12 @@ export class BookWorkspaceManager {
   private readonly mcpServer: LocalMcpServer;
   private readonly offPeakAutoRunner: OffPeakAutoRunner;
   private readonly webdavAutoSync: WebDavAutoSyncScheduler;
+  readonly localMirror: LocalMirrorService;
+  readonly promptTrials: PromptTrialService;
 
   constructor(private readonly deps: BookWorkspaceManagerDeps) {
+    this.localMirror = new LocalMirrorService(deps.globalRepo, deps.onLocalMirrorStatus);
+    this.promptTrials = new PromptTrialService(deps.globalRepo, deps.modelRouter);
     this.clock = deps.clock ?? { nowMs: () => Date.now() };
     this.mcpServer = new LocalMcpServer({
       getBookId: () => {
@@ -270,6 +276,8 @@ export class BookWorkspaceManager {
   }
   syncBookIndex(bookId: string): void {
     syncBookIndexImpl(this.opened, this.deps.globalRepo, this.clock, bookId);
+    // Includes committed manual edits, version changes, rollback and chapter_committed.
+    this.localMirror.notify(bookId);
   }
 
   // Characters & cards (CCv2 / CCv3 / CharX / avatar / traits & beliefs)
@@ -618,7 +626,9 @@ export class BookWorkspaceManager {
   linkBookToSeries(input: { seriesId: string; bookId: string; readingOrder?: number; roleLabel?: string }) { return linkBookToSeriesImpl(this.deps.globalRepo, input); }
   unlinkBookFromSeries(seriesId: string, bookId: string) { return unlinkBookFromSeriesImpl(this.deps.globalRepo, seriesId, bookId); }
   syncEntitiesBetweenBooks(input: { sourceBookId: string; targetBookId: string; characterIds?: string[]; loreIds?: string[] }) {
-    return syncEntitiesBetweenBooksImpl({ sourceCtx: this.ensureOpened(input.sourceBookId), targetCtx: this.ensureOpened(input.targetBookId), characterIds: input.characterIds, loreIds: input.loreIds });
+    const result = syncEntitiesBetweenBooksImpl({ sourceCtx: this.ensureOpened(input.sourceBookId), targetCtx: this.ensureOpened(input.targetBookId), characterIds: input.characterIds, loreIds: input.loreIds });
+    this.localMirror.notify(input.targetBookId);
+    return result;
   }
   getOffPeakStatus() { return evaluateDeepSeekOffPeakWindow(this.clock.nowMs()); }
   getOffPeakSchedule() { return this.offPeakAutoRunner.getStatus(); }
@@ -713,6 +723,8 @@ export class BookWorkspaceManager {
   }
 
   closeAll(): void {
+    this.promptTrials.dispose();
+    this.localMirror.dispose();
     this.offPeakAutoRunner.dispose();
     this.webdavAutoSync.dispose();
     void this.mcpServer.stop();
@@ -772,6 +784,7 @@ export class BookWorkspaceManager {
     };
     cleanupStaleBackupTempFiles(getBookBackupsDir(dbPath), this.clock.nowMs());
     this.opened.set(bookId, ctx);
+    this.localMirror.onOpen(ctx);
     return ctx;
   }
 }

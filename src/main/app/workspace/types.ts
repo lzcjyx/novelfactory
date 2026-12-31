@@ -8,6 +8,7 @@ import type {
   VectorIndexRebuildProgressEvent
 } from '@shared/types/domain';
 import type { PipelineStreamEvent } from '@shared/contracts/pipeline';
+import type { LocalMirrorStatus } from '@shared/contracts/localMirror';
 import type { BookGateService } from '../bookGateService';
 import type { PipelineRunner } from '../pipelineRunner';
 import { PipelineStateError } from '../pipelineErrors';
@@ -33,6 +34,7 @@ export interface BookWorkspaceManagerDeps {
   modelRouter: ModelRouter;
   clock?: ClockPort;
   onPipelineEvent?: (event: PipelineStreamEvent) => void;
+  onLocalMirrorStatus?: (status: LocalMirrorStatus) => void;
   onVectorIndexProgress?: (event: VectorIndexRebuildProgressEvent) => void;
 }
 

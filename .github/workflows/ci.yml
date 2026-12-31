@@ -47,13 +47,31 @@ jobs:
       - name: Build production bundles
         run: npm run build
 
-      - name: Run core Electron E2E smoke tests
-        run: npx playwright test tests/e2e/workbenchCore.e2e.ts tests/e2e/v4p2WaveAndStructuralReplan.e2e.ts
+      - name: Run core editor, planning, export, timeline, audit and Batch regressions
+        if: github.event_name == 'pull_request'
+        run: >-
+          npm run test:e2e --
+          tests/e2e/workbenchCore.e2e.ts
+          tests/e2e/p2BackupPaletteExport.e2e.ts
+          tests/e2e/v4p2WaveAndStructuralReplan.e2e.ts
+          tests/e2e/v6p1CodeMirrorAndWorkshop.e2e.ts
+          tests/e2e/v6p2SeriesGraphEcoExport.e2e.ts
+          tests/e2e/v8p1Closures.e2e.ts
+          tests/e2e/v9p0Closures.e2e.ts
+          tests/e2e/v9p1CacheToggle.e2e.ts
+          tests/e2e/v9p2LocalMirror.e2e.ts
+          tests/e2e/v9p2PromptTrial.e2e.ts
+
+      - name: Run full Electron E2E suite on main
+        if: github.event_name == 'push'
+        run: npm run test:e2e
 
       - name: Upload E2E screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-artifacts-windows
-          path: out/e2e-artifacts
+          path: |
+            out/e2e-artifacts
+            test-results/**/error-context.md
           if-no-files-found: ignore

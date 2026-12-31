@@ -1,5 +1,6 @@
 import type { LlmClientPort, PromptTemplateResolverPort } from '@main/domain/ports';
 import { buildBeatExpansionPrompt } from '@main/domain/prompts';
+import { buildReviewFacts } from '@main/domain/memory/contextFormatters';
 import { analyzeStyle, countProseWords } from '@main/domain/style/styleGuard';
 import type { BookRecord, ChapterRecord } from '@shared/types/domain';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
@@ -238,9 +239,7 @@ export async function expandSingleSegment(
     prevContextTail: params.prevContextTail,
     nextContextHead: params.nextContextHead,
     chapterRoadmap: params.chapterRoadmap,
-    worldRulesAndLore: params.input.promptVariables.p2_triggered_lore,
-    characterSnapshots:
-      params.input.promptVariables.p1_character_cards_and_snapshots,
+    ...buildReviewFacts(params.input.promptVariables, false),
     humanFeedback: params.input.humanFeedback
   });
 

@@ -373,7 +373,9 @@ function pickStructuredJson(
   return 'OK';
 }
 
-export async function startMockOpenAiServer(): Promise<{
+export async function startMockOpenAiServer(
+  respond?: (prompt: string, streaming: boolean) => string | undefined | Promise<string | undefined>
+): Promise<{
   url: string;
   receivedPrompts: string[];
   receivedBodies: Array<Record<string, unknown>>;
@@ -427,6 +429,7 @@ export async function startMockOpenAiServer(): Promise<{
     receivedPrompts.push(combinedPrompt);
     receivedBodies.push(body as unknown as Record<string, unknown>);
     const model = body.model ?? 'mock-deepseek';
+    const customResponse = await respond?.(combinedPrompt, Boolean(body.stream));
 
     if (body.stream) {
       res.writeHead(200, {
@@ -463,7 +466,7 @@ export async function startMockOpenAiServer(): Promise<{
         choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: reasoning }, finish_reason: null }]
       });
 
-      for (const delta of chunks) {
+      for (const delta of customResponse === undefined ? chunks : [customResponse]) {
         sendChunk({
           id: 'chatcmpl-mock-1',
           object: 'chat.completion.chunk',
@@ -486,7 +489,7 @@ export async function startMockOpenAiServer(): Promise<{
       return;
     }
 
-    const content = pickStructuredJson(combinedPrompt, mockState);
+    const content = customResponse ?? pickStructuredJson(combinedPrompt, mockState);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(
       JSON.stringify({

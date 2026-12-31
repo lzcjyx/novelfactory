@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BookRepositoryPort, ClockPort } from '@main/domain/ports';
 import type { ContextAssemblyResult } from '@main/domain/memory/contextAssembler';
+import { buildReviewFacts } from '@main/domain/memory/contextFormatters';
 import type {
   PipelineStreamEvent,
   SceneBeat
@@ -285,12 +286,7 @@ export async function runCriticStageLoop(
     ? `第${prevChapter.chapterIndex}章摘要：${prevChapter.summaryShort}`
     : assembled.promptVariables.prev_chapter_tail_prose;
 
-  const worldAndLoreFacts = [
-    assembled.promptVariables.p0_world_rules,
-    assembled.promptVariables.p2_triggered_lore
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const facts = buildReviewFacts(assembled.promptVariables);
 
   while (true) {
     params.checkAbort();
@@ -307,18 +303,8 @@ export async function runCriticStageLoop(
       chapter,
       draftProse: activeVersion.contentMd,
       beats,
-      worldAndLoreFacts: [
-        worldAndLoreFacts,
-        assembled.promptVariables.anti_motif_directive
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
-      characterSnapshotsFacts: [
-        assembled.promptVariables.p1_character_cards_and_snapshots,
-        assembled.promptVariables.anti_info_leak_directive
-      ]
-        .filter(Boolean)
-        .join('\n\n'),
+      worldAndLoreFacts: facts.worldRulesAndLore,
+      characterSnapshotsFacts: facts.characterSnapshots,
       prevChapterTailSummary: prevTailSummary,
       povCharacterName: params.povCharacterName,
       nonPovCharacterNames: params.nonPovCharacterNames,
@@ -350,6 +336,7 @@ export async function runCriticStageLoop(
       passed: criticOut.report.passed,
       totalScore: criticOut.report.total_score,
       criticalCount: criticOut.report.criticalCount,
+      blockReason: criticOut.report.blockReason,
       timestamp: params.clock.nowMs()
     });
 
@@ -429,10 +416,7 @@ export async function runCriticStageLoop(
     if (retryCount >= params.maxCriticRetries) {
       input.repo.updateChapterStatus(chapter.id, 'critic_paused');
       chapter = input.repo.getChapter(chapter.id) ?? chapter;
-      const pauseReason =
-        criticOut.report.criticalCount > 0
-          ? `质检未通过（存在 ${criticOut.report.criticalCount} 项 critical 硬伤，得分 ${criticOut.report.total_score}/${params.passThreshold}）`
-          : `质检未通过（得分 ${criticOut.report.total_score} 低于阈值 ${params.passThreshold}，已自动返修 ${retryCount} 次）`;
+      const pauseReason = `质检未通过（${criticOut.report.blockReason}，已自动返修 ${retryCount} 次）`;
       params.checkpoint('critic', retryCount);
       return {
         paused: {

@@ -31,6 +31,57 @@ export type {
   SceneWriterOutput
 };
 
+/** The live single-pass writer and the A/B preview render the same prompt without doing I/O. */
+export function buildSinglePassWriterPrompt(
+  input: SceneWriterInput,
+  writerOverride?: { systemTemplate: string; userTemplate: string } | null,
+  beatText = formatSceneBeats(input.beats)
+) {
+  const minChapterWords = resolveMinChapterWords(
+    input.book.targetChapterWords,
+    input.wordToleranceRatio,
+    input.minChapterWords
+  );
+  const { minWords, maxWords } = computeWordRange(
+    input.book.targetChapterWords,
+    input.wordToleranceRatio,
+    minChapterWords
+  );
+  const beatsFormatted = `${beatText}\n\n【字数上限收束提醒】本章目标约 ${input.book.targetChapterWords} 字，请严格落在 ${minWords}–${maxWords} 字内；进入收尾节拍请果断落钩，避免发散超长。`;
+
+  const prompt = buildProseWriterPrompt({
+    povMode: input.book.povMode,
+    bannedPhrasesList: input.promptVariables.banned_phrases_list,
+    minWords,
+    maxWords,
+    styleFewShotSamples: input.promptVariables.style_few_shot_samples,
+    dynamicStyleSamples: input.promptVariables.dynamic_style_samples,
+    dnaHookProtectionDirective:
+      input.promptVariables.dna_hook_protection_directive,
+    antiMotifDirective: input.promptVariables.anti_motif_directive,
+    antiInfoLeakDirective: input.promptVariables.anti_info_leak_directive,
+    p0WorldRules: input.promptVariables.p0_world_rules,
+    p2TriggeredLore: input.promptVariables.p2_triggered_lore,
+    p1CharacterCardsAndSnapshots:
+      input.promptVariables.p1_character_cards_and_snapshots,
+    p2RollingSummaries: input.promptVariables.p2_rolling_summaries,
+    p3RagMemories: input.promptVariables.p3_rag_memories,
+    p1OpenForeshadowing: input.promptVariables.p1_open_foreshadowing,
+    prevChapterTailProse: input.promptVariables.prev_chapter_tail_prose,
+    chapterIndex: input.chapter.chapterIndex,
+    chapterTitle: input.chapter.title,
+    chapterBeatsFormatted: beatsFormatted,
+    humanFeedback: input.humanFeedback,
+    ...(writerOverride
+      ? {
+          systemTemplateOverride: writerOverride.systemTemplate,
+          userTemplateOverride: writerOverride.userTemplate
+        }
+      : {})
+  });
+  return { prompt, beatsFormatted, minChapterWords, maxWords };
+}
+
 export class SceneWriter {
   private readonly runtime: SceneWriterRuntime;
 
@@ -59,49 +110,10 @@ export class SceneWriter {
       return writeSegmentedImpl(this.runtime, input);
     }
 
-    const minChapterWords = resolveMinChapterWords(
-      input.book.targetChapterWords,
-      input.wordToleranceRatio,
-      input.minChapterWords
-    );
-    const { minWords, maxWords } = computeWordRange(
-      input.book.targetChapterWords,
-      input.wordToleranceRatio,
-      minChapterWords
-    );
-    const beatsFormatted = `${formatSceneBeats(input.beats)}\n\n【字数上限收束提醒】本章目标约 ${input.book.targetChapterWords} 字，请严格落在 ${minWords}–${maxWords} 字内；进入收尾节拍请果断落钩，避免发散超长。`;
-
     const writerOverride = this.runtime.promptResolver?.resolve('prose_scene_writer');
-    const prompt = buildProseWriterPrompt({
-      povMode: input.book.povMode,
-      bannedPhrasesList: input.promptVariables.banned_phrases_list,
-      minWords,
-      maxWords,
-      styleFewShotSamples: input.promptVariables.style_few_shot_samples,
-      dynamicStyleSamples: input.promptVariables.dynamic_style_samples,
-      dnaHookProtectionDirective:
-        input.promptVariables.dna_hook_protection_directive,
-      antiMotifDirective: input.promptVariables.anti_motif_directive,
-      antiInfoLeakDirective: input.promptVariables.anti_info_leak_directive,
-      p0WorldRules: input.promptVariables.p0_world_rules,
-      p2TriggeredLore: input.promptVariables.p2_triggered_lore,
-      p1CharacterCardsAndSnapshots:
-        input.promptVariables.p1_character_cards_and_snapshots,
-      p2RollingSummaries: input.promptVariables.p2_rolling_summaries,
-      p3RagMemories: input.promptVariables.p3_rag_memories,
-      p1OpenForeshadowing: input.promptVariables.p1_open_foreshadowing,
-      prevChapterTailProse: input.promptVariables.prev_chapter_tail_prose,
-      chapterIndex: input.chapter.chapterIndex,
-      chapterTitle: input.chapter.title,
-      chapterBeatsFormatted: beatsFormatted,
-      humanFeedback: input.humanFeedback,
-      ...(writerOverride
-        ? {
-            systemTemplateOverride: writerOverride.systemTemplate,
-            userTemplateOverride: writerOverride.userTemplate
-          }
-        : {})
-    });
+    const { prompt, beatsFormatted, minChapterWords, maxWords } = buildSinglePassWriterPrompt(
+      input, writerOverride
+    );
 
     const streamed = await consumeSceneStream(this.runtime, {
       systemPrompt: prompt.systemPrompt,

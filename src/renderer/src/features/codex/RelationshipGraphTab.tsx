@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw, Save, X } from 'lucide-react';
-import type { CharacterRelationship } from '@shared/types/domain';
+import type { CharacterRelationship, CharacterSnapshotRecord } from '@shared/types/domain';
 import { Badge } from '@renderer/components/Badge';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { useWorkspaceStore } from '@renderer/stores/useWorkspaceStore';
@@ -9,6 +9,8 @@ import {
   EMPTY_CHARACTERS
 } from '@renderer/lib/emptyBookArrays';
 import { getApi } from '@renderer/lib/ipc';
+
+type RelationshipFrame = Pick<CharacterSnapshotRecord, 'effectiveChapterIndex' | 'relationshipsJson'>;
 
 interface GraphEdge {
   fromId: string;
@@ -112,8 +114,8 @@ export function RelationshipGraphTab() {
 
   const [asOfChapter, setAsOfChapter] = useState(maxChapter);
   const [isPlayingTimeline, setIsPlayingTimeline] = useState(false);
-  const [edges, setEdges] = useState<GraphEdge[]>([]);
-  const [reloadNonce, setReloadNonce] = useState(0);
+  const [timelines, setTimelines] = useState(new Map<string, RelationshipFrame[]>());
+  const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingEdge, setEditingEdge] = useState<GraphEdge | null>(null);
   const [editLabel, setEditLabel] = useState('');
@@ -125,62 +127,62 @@ export function RelationshipGraphTab() {
 
   useEffect(() => {
     setAsOfChapter(maxChapter);
+    setEditingEdge(null);
+    setIsPlayingTimeline(false);
   }, [maxChapter]);
 
   useEffect(() => {
     if (!isPlayingTimeline) return;
-    const timer = window.setInterval(() => {
-      setAsOfChapter((prev) => {
-        if (prev >= maxChapter) {
-          setIsPlayingTimeline(false);
-          return maxChapter;
-        }
-        return prev + 1;
-      });
-    }, 900);
-    return () => window.clearInterval(timer);
-  }, [isPlayingTimeline, maxChapter]);
-
-  useEffect(() => {
-    if (!bookId || characters.length === 0) {
-      setEdges([]);
+    if (asOfChapter >= maxChapter) {
+      setIsPlayingTimeline(false);
       return;
     }
+    const timer = window.setTimeout(() => setAsOfChapter(asOfChapter + 1), 900);
+    return () => window.clearTimeout(timer);
+  }, [isPlayingTimeline, asOfChapter, maxChapter]);
+
+  useEffect(() => {
+    if (!bookId) return;
+    // Moving the slider should not fetch every character history over IPC on every tick.
     let cancelled = false;
     void (async () => {
-      const nextEdges: GraphEdge[] = [];
+      const next = new Map<string, RelationshipFrame[]>();
       for (const ch of characters) {
+        if (cancelled) return;
         try {
-          const snaps = await getApi().getCharacterSnapshots({
-            bookId,
-            characterId: ch.id
-          });
-          const effective = snaps
-            .filter((s) => s.effectiveChapterIndex <= asOfChapter)
-            .sort((a, b) => b.effectiveChapterIndex - a.effectiveChapterIndex)[0];
-          if (!effective) continue;
-          const rels = JSON.parse(effective.relationshipsJson) as CharacterRelationship[];
-          for (const rel of rels) {
-            if (!characters.some((c) => c.id === rel.targetId)) continue;
-            nextEdges.push({
-              fromId: ch.id,
-              toId: rel.targetId,
-              score: rel.attitudeScore,
-              label: rel.label || `${rel.attitudeScore}`
-            });
-          }
+          const snaps = await getApi().getCharacterSnapshots({ bookId, characterId: ch.id });
+          next.set(ch.id, snaps
+            .map(({ effectiveChapterIndex, relationshipsJson }) => ({ effectiveChapterIndex, relationshipsJson }))
+            .sort((a, b) => b.effectiveChapterIndex - a.effectiveChapterIndex));
         } catch {
-          // skip invalid snapshot JSON
+          // A missing character should not hide the rest of the graph.
         }
       }
-      if (!cancelled) {
-        setEdges(nextEdges);
-      }
+      if (!cancelled) setTimelines(next);
     })();
     return () => {
       cancelled = true;
     };
-  }, [bookId, characters, asOfChapter, reloadNonce]);
+  }, [bookId, characters]);
+
+  const edges = useMemo(() => {
+    const result: GraphEdge[] = [];
+    const ids = new Set(characters.map((c) => c.id));
+    for (const [fromId, frames] of timelines) {
+      const frame = frames.find((s) => s.effectiveChapterIndex <= asOfChapter);
+      if (!frame || !ids.has(fromId)) continue;
+      try {
+        const rels = JSON.parse(frame.relationshipsJson) as CharacterRelationship[];
+        for (const rel of rels) {
+          if (!ids.has(rel.targetId)) continue;
+          result.push({ fromId, toId: rel.targetId, score: rel.attitudeScore, label: rel.label || `${rel.attitudeScore}` });
+        }
+      } catch {
+        // An invalid frame must not cause a later snapshot to leak into an earlier chapter.
+      }
+    }
+    return result;
+  }, [characters, timelines, asOfChapter]);
 
   const width = 760;
   const height = 400;
@@ -235,9 +237,10 @@ export function RelationshipGraphTab() {
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
   const handleSaveEdge = async () => {
-    if (!bookId || !editingEdge || !editLabel.trim()) return;
+    if (!bookId || !editingEdge || !editLabel.trim() || saving) return;
+    setSaving(true);
     try {
-      await getApi().updateCharacterRelationship({
+      const saved = await getApi().updateCharacterRelationship({
         bookId,
         fromCharacterId: editingEdge.fromId,
         toCharacterId: editingEdge.toId,
@@ -245,11 +248,18 @@ export function RelationshipGraphTab() {
         label: editLabel.trim(),
         attitudeScore: editScore
       });
+      const { characterId, effectiveChapterIndex, relationshipsJson } = saved;
+      setTimelines((prev) => {
+        const frames = (prev.get(characterId) ?? []).filter((s) => s.effectiveChapterIndex !== effectiveChapterIndex);
+        frames.push({ effectiveChapterIndex, relationshipsJson });
+        return new Map(prev).set(characterId, frames.sort((a, b) => b.effectiveChapterIndex - a.effectiveChapterIndex));
+      });
       setEditingEdge(null);
-      setReloadNonce((n) => n + 1);
-      pushToast('ok', '关系连线已更新并写入角色快照');
+      pushToast('ok', `关系已写入第 ${effectiveChapterIndex} 章快照`);
     } catch (error) {
       pushToast('danger', error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -311,8 +321,10 @@ export function RelationshipGraphTab() {
             type="button"
             onClick={() => {
               if (!isPlayingTimeline && asOfChapter >= maxChapter) setAsOfChapter(0);
+              setEditingEdge(null);
               setIsPlayingTimeline((v) => !v);
             }}
+            disabled={saving}
             className="nf-btn-ghost inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px]"
             data-testid="graph-timeline-play-btn"
             title="播放时间轴演化"
@@ -322,10 +334,16 @@ export function RelationshipGraphTab() {
           </button>
           <input
             type="range"
+            aria-label="关系图章号"
+            disabled={saving}
             min={0}
             max={maxChapter}
             value={asOfChapter}
-            onChange={(e) => setAsOfChapter(Number(e.target.value))}
+            onChange={(e) => {
+              setIsPlayingTimeline(false);
+              setEditingEdge(null);
+              setAsOfChapter(Number(e.target.value));
+            }}
             className="nf-range w-24"
           />
           <span className="font-mono-data w-7 text-right">#{asOfChapter}</span>
@@ -339,25 +357,31 @@ export function RelationshipGraphTab() {
           data-testid="graph-edge-editor"
         >
           <span className="font-medium">
-            {nodeById.get(editingEdge.fromId)?.name} → {nodeById.get(editingEdge.toId)?.name}
+            第 {asOfChapter} 章 · {nodeById.get(editingEdge.fromId)?.name} → {nodeById.get(editingEdge.toId)?.name}
           </span>
           <input
             value={editLabel}
+            aria-label="关系标签"
+            maxLength={40}
+            disabled={saving}
             onChange={(e) => setEditLabel(e.target.value)}
             className="nf-input w-28 px-2 py-1 text-xs"
             placeholder="关系标签"
           />
           <input
             type="number"
+            aria-label="态度分"
+            disabled={saving}
             min={-100}
             max={100}
             value={editScore}
-            onChange={(e) => setEditScore(Math.max(-100, Math.min(100, Number(e.target.value) || 0)))}
+            onChange={(e) => setEditScore(Math.max(-100, Math.min(100, Math.round(Number(e.target.value) || 0))))}
             className="nf-input font-mono-data w-20 px-2 py-1 text-xs"
           />
           <button
             type="button"
             onClick={() => void handleSaveEdge()}
+            disabled={saving || !editLabel.trim()}
             className="nf-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
           >
             <Save size={11} />
@@ -366,6 +390,7 @@ export function RelationshipGraphTab() {
           <button
             type="button"
             onClick={() => setEditingEdge(null)}
+            disabled={saving}
             className="nf-btn-ghost p-1"
             aria-label="取消"
           >
@@ -444,6 +469,8 @@ export function RelationshipGraphTab() {
                   opacity={isHighlighted ? 0.94 : 0.16}
                   style={{ cursor: 'pointer', transition: 'opacity 180ms ease' }}
                   onClick={() => {
+                    if (saving) return;
+                    setIsPlayingTimeline(false);
                     setEditingEdge(edge);
                     setEditLabel(edge.label);
                     setEditScore(edge.score);
@@ -455,7 +482,8 @@ export function RelationshipGraphTab() {
                     x2={to.x}
                     y2={to.y}
                     stroke={stroke}
-                    strokeWidth={isHighlighted ? 1.8 : 1}
+                    strokeWidth={isHighlighted ? 1.2 + Math.abs(edge.score) / 50 : 1}
+                    style={{ transition: 'stroke-width 180ms ease, stroke 180ms ease' }}
                     strokeDasharray={edge.score < 0 ? '4,4' : undefined}
                   />
                   <rect

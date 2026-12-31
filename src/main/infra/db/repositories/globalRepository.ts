@@ -34,6 +34,7 @@ import type {
 import { maskApiKeyPreview } from '@main/infra/security/logRedactor';
 import { runInTransaction, type SqliteDatabase } from '../sqliteConnection';
 import {
+  encodeRouteOptions,
   mapProviderMeta,
   mapRouteRow,
   parseJsonSafe,
@@ -409,6 +410,8 @@ export class GlobalRepository implements GlobalRepositoryPort {
           number | null,
           number | null,
           string,
+          string,
+          string,
           number
         ]
       >(
@@ -416,8 +419,8 @@ export class GlobalRepository implements GlobalRepositoryPort {
           role,
           primary_provider_id, primary_model, primary_temperature, primary_max_output_tokens, primary_thinking_json,
           fallback_provider_id, fallback_model, fallback_temperature, fallback_max_output_tokens, fallback_thinking_json,
-          updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          primary_options_json, fallback_options_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(role) DO UPDATE SET
           primary_provider_id = excluded.primary_provider_id,
           primary_model = excluded.primary_model,
@@ -429,6 +432,8 @@ export class GlobalRepository implements GlobalRepositoryPort {
           fallback_temperature = excluded.fallback_temperature,
           fallback_max_output_tokens = excluded.fallback_max_output_tokens,
           fallback_thinking_json = excluded.fallback_thinking_json,
+          primary_options_json = excluded.primary_options_json,
+          fallback_options_json = excluded.fallback_options_json,
           updated_at = excluded.updated_at`
       )
       .run(
@@ -443,6 +448,8 @@ export class GlobalRepository implements GlobalRepositoryPort {
         route.fallback?.temperature ?? null,
         route.fallback?.maxOutputTokens ?? null,
         JSON.stringify(route.fallback?.thinking ?? {}),
+        encodeRouteOptions(route.primary),
+        encodeRouteOptions(route.fallback),
         now
       );
   }

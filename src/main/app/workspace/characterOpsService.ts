@@ -246,7 +246,7 @@ export function exportCharacterV3JsonImpl(
 }
 
 export function updateCharacterRelationshipImpl(
-  ctx: OpenedBookContext,
+  ctx: Pick<OpenedBookContext, 'repo'>,
   input: {
     bookId: string;
     fromCharacterId: string;
@@ -260,10 +260,14 @@ export function updateCharacterRelationshipImpl(
   if (!char) {
     throw new PipelineStateError(`Character "${input.fromCharacterId}" not found.`);
   }
-  const existing = ctx.repo
-    .listCharacterSnapshots(input.fromCharacterId)
-    .filter((s) => s.effectiveChapterIndex <= Math.max(0, input.asOfChapterIndex))
-    .sort((a, b) => b.effectiveChapterIndex - a.effectiveChapterIndex)[0];
+  const targetChar = ctx.repo.getCharacter(input.toCharacterId);
+  if (!targetChar) {
+    throw new PipelineStateError('目标角色已不存在，请刷新关系图。');
+  }
+  // Reading as of K can inherit an earlier state. A write at K must never change it.
+  const chapterIndex = input.asOfChapterIndex;
+  const existing = ctx.repo.getLatestSnapshotBeforeChapter(input.fromCharacterId, chapterIndex + 1);
+  const exact = existing?.effectiveChapterIndex === chapterIndex ? existing : null;
   let rels: Array<{
     targetId: string;
     targetName?: string;
@@ -273,16 +277,17 @@ export function updateCharacterRelationshipImpl(
   if (existing) {
     try {
       rels = JSON.parse(existing.relationshipsJson);
-      if (!Array.isArray(rels)) rels = [];
     } catch {
-      rels = [];
+      throw new PipelineStateError('角色关系快照无法解析，已取消保存以保护历史记录。');
+    }
+    if (!Array.isArray(rels) || rels.some((rel) => typeof rel?.targetId !== 'string')) {
+      throw new PipelineStateError('角色关系快照格式异常，已取消保存以保护历史记录。');
     }
   }
-  const targetChar = ctx.repo.getCharacter(input.toCharacterId);
   const idx = rels.findIndex((r) => r.targetId === input.toCharacterId);
   const updatedItem = {
     targetId: input.toCharacterId,
-    ...(targetChar ? { targetName: targetChar.name } : {}),
+    targetName: targetChar.name,
     attitudeScore: input.attitudeScore,
     label: input.label
   };
@@ -292,10 +297,9 @@ export function updateCharacterRelationshipImpl(
     rels.push(updatedItem);
   }
   return ctx.repo.upsertCharacterSnapshot({
-    id: existing?.id ?? `snap-${randomUUID().slice(0, 12)}`,
+    id: exact?.id ?? `snap-${randomUUID().slice(0, 12)}`,
     characterId: input.fromCharacterId,
-    effectiveChapterIndex:
-      existing?.effectiveChapterIndex ?? Math.max(0, input.asOfChapterIndex),
+    effectiveChapterIndex: chapterIndex,
     location: existing?.location ?? '',
     powerRealm: existing?.powerRealm ?? '',
     physicalMentalStatus: existing?.physicalMentalStatus ?? '',
@@ -305,7 +309,7 @@ export function updateCharacterRelationshipImpl(
     asymmetricBeliefsJson: existing?.asymmetricBeliefsJson ?? '[]',
     permanentTraitsJson: existing?.permanentTraitsJson ?? '[]',
     isAlive: existing?.isAlive ?? true,
-    sourceChapterId: existing?.sourceChapterId ?? null
+    sourceChapterId: exact?.sourceChapterId ?? null
   });
 }
 

@@ -118,6 +118,33 @@ export class ModelRouter {
     this.staticRoutes.set(route.role, route);
   }
 
+  /** A paid comparison must not silently retry or change providers between candidates. */
+  async generateTextOnce(
+    role: AgentRole,
+    binding: ModelBinding,
+    request: LlmBaseRequest
+  ): Promise<LlmTextResponse> {
+    const provider = this.resolveEnabledProvider(binding.providerId);
+    const adapter = this.resolveAdapter(provider.providerType, binding.model);
+    const startedAt = this.clock.nowMs();
+    let result: LlmTextResponse;
+    try {
+      request.abortSignal?.throwIfAborted();
+      result = await adapter.generateText(provider, binding, request);
+    } catch (err) {
+      const error = classifyAiError(err, {
+        providerId: provider.id, model: binding.model,
+        abortSignal: request.abortSignal, secretsToRedact: [provider.apiKey]
+      });
+      this.recordFailure(role, provider.id, binding.model, Math.max(0, this.clock.nowMs() - startedAt),
+        error.code, request, error.usage, error.costUsd);
+      throw error;
+    }
+    this.recordSuccess(role, result.providerId, result.model, result.usage, result.costUsd,
+      Math.max(0, this.clock.nowMs() - startedAt), request);
+    return result;
+  }
+
   async generateTextForRole(
     role: AgentRole,
     request: LlmBaseRequest

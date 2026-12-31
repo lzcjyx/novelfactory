@@ -527,6 +527,7 @@ export const PipelineStreamEventSchema = z.discriminatedUnion('type', [
     passed: z.boolean(),
     totalScore: z.number().min(0).max(100),
     criticalCount: z.number().int().nonnegative(),
+    blockReason: z.string().nullable().optional(),
     timestamp: z.number().int()
   }),
   z.object({

@@ -1,5 +1,7 @@
 import type { BookRecord, VolumeRecord } from '@shared/types/domain';
 
+export const EVAL_WORD_RANGE = { minWords: 700, maxWords: 1100 } as const;
+
 export interface EvalFixtureChapter {
   chapterIndex: number;
   title: string;

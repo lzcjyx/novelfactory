@@ -50,6 +50,21 @@ export interface ContextAssemblyResult {
   promptVariables: AssembledPromptVariables;
 }
 
+/** Keep per-chapter constraints in the user message, outside the cached writer prefix. */
+export function buildReviewFacts(vars: AssembledPromptVariables, includeWorldRules = true) {
+  return {
+    worldRulesAndLore: [
+      includeWorldRules && vars.p0_world_rules,
+      vars.p2_triggered_lore,
+      vars.anti_motif_directive
+    ].filter(Boolean).join('\n\n'),
+    characterSnapshots: [
+      vars.p1_character_cards_and_snapshots,
+      vars.anti_info_leak_directive
+    ].filter(Boolean).join('\n\n')
+  };
+}
+
 export interface ParsedStyleProfile {
   toneDescription?: string;
   fewShotSamples?: string[];

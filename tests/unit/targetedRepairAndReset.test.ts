@@ -356,6 +356,11 @@ describe('P0: Targeted Critic Repair, Max Output Tokens & Beat Reset Streaming',
 
     // 1. Happy path: 1 localized hunk -> compact prompt, untouched paragraphs byte-preserved, no onTextDelta pollution
     const seenPrompts: string[] = [];
+    const constraints = {
+      ...basePromptVars,
+      anti_info_leak_directive: '沈烬还不知道账本所在',
+      anti_motif_directive: '暂避：檐角薄霜'
+    };
     const textDeltas: string[] = [];
     const warnings: string[] = [];
     const patchWriter = new SceneWriter(
@@ -373,7 +378,7 @@ describe('P0: Targeted Critic Repair, Max Output Tokens & Beat Reset Streaming',
     const patched = await patchWriter.repairDraft({
       book,
       chapter,
-      promptVariables: basePromptVars,
+      promptVariables: constraints,
       beats: [],
       originalDraft: prose,
       criticIssues: [
@@ -397,6 +402,8 @@ describe('P0: Targeted Critic Repair, Max Output Tokens & Beat Reset Streaming',
     expect(patched.repairMode).toBe('targeted_patch');
     expect(seenPrompts).toHaveLength(1);
     expect(seenPrompts[0]).toContain('局部定点修补');
+    expect(seenPrompts[0]).toContain(constraints.anti_info_leak_directive);
+    expect(seenPrompts[0]).toContain(constraints.anti_motif_directive);
     expect(seenPrompts[0]).not.toContain('第80段');
     expect(patched.contentMd).toContain('沈烬举起左手敲了敲桌面');
     expect(patched.contentMd).not.toContain('沈烬举起右手敲了敲桌面');
@@ -408,7 +415,10 @@ describe('P0: Targeted Critic Repair, Max Output Tokens & Beat Reset Streaming',
     // 2. Anomalous bloated patch triggers safe full-rewrite fallback while accumulating hunk cost/usage
     let callNo = 0;
     const bloatWriter = new SceneWriter(
-      makeFakeLlm(async function* () {
+      makeFakeLlm(async function* (_role, req) {
+        expect(req.userPrompt).toContain(constraints.anti_info_leak_directive);
+        expect(req.userPrompt).toContain(constraints.anti_motif_directive);
+        expect(req.systemPrompt).not.toContain(constraints.anti_info_leak_directive);
         callNo += 1;
         if (callNo === 1) {
           const bloated = '膨胀句。'.repeat(200);
@@ -433,7 +443,7 @@ describe('P0: Targeted Critic Repair, Max Output Tokens & Beat Reset Streaming',
     const fellBack = await bloatWriter.repairDraft({
       book,
       chapter,
-      promptVariables: basePromptVars,
+      promptVariables: constraints,
       beats: [],
       originalDraft: prose,
       criticIssues: [

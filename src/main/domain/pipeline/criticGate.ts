@@ -5,6 +5,7 @@ import {
 } from '@main/domain/prompts';
 import { analyzeStyle } from '@main/domain/style/styleGuard';
 import { LONG_CHAPTER_WORD_THRESHOLD } from '@shared/presets/genres';
+import { decideCriticPass, DEFAULT_CRITIC_THRESHOLD } from './criticDecision';
 import {
   CriticReportSchema,
   normalizeCriticReportPayload,
@@ -42,6 +43,7 @@ export interface CriticGateInput {
 export interface EvaluatedCriticReport extends CriticReport {
   passThreshold: number;
   criticalCount: number;
+  blockReason: string | null;
   localRuleReport: StyleGuardReport;
   betaReaderReport?: BetaReaderReport | null;
 }
@@ -80,7 +82,7 @@ export class CriticGate {
   ) {}
 
   async evaluate(input: CriticGateInput): Promise<CriticGateOutput> {
-    const passThreshold = input.passThreshold ?? 75;
+    const passThreshold = input.passThreshold ?? DEFAULT_CRITIC_THRESHOLD;
     const effectiveMinWordCount = resolveEffectiveMinWordCount(input);
 
     // Step 4a: Deterministic local style & rule pre-check (zero LLM tokens)
@@ -159,21 +161,13 @@ export class CriticGate {
         : expandNote;
     }
 
-    // Deterministically enforce blocking gate regardless of LLM self-reported `passed`.
-    const criticalCount = enforcedIssues.filter(
-      (issue) => issue.severity === 'critical'
-    ).length;
-    const enforcedPassed =
-      response.data.total_score >= passThreshold && criticalCount === 0;
-
     return {
       report: {
         ...response.data,
         issues: enforcedIssues,
         overall_repair_prompt: overallRepairPrompt,
-        passed: enforcedPassed,
+        ...decideCriticPass({ total_score: response.data.total_score, issues: enforcedIssues }, passThreshold),
         passThreshold,
-        criticalCount,
         localRuleReport
       },
       model: response.model,

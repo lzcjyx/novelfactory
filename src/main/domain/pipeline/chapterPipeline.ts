@@ -15,6 +15,7 @@ import type { ChapterVersionRecord, PipelineStage } from '@shared/types/domain';
 import { abortableSleep, normalizeDelayMs, type SleepFn } from './abortableSleep';
 import { BeatPlanner } from './beatPlanner';
 import { BetaReader } from './betaReader';
+import { DEFAULT_CRITIC_THRESHOLD } from './criticDecision';
 import { CriticGate, type EvaluatedCriticReport } from './criticGate';
 import {
   buildWriterStreamCallbacks,
@@ -85,7 +86,7 @@ export class ChapterPipeline {
   }
 
   async runChapter(input: ChapterPipelineRunInput): Promise<ChapterPipelineResult> {
-    const passThreshold = input.options?.passThreshold ?? 75;
+    const passThreshold = input.options?.passThreshold ?? DEFAULT_CRITIC_THRESHOLD;
     const maxCriticRetries = input.options?.maxCriticRetries ?? 1;
     const inputBudgetTokens = input.options?.inputBudgetTokens ?? 16_000;
     const wordToleranceRatio = input.options?.wordToleranceRatio ?? 0.25;

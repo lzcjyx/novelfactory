@@ -33,6 +33,18 @@ export interface EvalOocIssueDetail {
   explanation: string;
 }
 
+export function summarizeOocIssues(issues: readonly EvalOocIssueDetail[]) {
+  const groups = new Map<string, { count: number; chapters: Set<number> }>();
+  for (const issue of issues) {
+    const key = `${issue.severity}/${issue.category}`;
+    const group = groups.get(key) ?? { count: 0, chapters: new Set<number>() };
+    group.count++;
+    group.chapters.add(issue.chapterIndex);
+    groups.set(key, group);
+  }
+  return Array.from(groups, ([key, { count, chapters }]) => ({ key, count, chapters: [...chapters] }));
+}
+
 export interface EvalRecallDiagnostic {
   queryChapterIndex: number;
   seedId: string;
@@ -52,6 +64,7 @@ export interface EvalCheckpointChapterRecord {
   summaryShort: string;
   oocIssues: EvalOocIssueDetail[];
   ragRetrievedChapters: number[];
+  recallDiagnostics?: EvalRecallDiagnostic[];
   triggeredLoreTitles: string[];
   stickyActiveTitles: string[];
   suppressedLoreIds: string[];
@@ -68,10 +81,13 @@ export interface EvalCheckpointChapterRecord {
   repairMode?: 'targeted_patch' | 'full_rewrite';
   repairCostUsd?: number;
   repairNote?: string;
+  initialBlockReason?: string | null;
+  finalBlockReason?: string | null;
 }
 
 export interface EvalCheckpointPayload {
   version: 1;
+  protocol?: string;
   label: string;
   mode: 'mock' | 'real';
   model: string;
@@ -79,6 +95,44 @@ export interface EvalCheckpointPayload {
   budgetLimitUsd: number;
   updatedAt: string;
   completedChapters: EvalCheckpointChapterRecord[];
+  memory?: ReturnType<typeof captureEvalMemory>;
+}
+
+// Save the current state once per checkpoint, not a copy of every ledger per chapter.
+// Re-indexing prose alone loses the extractor's summary chunks, tokenization and item history.
+export function captureEvalMemory(repo: BookRepositoryPort, volumeId: string) {
+  const volume = repo.getVolume(volumeId);
+  if (!volume) throw new Error('Eval volume unavailable while saving checkpoint.');
+  return {
+    volume: { id: volume.id, outlineStatus: volume.outlineStatus, summaryText: volume.summaryText },
+    foreshadowing: repo.listForeshadowing(),
+    timeline: repo.listTimelineEvents(),
+    items: repo.listUniqueItems?.() ?? [],
+    loreCandidates: repo.listLoreCandidates(),
+    arcs: repo.listAllArcChunkSummaries(),
+    chunks: repo.listMemoryChunks().map(({ embeddingBlob, ...chunk }) => ({
+      ...chunk,
+      embeddingBase64: embeddingBlob ? Buffer.from(embeddingBlob).toString('base64') : null
+    }))
+  };
+}
+
+export function restoreEvalMemory(repo: BookRepositoryPort, memory: ReturnType<typeof captureEvalMemory>) {
+  repo.transaction(() => {
+    const { id, ...patch } = memory.volume;
+    repo.updateVolume(id, patch);
+    for (const seed of memory.foreshadowing) repo.upsertForeshadowing(seed);
+    for (const event of memory.timeline) repo.createTimelineEvent(event);
+    for (const item of memory.items) repo.upsertUniqueItem?.(item);
+    for (const candidate of memory.loreCandidates) repo.upsertLoreCandidate(candidate);
+    for (const arc of memory.arcs) repo.createArcChunkSummary(arc);
+    for (const { embeddingBase64, ...chunk } of memory.chunks) {
+      repo.upsertMemoryChunk({
+        ...chunk,
+        embeddingBlob: embeddingBase64 ? Buffer.from(embeddingBase64, 'base64') : null
+      });
+    }
+  });
 }
 
 export const EVAL_LORE_ENTRIES: LoreEntryRecord[] = [
@@ -129,7 +183,7 @@ export function saveEvalCheckpointAtomic(
 
 export function validateCheckpointCompatibility(
   ckpt: EvalCheckpointPayload,
-  expected: { mode: 'mock' | 'real'; model: string; totalChapters: number }
+  expected: { mode: 'mock' | 'real'; model: string; totalChapters: number; protocol?: string }
 ): void {
   if (ckpt.mode !== expected.mode) {
     throw new Error(
@@ -145,6 +199,9 @@ export function validateCheckpointCompatibility(
     throw new Error(
       `Checkpoint chapter count mismatch: saved ${ckpt.totalChapters}, requested ${expected.totalChapters}. Pass --fresh to restart.`
     );
+  }
+  if (expected.protocol && ckpt.protocol !== expected.protocol) {
+    throw new Error('Eval protocol mismatch (fixture, gate, repair or reranker). Use a new --label to keep the old checkpoint.');
   }
 }
 
@@ -284,7 +341,7 @@ export function seedEvalBookDatabase(
 
 export async function replayCompletedChapterIntoDb(
   repo: BookRepositoryPort,
-  retriever: HybridRetriever,
+  retriever: HybridRetriever | null,
   record: EvalCheckpointChapterRecord
 ): Promise<void> {
   const chId = `eval-ch-${record.sample.chapterIndex}`;
@@ -305,7 +362,7 @@ export async function replayCompletedChapterIntoDb(
   repo.updateChapter(chId, {
     summaryShort: record.summaryShort,
     wordCount,
-    status: 'approved'
+    status: record.stateExtractStatus === 'ok' ? 'finalized' : 'approved'
   });
 
   if (record.charactersAfterChapter) {
@@ -347,7 +404,8 @@ export async function replayCompletedChapterIntoDb(
     repo.saveLoreActivationStateMap?.(record.loreActivationState);
   }
 
-  await retriever.indexTextChunks({
+  // Only fixtures without an index snapshot need to reconstruct their prose chunks.
+  await retriever?.indexTextChunks({
     sourceType: 'chapter_prose',
     sourceId: chId,
     chapterIndex: record.sample.chapterIndex,

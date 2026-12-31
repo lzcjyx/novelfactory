@@ -353,8 +353,9 @@ describe('Phase 3 Hardening, Workspace Lifecycle & Real ModelRouter Integration'
         }
         if (role === 'critic') {
           criticCalls += 1;
-          // Fail first 2 evaluations (ch1 initial + auto-repair -> paused_critic), pass afterwards
-          const fail = criticCalls <= 2;
+          // First pass fails on score/critical. The repair scores well but still leaks a secret.
+          const fail = criticCalls === 1;
+          const leaksAfterRepair = criticCalls === 2;
           return {
             data: req.schema.parse({
               total_score: fail ? 55 : 88,
@@ -365,7 +366,15 @@ describe('Phase 3 Hardening, Workspace Lifecycle & Real ModelRouter Integration'
                 pacing_and_transition: fail ? 14 : 22,
                 prose_style_and_pov: fail ? 15 : 18
               },
-              issues: fail
+              issues: leaksAfterRepair
+                ? [{
+                    severity: 'major',
+                    category: 'info_leak',
+                    quote: '林远说出了口令',
+                    explanation: '守卫尚未透露口令',
+                    fix_instruction: '改为试探'
+                  }]
+                : fail
                 ? [
                     {
                       severity: 'critical',
@@ -474,6 +483,9 @@ describe('Phase 3 Hardening, Workspace Lifecycle & Real ModelRouter Integration'
       options: { maxCriticRetries: 1, passThreshold: 75 }
     });
     expect(single.status).toBe('paused_critic');
+    expect(criticCalls).toBe(2);
+    expect(single.pauseReason).toContain('major/info_leak');
+    expect(single.pauseReason).not.toContain('低于阈值');
     expect(single.runId).toBeTruthy();
 
     // 2. pauseRun MUST NOT clobber paused_critic status!

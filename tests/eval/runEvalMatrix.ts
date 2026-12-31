@@ -5,6 +5,7 @@ import {
   extractNarrativeDnaZeroToken
 } from '../../src/main/domain/style/narrativeDna';
 import { analyzeStyle, countProseWords } from '../../src/main/domain/style';
+import { decideCriticPass, DEFAULT_CRITIC_THRESHOLD } from '../../src/main/domain/pipeline/criticDecision';
 import {
   buildBetaReaderPrompt,
   buildCriticPrompt,
@@ -19,7 +20,7 @@ import {
   normalizeCriticReportPayload
 } from '../../src/shared/contracts/pipeline';
 import type { ProviderType } from '../../src/shared/types/domain';
-import { EVAL_BOOK_FIXTURE } from './fixture';
+import { EVAL_BOOK_FIXTURE, EVAL_WORD_RANGE } from './fixture';
 
 interface MatrixVariantRow {
   variant: string;
@@ -32,6 +33,7 @@ interface MatrixVariantRow {
   criticAvgScore: number | null;
   betaAvgScore: number | null;
   repairedChapters?: number;
+  blockedChapters?: number[];
   repairIncrementalCostUsd?: number;
   cacheHitRate: number | null;
   totalWords: number;
@@ -100,7 +102,8 @@ async function runRealVariant(params: {
 }): Promise<MatrixVariantRow> {
   const binding = { providerId: params.provider.id, model: params.model, temperature: 0.7 };
   const mergedBanned = Array.from(new Set([...BANNED_PHRASES, ...params.dnaBanned]));
-  const passThreshold = params.passThreshold ?? 75;
+  const passThreshold = params.passThreshold ?? DEFAULT_CRITIC_THRESHOLD;
+  const blockedChapters: number[] = [];
   const drafts: string[] = [];
   let prevTail = '';
   let criticBeforeSum = 0;
@@ -118,8 +121,7 @@ async function runRealVariant(params: {
     const writerPrompt = buildProseWriterPrompt({
       povMode: EVAL_BOOK_FIXTURE.book.povMode,
       bannedPhrasesList: mergedBanned.join('、'),
-      minWords: 700,
-      maxWords: 1100,
+      ...EVAL_WORD_RANGE,
       styleFewShotSamples: params.dnaStyleBlock,
       dnaHookProtectionDirective: params.dnaHookProtectionDirective,
       p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
@@ -167,18 +169,18 @@ async function runRealVariant(params: {
     cachedTokens += draft.usage.cachedTokens + critic.usage.cachedTokens;
     costUsd += draft.costUsd + critic.costUsd;
 
-    if (params.withRepair && initialCriticScore < passThreshold) {
+    const decision = decideCriticPass(critic.data, passThreshold);
+    if (params.withRepair && !decision.passed) {
       repairedChapters += 1;
       console.log(
-        `[eval:matrix] ${params.label} · ch${ch.chapterIndex} critic ${initialCriticScore} < ${passThreshold}, repairing...`
+        `[eval:matrix] ${params.label} · ch${ch.chapterIndex} ${decision.blockReason}, repairing...`
       );
       const repairPrompt = buildCriticRepairPrompt({
         povMode: EVAL_BOOK_FIXTURE.book.povMode,
         bannedPhrasesList: mergedBanned.join('、'),
         styleFewShotSamples: params.dnaStyleBlock,
         p0WorldRules: EVAL_BOOK_FIXTURE.book.worldRulesJson,
-        minWords: 700,
-        maxWords: 1100,
+        ...EVAL_WORD_RANGE,
         targetChapterWords: EVAL_BOOK_FIXTURE.book.targetChapterWords,
         chapterIndex: ch.chapterIndex,
         chapterTitle: ch.title,
@@ -229,6 +231,7 @@ async function runRealVariant(params: {
       repairIncrementalCostUsd += deltaCost;
     }
 
+    if (!decideCriticPass(critic.data, passThreshold).passed) blockedChapters.push(ch.chapterIndex);
     const betaPrompt = buildBetaReaderPrompt({
       chapterIndex: ch.chapterIndex,
       chapterTitle: ch.title,
@@ -281,6 +284,7 @@ async function runRealVariant(params: {
     }),
     criticBeforeRepairAvg: params.withRepair ? Number((criticBeforeSum / n).toFixed(1)) : null,
     criticAvgScore: Number((criticSum / n).toFixed(1)),
+    blockedChapters,
     betaAvgScore: Number((betaSum / n).toFixed(1)),
     ...(params.withRepair
       ? {
@@ -383,7 +387,6 @@ async function main(): Promise<void> {
         dnaHookProtectionDirective,
         dnaBanned: dna.suggestedBannedPhrases,
         withRepair: true,
-        passThreshold: 75,
         targetFp
       });
       rows.push(repairRow);
@@ -491,6 +494,9 @@ async function main(): Promise<void> {
     `# Eval Matrix & Narrative DNA A/B Report (${mode}${withRepair ? ' · with-repair' : ''})`,
     '',
     `- 模型：\`${modelLabel}\``,
+    ...rows.filter((r) => r.blockedChapters?.length).map(
+      (r) => `- ${r.variant} 终稿未通过质检的章号：${r.blockedChapters!.join('、')}`
+    ),
     `- 参考 DNA 指纹：均句长 \`${targetFp.avgSentenceLength}\`，对话比 \`${Math.round(targetFp.dialogueRatio * 100)}%\``,
     `- 钩子保护条款：${dnaHookProtectionDirective ? '**已自动注入（防过度克制）**' : '未触发'}`,
     `- 生成时间：\`${new Date().toISOString()}\``,

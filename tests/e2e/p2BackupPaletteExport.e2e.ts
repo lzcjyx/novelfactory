@@ -177,6 +177,7 @@ test('P2: SQLite rolling backup & restore, Ctrl+K command palette + cross-chapte
     // 2. Global Ctrl+K Command Palette & Cross-Chapter Search/Replace
     await window.keyboard.press('Control+k');
     await expect(window.getByTestId('command-palette-modal')).toBeVisible();
+    await expect(window.getByTestId('palette-jump-input')).toBeFocused();
     // All 11 commands including FactoryView jump must be visible without typing a query
     await expect(window.getByTestId('palette-item-cmd-view-factory')).toBeVisible();
     await window.waitForTimeout(300);
@@ -233,6 +234,8 @@ test('P2: SQLite rolling backup & restore, Ctrl+K command palette + cross-chapte
     await window.keyboard.press('Control+Shift+h');
     await window.getByTestId('replace-find-input').fill('太玄宗');
     await window.getByTestId('replace-with-input').fill('星陨阁');
+    await expect(window.getByTestId('replace-find-input')).toHaveValue('太玄宗');
+    await expect(window.getByTestId('replace-with-input')).toHaveValue('星陨阁');
     await window.getByTestId('replace-include-titles-checkbox').check();
     await window.getByTestId('replace-preview-btn').click();
     await expect(window.getByTestId('replace-hit-1')).toBeVisible({ timeout: 10_000 });

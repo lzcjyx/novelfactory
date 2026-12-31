@@ -20,6 +20,7 @@ import {
 import { ElectronRuntimeInfoAdapter, SystemClockAdapter } from '@main/infra/runtimeInfo';
 import { ElectronSecretVault } from '@main/infra/security/secretVault';
 import { formatCornerQuotedTitle } from '@shared/utils/formatQuotedTitle';
+import { IPC_CHANNELS } from '@shared/contracts/channels';
 
 let globalDb: SqliteDatabase | null = null;
 let workspaceManager: BookWorkspaceManager | null = null;
@@ -135,6 +136,13 @@ app.whenReady().then(async () => {
     modelRouter,
     clock,
     onPipelineEvent: broadcastPipelineEvent,
+    onLocalMirrorStatus: (status) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+          win.webContents.send(IPC_CHANNELS.BOOK_LOCAL_MIRROR_STATUS, status);
+        }
+      }
+    },
     onVectorIndexProgress: broadcastVectorProgress
   });
 
@@ -339,7 +347,7 @@ app.on('before-quit', (event) => {
     return;
   }
   workspaceManager.abortActiveRuns();
-  if (!workspaceManager.hasDirtyOpenedBooks()) {
+  if (!workspaceManager.hasDirtyOpenedBooks() && !workspaceManager.localMirror.hasPending()) {
     isQuitBackupDone = true;
     return;
   }
@@ -353,9 +361,15 @@ app.on('before-quit', (event) => {
     const timer = setTimeout(resolveTimeout, 4000);
     timer.unref?.();
   });
-  void Promise.race([wm.backupAllOpened('quit', { onlyDirty: true }), timeout])
+  const flush = Promise.all([
+    wm.backupAllOpened('quit', { onlyDirty: true }).catch((error) => {
+      console.error('[backup] quit online backup failed:', error);
+    }),
+    wm.localMirror.flushPending()
+  ]);
+  void Promise.race([flush, timeout])
     .catch((err) => {
-      console.error('[backup] quit online backup failed:', err);
+      console.error('[mirror] quit flush failed:', err);
     })
     .finally(() => {
       isQuitBackupDone = true;

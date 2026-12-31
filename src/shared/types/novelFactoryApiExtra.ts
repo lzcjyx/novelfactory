@@ -1,3 +1,7 @@
+import type { LocalMirrorInput, LocalMirrorStatus } from '../contracts/localMirror';
+import type {
+  AdoptPromptTrial, PreparePromptTrial, PromptTrialPreview, PromptTrialRef, PromptTrialResult, RunPromptTrial
+} from '../contracts/promptTrial';
 import type {
   AgentRouteConfig,
   AsymmetricBelief,
@@ -197,6 +201,8 @@ export type NovelFactoryApiExtra = {
 
   // Git-friendly plain-text mirror archive
   exportGitMirror: (input: { bookId: string }) => Promise<ManuscriptExportResult>;
+  localMirror: (input: LocalMirrorInput) => Promise<LocalMirrorStatus>;
+  onLocalMirrorStatus: (listener: (status: LocalMirrorStatus) => void) => () => void;
 
   // V6 P1: Workshop Chat & CodeMirror Ghost Text completion
   workshopChatSend: (input: {
@@ -378,6 +384,10 @@ export type NovelFactoryApiExtra = {
   }) => Promise<{ bannedPhrases: string[] }>;
 
   // Prompt Library
+  preparePromptTrial: (input: PreparePromptTrial) => Promise<PromptTrialPreview>;
+  runPromptTrial: (input: RunPromptTrial) => Promise<PromptTrialResult>;
+  cancelPromptTrial: (input: PromptTrialRef) => Promise<void>;
+  adoptPromptTrial: (input: AdoptPromptTrial) => Promise<{ versionNo: number }>;
   listPromptTemplates: (input?: {
     bookId?: string | null;
   }) => Promise<PromptLibraryEntryView[]>;

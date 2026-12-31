@@ -30,6 +30,7 @@ import {
   uploadBytesToWebDavImpl
 } from '@main/app/workspace/webdavSyncService';
 import { generateImageAssetImpl } from '@main/app/workspace/imageGenService';
+import { updateCharacterRelationshipImpl } from '@main/app/workspace/characterOpsService';
 import { extractNarrativeDnaZeroToken } from '@main/domain/style/narrativeDna';
 import { buildOpmlOutline, buildPrintableBookHtml } from '@main/infra/formats/opmlAndPdfExporter';
 import type { OpenedBookContext } from '@main/app/workspace/types';
@@ -67,6 +68,46 @@ function makeBookRepo(id: string, title: string) {
 }
 
 describe('V6 P2: Series, Off-Peak, Gemini Cache, Batch JSONL, .anfskill, OPML/PDF, WebDAV & ImageGen', () => {
+  it('edits the selected chapter without rewriting an inherited relationship or future snapshots', () => {
+    const { db, repo } = makeBookRepo('book', '关系演进');
+    try {
+      for (const id of ['a', 'b', 'c']) {
+        repo.upsertCharacter({
+          id, name: id, roleTier: 'major', aliasesJson: '[]', coreCardV2Json: '{}',
+          avatarPng: null, arcPlanJson: '{}', isActive: true
+        });
+      }
+      const other = { targetId: 'c', label: '同僚', attitudeScore: 20, note: '同乡' };
+      const original = repo.upsertCharacterSnapshot({
+        id: 'early', characterId: 'a', effectiveChapterIndex: 1, location: '旧城', powerRealm: '凡人',
+        physicalMentalStatus: '负伤', inventoryJson: '["铜秤"]', knownSecretsJson: '["暗号"]',
+        permanentTraitsJson: '["旧伤"]', asymmetricBeliefsJson: '[]', isAlive: true, sourceChapterId: null,
+        relationshipsJson: JSON.stringify([{ targetId: 'b', label: '死敌', attitudeScore: -80, note: '旧怨' }, other])
+      });
+      const future = repo.upsertCharacterSnapshot({
+        ...original, id: 'future', effectiveChapterIndex: 7, location: '新城', relationshipsJson: '[]'
+      });
+      const edit = { bookId: 'book', fromCharacterId: 'a', toCharacterId: 'b', asOfChapterIndex: 4, label: '合作', attitudeScore: 30 };
+      const changed = updateCharacterRelationshipImpl({ repo }, edit);
+      expect(changed.effectiveChapterIndex).toBe(4);
+      expect(changed.id).not.toBe(original.id);
+      expect(changed).toMatchObject({ location: '旧城', inventoryJson: original.inventoryJson, permanentTraitsJson: original.permanentTraitsJson });
+      expect(JSON.parse(changed.relationshipsJson)).toEqual([
+        expect.objectContaining({ label: '合作', attitudeScore: 30, note: '旧怨' }), other
+      ]);
+      const second = updateCharacterRelationshipImpl({ repo }, { ...edit, attitudeScore: 45 });
+      expect(second.id).toBe(changed.id);
+      expect(JSON.parse(second.relationshipsJson)[0].attitudeScore).toBe(45);
+      expect(repo.listCharacterSnapshots('a')).toEqual([original, second, future]);
+      expect(() => updateCharacterRelationshipImpl({ repo }, { ...edit, toCharacterId: 'missing' })).toThrow();
+      repo.upsertCharacterSnapshot({ ...future, relationshipsJson: '{broken' });
+      expect(() => updateCharacterRelationshipImpl({ repo }, { ...edit, asOfChapterIndex: 8 })).toThrow();
+      expect(repo.listCharacterSnapshots('a').at(-1)?.relationshipsJson).toBe('{broken');
+    } finally {
+      db.close();
+    }
+  });
+
   it('applies global migration v4, links Series books, and syncs entities across books with dedupe', () => {
     const g = makeGlobalRepo();
     const b1 = makeBookRepo('b-src', '雾都前传');

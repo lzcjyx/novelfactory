@@ -95,6 +95,13 @@ export function App() {
   const bootstrap = useWorkspaceStore((s) => s.bootstrap);
   const subscribePipelineEvents = useWorkspaceStore((s) => s.subscribePipelineEvents);
 
+  useEffect(() => getApi().onLocalMirrorStatus((event) => {
+    if (event.phase !== 'conflict' && event.phase !== 'error') return;
+    const name = useWorkspaceStore.getState().books.find((book) => book.id === event.bookId)?.title;
+    const reason = event.phase === 'conflict' ? '检测到外部改动，已保留冲突文件' : '本地镜像同步失败';
+    pushToast('warn', `${name ? `《${name}》` : ''}${reason}。请在「工厂与设置 → 本地存储」查看。`);
+  }), [pushToast]);
+
   useEffect(() => {
     void checkIpcHealth();
     void bootstrap();

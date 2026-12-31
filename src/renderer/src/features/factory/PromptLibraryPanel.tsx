@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, Columns2, History, RotateCcw, Save, Sparkles } from 'lucide-react';
+import { BookOpen, Columns2, History, RotateCcw, Save, Sparkles, Split } from 'lucide-react';
+import type { TrialTemplate } from '@shared/contracts/promptTrial';
+import { PromptTrialPanel } from './PromptTrialPanel';
 import type {
   PromptLibraryEntryView,
   PromptPresetId,
@@ -20,7 +22,7 @@ const PRESET_OPTIONS: ReadonlyArray<{ id: PromptPresetId; label: string }> = [
   { id: 'jinjiang_emotion', label: '晋江群像 / 情感拉扯' }
 ];
 
-export function PromptLibraryPanel() {
+export function PromptLibraryPanel({ inputBudgetTokens }: { inputBudgetTokens: number }) {
   const pushToast = useAppStore((s) => s.pushToast);
   const bookId = useWorkspaceStore((s) => s.bookState?.book.id ?? null);
   const bookTitle = useWorkspaceStore((s) => s.bookState?.book.title ?? null);
@@ -33,6 +35,7 @@ export function PromptLibraryPanel() {
   const [presetDraft, setPresetDraft] = useState<PromptPresetId>('baseline');
   const [noteDraft, setNoteDraft] = useState('');
   const [showDiff, setShowDiff] = useState(false);
+  const [trialDraft, setTrialDraft] = useState<TrialTemplate | null>(null);
   const [history, setHistory] = useState<PromptTemplateHistoryRecord[]>([]);
   const [isBusy, setIsBusy] = useState(false);
 
@@ -173,6 +176,25 @@ export function PromptLibraryPanel() {
     }
   };
 
+  if (trialDraft && bookId) {
+    return (
+      <PromptTrialPanel
+        bookId={bookId}
+        bookTitle={bookTitle ?? ''}
+        inputBudgetTokens={inputBudgetTokens}
+        draft={trialDraft}
+        presets={PRESET_OPTIONS}
+        onClose={() => setTrialDraft(null)}
+        onAdopt={async (versionNo) => {
+          await loadEntries('book');
+          setScope('book');
+          setTrialDraft(null);
+          pushToast('ok', `已保存本书写手模板 v${versionNo}，未修改章节正文。`);
+        }}
+      />
+    );
+  }
+
   return (
     <section
       className="nf-panel space-y-4 p-5"
@@ -283,6 +305,18 @@ export function PromptLibraryPanel() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {activeEntry.promptKey === 'prose_scene_writer' && (
+                  <button
+                    type="button"
+                    disabled={!bookId || isBusy}
+                    title={bookId ? '使用同一章上下文对比两套写手模板' : '请先打开一本书'}
+                    onClick={() => setTrialDraft({ presetId: presetDraft, systemTemplate: systemDraft, userTemplate: userDraft })}
+                    data-testid="open-prompt-trial"
+                    className="nf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+                  >
+                    <Split size={12} />同章 A/B 试跑
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowDiff((prev) => !prev)}

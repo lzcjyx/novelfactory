@@ -85,7 +85,6 @@ export function CommandPaletteModal() {
 
   const [jumpQuery, setJumpQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const jumpInputRef = useRef<HTMLInputElement | null>(null);
   const activeJumpItemRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -94,11 +93,6 @@ export function CommandPaletteModal() {
       return;
     }
     setActiveIndex(0);
-    if (mode === 'jump') {
-      const timer = window.setTimeout(() => jumpInputRef.current?.focus(), 20);
-      return () => window.clearTimeout(timer);
-    }
-    return undefined;
   }, [showCommandPalette, mode]);
 
   useEffect(() => {
@@ -500,7 +494,7 @@ export function CommandPaletteModal() {
               <div className="flex items-center gap-2.5">
                 <Search size={15} style={{ color: 'var(--text-muted)' }} className="shrink-0" />
                 <input
-                  ref={jumpInputRef}
+                  autoFocus
                   value={jumpQuery}
                   onChange={(e) => setJumpQuery(e.target.value)}
                   onKeyDown={handleJumpKeyDown}

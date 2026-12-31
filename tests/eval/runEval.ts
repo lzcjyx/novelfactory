@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { OpenAICompatAdapter } from '../../src/main/infra/ai/openAiCompatAdapter';
 import { lookupDefaultModelPricing } from '../../src/shared/contracts/ai';
@@ -9,22 +9,23 @@ import type {
 } from '../../src/shared/types/domain';
 import {
   buildBetaReaderPrompt,
-  buildCriticPrompt,
   buildProseWriterPrompt
 } from '../../src/main/domain/prompts';
 import { ContextAssembler } from '../../src/main/domain/memory/contextAssembler';
+import { buildReviewFacts } from '../../src/main/domain/memory/contextFormatters';
+import { CriticGate } from '../../src/main/domain/pipeline/criticGate';
 import { LoreMatcher } from '../../src/main/domain/memory/loreMatcher';
 import { SceneWriter } from '../../src/main/domain/pipeline/sceneWriter';
 import { StateExtractor } from '../../src/main/domain/pipeline/stateExtractor';
 import { buildStyleAuditV2Report } from '../../src/main/domain/style';
 import {
   BetaReaderReportSchema,
-  CriticReportSchema,
-  normalizeCriticReportPayload
+  type SceneBeat
 } from '../../src/shared/contracts/pipeline';
 import {
   EVAL_BOOK_FIXTURE,
   EVAL_FORESHADOWING_SEEDS,
+  EVAL_WORD_RANGE,
   getEvalChapters,
   type EvalFixtureChapter
 } from './fixture';
@@ -40,13 +41,16 @@ import {
   EVAL_LORE_ENTRIES,
   buildFallbackSummary,
   buildRecallDiagnostics,
+  captureEvalMemory,
   createOpenAiCompatLlmClient,
   findTermsInText,
   generateTextViaStream,
   loadEvalCheckpoint,
   replayCompletedChapterIntoDb,
+  restoreEvalMemory,
   saveEvalCheckpointAtomic,
   seedEvalBookDatabase,
+  summarizeOocIssues,
   validateCheckpointCompatibility,
   type EvalCheckpointChapterRecord,
   type EvalCheckpointPayload,
@@ -58,6 +62,8 @@ import {
   formatEvalMarkdown,
   type EvalSummaryReport
 } from './metrics';
+
+const EVAL_BANNED_PHRASES = ['嘴角勾起一抹弧度', '眼神微眯', '空气仿佛凝固了'];
 
 function parseArg(name: string, fallback?: string): string | undefined {
   const prefix = `--${name}=`;
@@ -121,9 +127,7 @@ async function runClosedLoopEval(params: {
   resumedFromChapter: number;
 }> {
   const { mode, label, chapters, budgetLimitUsd, checkpointPath, resume, fresh, withRepair, useRerank } = params;
-  if (fresh && existsSync(checkpointPath)) {
-    rmSync(checkpointPath, { force: true });
-  }
+  if (resume && fresh) throw new Error('Choose either --resume or --fresh, not both.');
 
   let adapter: OpenAICompatAdapter | null = null;
   let provider: {
@@ -170,12 +174,18 @@ async function runClosedLoopEval(params: {
   }
 
   const binding = { providerId: 'eval-provider', model, temperature: 0.7 };
+  const rerankModel = process.env['EVAL_RERANK_MODEL'];
+  const rerankBaseUrl = process.env['EVAL_RERANK_BASE_URL'] ?? process.env['EVAL_BASE_URL'] ?? '';
+  const rerankLabel = mode === 'real' && useRerank && rerankModel && rerankBaseUrl ? rerankModel : 'off';
+  const protocol = `v9p2:repair=${withRepair}:rerank=${rerankLabel}`;
   const existingCkpt = resume ? loadEvalCheckpoint(checkpointPath) : null;
+  if (resume && !existingCkpt) throw new Error('No checkpoint to resume. Use --fresh to start a new run.');
   const completedRecords: EvalCheckpointChapterRecord[] = [];
   let resumedFromChapter = 0;
 
   if (existingCkpt) {
     validateCheckpointCompatibility(existingCkpt, {
+      protocol,
       mode,
       model: modelLabel,
       totalChapters: chapters.length
@@ -195,11 +205,8 @@ async function runClosedLoopEval(params: {
     const repo = new BookRepository(db);
     const { book, volume } = seedEvalBookDatabase(repo, chapters, budgetLimitUsd);
     const retriever = new HybridRetriever(repo);
-    let rerankLabel = 'off';
     if (useRerank && mode === 'real') {
-      const rerankModel = process.env['EVAL_RERANK_MODEL'];
       const rerankApiKey = process.env['EVAL_RERANK_API_KEY'] ?? process.env['EVAL_API_KEY'] ?? '';
-      const rerankBaseUrl = process.env['EVAL_RERANK_BASE_URL'] ?? process.env['EVAL_BASE_URL'] ?? '';
       if (rerankModel && rerankBaseUrl) {
         retriever.setRerankerClient(
           new OpenAICompatRerankerClient(
@@ -216,7 +223,6 @@ async function runClosedLoopEval(params: {
             { providerId: 'eval-reranker', model: rerankModel }
           )
         );
-        rerankLabel = rerankModel;
       } else {
         console.warn('[eval] --rerank specified without EVAL_RERANK_MODEL / EVAL_RERANK_BASE_URL; continuing without reranker.');
       }
@@ -231,41 +237,43 @@ async function runClosedLoopEval(params: {
       ? new StateExtractor(evalLlmClient, { chunkBuilder: retriever })
       : null;
     const evalWriter = evalLlmClient ? new SceneWriter(evalLlmClient) : null;
+    const criticGate = evalLlmClient ? new CriticGate(evalLlmClient) : null;
+    const { minWords, maxWords } = EVAL_WORD_RANGE;
+    const wordToleranceRatio = (maxWords - book.targetChapterWords) / book.targetChapterWords;
 
-    // On both fresh and resumed runs, query only the chapters indexed before this one.
+    // Replay the original evidence, not another (potentially billed) reranker request.
     const plantedProseByChapter = new Map<number, string>();
-    const recordRecall = async (queryChapterIndex: number): Promise<void> => {
-      const diagnostics = await buildRecallDiagnostics({
-        retriever,
-        plantedProseByChapter,
-        queryChapterIndex,
-        seeds: EVAL_FORESHADOWING_SEEDS
-      });
-      recallDiagnostics.push(...diagnostics);
-    };
-
-    // Replay already-completed chapters from checkpoint into SQLite + retriever + LoreMatcher state.
+    let spentUsd = 0;
     for (const rec of completedRecords) {
-      await recordRecall(rec.sample.chapterIndex);
-      await replayCompletedChapterIntoDb(repo, retriever, rec);
+      spentUsd += rec.sample.costUsd;
+      recallDiagnostics.push(...(rec.recallDiagnostics ?? []));
+      await replayCompletedChapterIntoDb(repo, existingCkpt?.memory ? null : retriever, rec);
       plantedProseByChapter.set(rec.sample.chapterIndex, rec.sample.prose);
     }
+    if (existingCkpt?.memory) restoreEvalMemory(repo, existingCkpt.memory);
 
     const persistCheckpoint = (): void => {
       const payload: EvalCheckpointPayload = {
         version: 1,
+        protocol,
         label,
         mode,
         model: modelLabel,
         totalChapters: chapters.length,
         budgetLimitUsd,
         updatedAt: new Date().toISOString(),
+        memory: captureEvalMemory(repo, volume.id),
         completedChapters: completedRecords
       };
       saveEvalCheckpointAtomic(checkpointPath, payload);
     };
 
     for (let idx = completedRecords.length; idx < chapters.length; idx += 1) {
+      // Soft, chapter-level budget: never start a new chapter after reaching the limit.
+      if (Number(spentUsd.toFixed(8)) >= budgetLimitUsd) {
+        console.warn(`[eval] budget reached after ${idx} chapters; raise --budget and --resume to continue.`);
+        break;
+      }
       const ch = chapters[idx]!;
       const chapterRecord = repo.getChapterByIndex(ch.chapterIndex)!;
       const start = Date.now();
@@ -306,14 +314,20 @@ async function runClosedLoopEval(params: {
         (l) => l.title
       );
 
-      await recordRecall(ch.chapterIndex);
+      const chapterRecall = await buildRecallDiagnostics({
+        retriever,
+        plantedProseByChapter,
+        queryChapterIndex: ch.chapterIndex,
+        seeds: EVAL_FORESHADOWING_SEEDS
+      });
+      recallDiagnostics.push(...chapterRecall);
 
-      const softWrapUpNote = `\n\n【字数上限收束提醒】目标约 900 字（700–1100 字），进入收尾请果断落钩，避免超过 1100 字。`;
+      const softWrapUpNote = `\n\n【字数上限收束提醒】目标约 ${book.targetChapterWords} 字（${minWords}–${maxWords} 字），进入收尾请果断落钩，避免超过 ${maxWords} 字。`;
       const writerPrompt = buildProseWriterPrompt({
         povMode: book.povMode,
         bannedPhrasesList: assembled.promptVariables.banned_phrases_list,
-        minWords: 700,
-        maxWords: 1100,
+        minWords,
+        maxWords,
         styleFewShotSamples: assembled.promptVariables.style_few_shot_samples,
         dnaHookProtectionDirective:
           assembled.promptVariables.dna_hook_protection_directive,
@@ -342,6 +356,8 @@ async function runClosedLoopEval(params: {
       let repairMode: 'targeted_patch' | 'full_rewrite' | undefined;
       let repairCostUsd = 0;
       let repairNote: string | undefined;
+      let initialBlockReason: string | null = null;
+      let finalBlockReason: string | null = null;
       let betaReport: BetaReaderReport | null = null;
       let promptTokens = 2800 + ch.chapterIndex * 120;
       let cachedTokens = ch.chapterIndex === 1 ? 0 : 1400 + ch.chapterIndex * 60;
@@ -350,7 +366,7 @@ async function runClosedLoopEval(params: {
       let stateExtractStatus: 'ok' | 'fallback' | 'mock' = 'mock';
       let stateExtractError: string | undefined;
 
-      if (mode === 'real' && adapter && provider) {
+      if (mode === 'real' && adapter && provider && criticGate) {
         console.log(`[eval] running ch${ch.chapterIndex}/${chapters.length} (${model})...`);
         const draft = await withTransientRetry(`ch${ch.chapterIndex}:write`, () =>
           generateTextViaStream(adapter!, provider!, binding, {
@@ -361,80 +377,56 @@ async function runClosedLoopEval(params: {
         );
         prose = draft.text;
 
-        const criticWorldFacts = [
-          assembled.promptVariables.p0_world_rules,
-          assembled.promptVariables.p2_triggered_lore,
-          assembled.promptVariables.anti_motif_directive
-        ]
-          .filter(Boolean)
-          .join('\n\n');
-        const criticCharacterFacts = [
-          assembled.promptVariables.p1_character_cards_and_snapshots,
-          assembled.promptVariables.anti_info_leak_directive
-        ]
-          .filter(Boolean)
-          .join('\n\n');
-        const buildEvalCriticPrompt = (draftProse: string) =>
-          buildCriticPrompt({
-            passThreshold: 75,
-            povMode: book.povMode,
-            worldAndLoreFacts: criticWorldFacts,
-            characterSnapshotsFacts: criticCharacterFacts,
-            chapterBeatsFormatted: ch.outlineBrief,
-            prevChapterTailSummary:
-              assembled.promptVariables.p2_rolling_summaries || prevTail.slice(-200),
-            localRuleWarnings: '无',
-            chapterIndex: ch.chapterIndex,
-            draftProse
-          });
-        const initialCriticPrompt = buildEvalCriticPrompt(prose);
-        let critic = await withTransientRetry(`ch${ch.chapterIndex}:critic`, () =>
-          adapter!.generateStructuredJson(provider!, binding, {
-            systemPrompt: initialCriticPrompt.systemPrompt,
-            userPrompt: initialCriticPrompt.userPrompt,
-            schema: CriticReportSchema,
-            normalize: normalizeCriticReportPayload
-          })
-        );
-        initialCriticScore = critic.data.total_score;
-        initialOocCount = critic.data.issues.filter(
+        const beats: SceneBeat[] = [{
+          beat_index: 1,
+          scene_location: '以本章细纲为准',
+          pov_character: '林渊',
+          characters_present: ['林渊', '苏砚'],
+          goal_and_conflict: ch.outlineBrief,
+          information_delta: '按本章信息差边界推进，严禁提前泄底。',
+          forbidden_spoilers: [],
+          target_words: book.targetChapterWords
+        }];
+        const facts = buildReviewFacts(assembled.promptVariables);
+        // The eval client already retries transient JSON failures. Use the production
+        // pre-check and gate for both passes, including hard minimum length violations.
+        const review = (draftProse: string) => criticGate.evaluate({
+          book,
+          chapter: chapterRecord,
+          draftProse,
+          beats,
+          worldAndLoreFacts: facts.worldRulesAndLore,
+          characterSnapshotsFacts: facts.characterSnapshots,
+          prevChapterTailSummary: assembled.promptVariables.p2_rolling_summaries || prevTail.slice(-200),
+          customBannedPhrases: EVAL_BANNED_PHRASES,
+          minWordCount: minWords,
+          wordToleranceRatio
+        });
+        let critic = await review(prose);
+        initialCriticScore = critic.report.total_score;
+        initialBlockReason = critic.report.blockReason;
+        initialOocCount = critic.report.issues.filter(
           (i) => i.category === 'ooc' || i.category === 'info_leak'
         ).length;
         promptTokens = draft.usage.promptTokens + critic.usage.promptTokens;
         cachedTokens = draft.usage.cachedTokens + critic.usage.cachedTokens;
         costUsd = draft.costUsd + critic.costUsd;
 
-        const hasMajorInfoLeak = critic.data.issues.some(
-          (i) => i.category === 'info_leak' && (i.severity === 'major' || i.severity === 'critical')
-        );
-        if (withRepair && evalWriter && (critic.data.total_score < 75 || hasMajorInfoLeak)) {
-          console.log(
-            `[eval] ch${ch.chapterIndex} triggering 1-pass repair (critic=${critic.data.total_score}, majorInfoLeak=${hasMajorInfoLeak})...`
-          );
+        if (withRepair && evalWriter && !critic.report.passed) {
+          console.log(`[eval] ch${ch.chapterIndex} triggering 1-pass repair: ${critic.report.blockReason}`);
           const repaired = await withTransientRetry(`ch${ch.chapterIndex}:repair`, () =>
             evalWriter.repairDraft({
               book,
               chapter: chapterRecord,
               promptVariables: assembled.promptVariables,
-              beats: [
-                {
-                  beat_index: 1,
-                  scene_location: '黑水驿',
-                  pov_character: '林渊',
-                  characters_present: ['林渊', '苏砚'],
-                  goal_and_conflict: ch.outlineBrief,
-                  information_delta: '按本章信息差边界推进，严禁提前泄底。',
-                  forbidden_spoilers: [],
-                  target_words: EVAL_BOOK_FIXTURE.book.targetChapterWords
-                }
-              ],
+              beats,
               originalDraft: prose,
-              criticIssues: critic.data.issues,
-              overallRepairPrompt: critic.data.overall_repair_prompt ?? null,
-              localRuleWarnings: [],
-              customBannedPhrases: ['嘴角勾起一抹弧度', '眼神微眯', '空气仿佛凝固了'],
-              minChapterWords: 700,
-              wordToleranceRatio: 0.25,
+              criticIssues: critic.report.issues,
+              overallRepairPrompt: critic.report.overall_repair_prompt ?? null,
+              localRuleWarnings: critic.report.localRuleReport.warnings,
+              customBannedPhrases: EVAL_BANNED_PHRASES,
+              minChapterWords: minWords,
+              wordToleranceRatio,
               autoExpandUnderLength: false
             })
           );
@@ -451,15 +443,7 @@ async function runClosedLoopEval(params: {
           cachedTokens += repaired.usage.cachedTokens;
           costUsd += repaired.costUsd;
 
-          const recheckPrompt = buildEvalCriticPrompt(prose);
-          critic = await withTransientRetry(`ch${ch.chapterIndex}:critic-recheck`, () =>
-            adapter!.generateStructuredJson(provider!, binding, {
-              systemPrompt: recheckPrompt.systemPrompt,
-              userPrompt: recheckPrompt.userPrompt,
-              schema: CriticReportSchema,
-              normalize: normalizeCriticReportPayload
-            })
-          );
+          critic = await review(prose);
           promptTokens += critic.usage.promptTokens;
           cachedTokens += critic.usage.cachedTokens;
           costUsd += critic.costUsd;
@@ -483,9 +467,10 @@ async function runClosedLoopEval(params: {
           })
         );
 
-        criticScore = critic.data.total_score;
-        criticPassed = critic.data.passed;
-        oocIssues = critic.data.issues
+        criticScore = critic.report.total_score;
+        criticPassed = critic.report.passed;
+        finalBlockReason = critic.report.blockReason;
+        oocIssues = critic.report.issues
           .filter((i) => i.category === 'ooc' || i.category === 'info_leak')
           .map((i) => ({
             chapterIndex: ch.chapterIndex,
@@ -506,7 +491,7 @@ async function runClosedLoopEval(params: {
           source: 'ai_initial',
           contentMd: prose,
           contextManifestJson: JSON.stringify(assembled.manifest),
-          criticReportJson: JSON.stringify(critic.data),
+          criticReportJson: JSON.stringify(critic.report),
           modelUsed: model,
           tokenUsageJson: JSON.stringify(draft.usage)
         });
@@ -608,6 +593,7 @@ async function runClosedLoopEval(params: {
         summaryShort,
         oocIssues,
         ragRetrievedChapters,
+        recallDiagnostics: chapterRecall,
         triggeredLoreTitles,
         stickyActiveTitles,
         suppressedLoreIds,
@@ -620,12 +606,15 @@ async function runClosedLoopEval(params: {
         antiInfoLeakInjected,
         initialCriticScore,
         initialOocCount,
+        initialBlockReason,
+        finalBlockReason,
         repairApplied,
         ...(repairMode ? { repairMode } : {}),
         repairCostUsd,
         ...(repairNote ? { repairNote } : {})
       };
       completedRecords.push(nextRecord);
+      spentUsd += costUsd;
       plantedProseByChapter.set(ch.chapterIndex, prose);
       persistCheckpoint();
 
@@ -652,12 +641,13 @@ async function main(): Promise<void> {
   const mode = (parseArg('mode', 'mock') === 'real' ? 'real' : 'mock') as 'mock' | 'real';
   const requestedChapters = Math.max(1, Math.min(10, Number(parseArg('chapters', '3')) || 3));
   const chapters = getEvalChapters(requestedChapters);
-  const budgetLimitUsd = Number(parseArg('budget', mode === 'mock' ? '0.02' : '5')) || 5;
+  const budgetLimitUsd = Number(parseArg('budget', mode === 'mock' ? '0.05' : '5'));
+  if (!Number.isFinite(budgetLimitUsd) || budgetLimitUsd <= 0) {
+    throw new Error('--budget must be a positive, finite USD amount.');
+  }
   const label = parseArg(
     'label',
-    mode === 'mock'
-      ? `v8p1-mock-${chapters.length}ch`
-      : `v8p1-real-${chapters.length}ch`
+    `v9p2-${mode}-${chapters.length}ch`
   )!;
   const outDir = resolve(process.cwd(), 'out/eval-reports');
   mkdirSync(outDir, { recursive: true });
@@ -671,7 +661,7 @@ async function main(): Promise<void> {
   const saveProse = !process.argv.includes('--no-save-prose');
   const baselinePath = parseArg('baseline');
 
-  const bannedPhrases = ['嘴角勾起一抹弧度', '眼神微眯', '空气仿佛凝固了'];
+  const bannedPhrases = EVAL_BANNED_PHRASES;
   const { modelLabel, rerankLabel, records, recallDiagnostics, resumedFromChapter } =
     await runClosedLoopEval({
       mode,
@@ -693,14 +683,8 @@ async function main(): Promise<void> {
     baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as EvalSummaryReport;
   }
 
-  let cumulativeCost = 0;
-  let budgetTrippedAtChapter: number | null = null;
-  for (const s of samples) {
-    cumulativeCost += s.costUsd;
-    if (budgetTrippedAtChapter === null && cumulativeCost >= budgetLimitUsd) {
-      budgetTrippedAtChapter = s.chapterIndex;
-    }
-  }
+  const cumulativeCost = Number(samples.reduce((sum, s) => sum + s.costUsd, 0).toFixed(8));
+  const budgetTrippedAtChapter = records.length < chapters.length ? records.length : null;
 
   const stickyLoreActivations = records.filter((r) => r.stickyActiveTitles.length > 0).length;
   const cooldownSkips = records.filter((r) => r.suppressedLoreIds.length > 0).length;
@@ -724,6 +708,10 @@ async function main(): Promise<void> {
       mode: r.repairMode ?? 'full_rewrite',
       beforeScore: r.initialCriticScore ?? r.sample.criticScore,
       afterScore: r.sample.criticScore,
+      beforeIssues: r.initialOocCount,
+      afterIssues: r.sample.oocIssueCount,
+      trigger: r.initialBlockReason,
+      passed: r.sample.criticPassed,
       costUsd: Number((r.repairCostUsd ?? 0).toFixed(4)),
       note: r.repairNote ?? ''
     }));
@@ -755,6 +743,11 @@ async function main(): Promise<void> {
     .filter((m) => m.suggestedBan)
     .map((m) => `${m.phrase}(${m.chapterCount}ch/${m.totalCount}x)`);
   const allOocIssues = records.flatMap((r) => r.oocIssues);
+  const issueBreakdown = summarizeOocIssues(allOocIssues);
+  const blockedChapters = records.filter((r) => !r.sample.criticPassed).map((r) => ({
+    chapterIndex: r.sample.chapterIndex,
+    reason: r.finalBlockReason
+  }));
 
   const longHorizon = {
     model: modelLabel,
@@ -784,9 +777,13 @@ async function main(): Promise<void> {
     repairDetails,
     totalRepairCostUsd: Number(totalRepairCostUsd.toFixed(6)),
     rerankLabel,
+    budgetLimitUsd,
+    cumulativeCost,
     budgetTrippedAtChapter,
     resumeCheckpointStage: budgetTrippedAtChapter ? 'write' : null,
     recallDiagnostics,
+    issueBreakdown,
+    blockedChapters,
     oocIssues: allOocIssues,
     chapterEvidence: records.map((r) => ({
       chapterIndex: r.sample.chapterIndex,
@@ -816,7 +813,9 @@ async function main(): Promise<void> {
     '',
     '## 长程闭环诊断与证据留存（V8 P1+）',
     '',
-    `- 模型：\`${modelLabel}\` · 真实闭环记忆：**已接入 ContextAssembler + StateExtractor + HybridRetriever**`,
+    `- 模型：\`${modelLabel}\` · ${mode === 'mock' ? '离线短样本，仅验证链路；字数、评分与费用不代表生成质量。' : '生产 CriticGate 初审与复审；评测保留未通过的终稿继续统计，不等于生产放行。'}`,
+    `- 终稿未通过质检：${blockedChapters.map((c) => `第 ${c.chapterIndex} 章：${c.reason}`).join('；') || '无'}`,
+    `- OOC / 信息差分项：${issueBreakdown.map((g) => `${g.key} ${g.count} 条（${g.chapters.length} 章）`).join('；') || '无'}`,
     `- 断点续跑：${resumedFromChapter >= chapters.length ? `已完成（${resumedFromChapter}/${chapters.length} 直接汇总）` : resumedFromChapter > 0 ? `自第 ${resumedFromChapter + 1} 章恢复` : '从第 1 章启动'}（checkpoint: \`${checkpointPath}\`）`,
     `- 状态抽取：成功 \`${stateExtractOkCount}\` / 回退 \`${stateExtractFallbackCount}\`（mock 模式跳过 LLM 抽取）`,
     `- V9 P1 约束注入：Anti-Motif \`${antiMotifCount}/${records.length}\` 章 · Anti-Info-Leak \`${antiInfoLeakCount}/${records.length}\` 章 · Reranker: \`${rerankLabel}\``,
@@ -824,7 +823,7 @@ async function main(): Promise<void> {
     `- 非专名母题诊断（排除角色/设定词条）：\`${nonEntityMotifs.length}\` 个${nonEntityMotifs.length > 0 ? `（${nonEntityMotifs.slice(0, 12).join('、')}）` : ''}`,
     `- 伏笔 RAG 召回（按埋种章）：全部 \`${recallHits}/${recallChecks}\`（${recallChecks ? ((recallHits / recallChecks) * 100).toFixed(1) + '%' : '未到召回章'}）；仅计已落原词可检项 \`${checkableRecallHits}/${checkableRecall.length}\``,
     `- LoreMatcher 跨章 Sticky 续激活：\`${stickyLoreActivations}\` 次；Cooldown 跳过：\`${cooldownSkips}\` 次`,
-    `- 预算熔断检查（阈值 \`$${budgetLimitUsd.toFixed(4)}\`）：${budgetTrippedAtChapter ? `第 **${budgetTrippedAtChapter}** 章触发，断点阶段 \`write\`` : '未触发（在预算内完成）'}`,
+    `- 章间软预算：已记录 $${cumulativeCost.toFixed(4)} / $${budgetLimitUsd.toFixed(4)}。${budgetTrippedAtChapter ? `第 ${budgetTrippedAtChapter} 章后已暂停；调高 --budget 并用 --resume 继续。` : '已完成。'}单章可超额，未计价请求不在内。`,
     '',
     '| 章节 | 标题 | 字数 | Critic | OOC | RAG召回章 | Sticky/触发词条 | 状态抽取 | 缓存命中 | 费用(USD) |',
     '| :---: | :--- | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |',
@@ -850,7 +849,7 @@ async function main(): Promise<void> {
       '',
       ...repairDetails.map(
         (d) =>
-          `- **第 ${d.chapterIndex} 章** [${d.mode}] Critic \`${d.beforeScore}→${d.afterScore}\` · 增耗 \`$${d.costUsd.toFixed(4)}\`${d.note ? ` · ${d.note}` : ''}`
+          `- **第 ${d.chapterIndex} 章** [${d.mode}] ${d.trigger} · Critic \`${d.beforeScore}→${d.afterScore}\` · OOC/信息差 ${d.beforeIssues}→${d.afterIssues} · 复审${d.passed ? '通过' : '未通过'} · 增耗 \`$${d.costUsd.toFixed(4)}\`${d.note ? ` · ${d.note}` : ''}`
       )
     );
   }

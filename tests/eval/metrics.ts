@@ -1,5 +1,10 @@
 import { analyzeStyle, buildStyleAuditV2Report, countProseWords } from '../../src/main/domain/style';
 import type { BetaReaderReport, EvalSampleResult } from './types';
+import { EVAL_WORD_RANGE } from './fixture';
+
+function hitsPromptRange(words: number): boolean {
+  return words >= EVAL_WORD_RANGE.minWords && words <= EVAL_WORD_RANGE.maxWords;
+}
 
 export interface EvalChapterSampleInput {
   chapterIndex: number;
@@ -25,6 +30,7 @@ export interface EvalSummaryReport {
   metrics: {
     oocRate: number;
     wordHitRate: number;
+    legacyWordHitRate: number;
     bannedPhraseRate: number;
     crossChapterMotifCount: number;
     avgSentenceLengthStdDev: number;
@@ -49,6 +55,7 @@ export function computeEvalSummary(params: {
   let totalWords = 0;
   let oocChapters = 0;
   let wordHits = 0;
+  let legacyWordHits = 0;
   let bannedChapters = 0;
   let totalPromptTokens = 0;
   let totalCachedTokens = 0;
@@ -69,7 +76,9 @@ export function computeEvalSummary(params: {
     const actualWords = countProseWords(s.prose);
     totalWords += actualWords;
     if (s.oocIssueCount > 0) oocChapters += 1;
-    if (style.wordCountDeviation?.withinTolerance ?? true) wordHits += 1;
+    const wordHit = hitsPromptRange(actualWords);
+    if (wordHit) wordHits += 1;
+    if (style.wordCountDeviation?.withinTolerance) legacyWordHits += 1;
     if (style.bannedPhraseHits.length > 0) bannedChapters += 1;
     totalPromptTokens += s.promptTokens;
     totalCachedTokens += s.cachedTokens;
@@ -85,7 +94,7 @@ export function computeEvalSummary(params: {
       chapterIndex: s.chapterIndex,
       title: s.title,
       wordCount: actualWords,
-      wordHit: style.wordCountDeviation?.withinTolerance ?? true,
+      wordHit,
       bannedHits: style.bannedPhraseHits.reduce((a, b) => a + b.count, 0),
       oocIssues: s.oocIssueCount,
       criticScore: s.criticScore,
@@ -116,6 +125,7 @@ export function computeEvalSummary(params: {
     metrics: {
       oocRate: Number((oocChapters / totalChapters).toFixed(3)),
       wordHitRate: Number((wordHits / totalChapters).toFixed(3)),
+      legacyWordHitRate: Number((legacyWordHits / totalChapters).toFixed(3)),
       bannedPhraseRate: Number((bannedChapters / totalChapters).toFixed(3)),
       crossChapterMotifCount: auditV2.motifs.filter((m) => m.suggestedBan).length,
       avgSentenceLengthStdDev: auditV2.fingerprint.sentenceLengthStdDev,
@@ -148,6 +158,10 @@ export function formatEvalMarkdown(
   };
   const m = report.metrics;
   const b = baseline?.metrics;
+  // Old reports used ±35%. Rescore their raw chapter counts, not their old pass flags.
+  const oldStrictPercent = baseline?.chapters?.length
+    ? 100 * baseline.chapters.filter((ch) => hitsPromptRange(ch.wordCount)).length / baseline.chapters.length
+    : null;
   const lines = [
     `# Eval Benchmark Report · ${report.label}`,
     '',
@@ -157,8 +171,9 @@ export function formatEvalMarkdown(
     '',
     '| Metric | Current | Baseline Delta |',
     '| :--- | ---: | ---: |',
-    `| OOC Rate | ${(m.oocRate * 100).toFixed(1)}% | ${delta(m.oocRate * 100, b ? b.oocRate * 100 : null, 1)}% |`,
-    `| Word Hit Rate | ${(m.wordHitRate * 100).toFixed(1)}% | ${delta(m.wordHitRate * 100, b ? b.wordHitRate * 100 : null, 1)}% |`,
+    `| OOC or info leak (chapters) | ${(m.oocRate * 100).toFixed(1)}% | ${delta(m.oocRate * 100, b ? b.oocRate * 100 : null, 1)}% |`,
+    `| Word Hit Rate (${EVAL_WORD_RANGE.minWords}–${EVAL_WORD_RANGE.maxWords}) | ${(m.wordHitRate * 100).toFixed(1)}% | ${delta(m.wordHitRate * 100, oldStrictPercent, 1)}% |`,
+    `| Legacy Word Hit Rate (±35%) | ${(m.legacyWordHitRate * 100).toFixed(1)}% | ${delta(m.legacyWordHitRate * 100, b ? (b.legacyWordHitRate ?? b.wordHitRate) * 100 : null, 1)}% |`,
     `| Banned Phrase Rate | ${(m.bannedPhraseRate * 100).toFixed(1)}% | ${delta(m.bannedPhraseRate * 100, b ? b.bannedPhraseRate * 100 : null, 1)}% |`,
     `| Cross-Chapter Motifs | ${m.crossChapterMotifCount} | ${delta(m.crossChapterMotifCount, b?.crossChapterMotifCount, 0)} |`,
     `| Sentence Length StdDev | ${m.avgSentenceLengthStdDev} | ${delta(m.avgSentenceLengthStdDev, b?.avgSentenceLengthStdDev, 2)} |`,

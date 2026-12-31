@@ -57,7 +57,7 @@ test.describe('V6 P2: Series Universe, Force Graph, Eco/Sync Panel & PDF/OPML Ex
           bookId: b1.book.id,
           fromCharacterId: c1.id,
           toCharacterId: c2.id,
-          asOfChapterIndex: 1,
+          asOfChapterIndex: 0,
           label: '死敌',
           attitudeScore: -60
         });
@@ -85,6 +85,31 @@ test.describe('V6 P2: Series Universe, Force Graph, Eco/Sync Panel & PDF/OPML Ex
       );
       expect(overflowGraph).toBe(false);
       await window.screenshot({ path: resolve(SCREENSHOT_DIR, 'v6p2-force-graph-1080.png') });
+
+      // Chapter 1 inherits the initial relationship. Changing it must not rewrite chapter 0.
+      const graph = window.getByTestId('relationship-graph-svg');
+      const slider = window.getByRole('slider', { name: '关系图章号' });
+      const editor = window.getByTestId('graph-edge-editor');
+      await expect(slider).toHaveValue('1');
+      await editor.getByLabel('关系标签').fill('暂时结盟');
+      await editor.getByLabel('态度分').fill('35');
+      await editor.getByRole('button', { name: '保存' }).click();
+      await expect(graph).toContainText('暂时结盟');
+      await slider.press('Home');
+      await expect(graph).toContainText('死敌');
+      await graph.getByText('死敌').click();
+      await expect(editor.getByLabel('态度分')).toHaveValue('-60');
+      await editor.getByLabel('关系标签').fill('未保存的改动');
+      await slider.press('End');
+      await expect(editor).toHaveCount(0);
+      await expect(graph).toContainText('暂时结盟');
+      await window.reload();
+      await window.getByTestId('nav-codex').click();
+      await window.getByTestId('codex-tab-graph').click();
+      await graph.getByText('暂时结盟').click();
+      await expect(editor.getByLabel('态度分')).toHaveValue('35');
+      await slider.press('Home');
+      await expect(graph).toContainText('死敌');
 
       // Factory Eco/Sync & Off-Peak & Batch JSONL panel
       await window.getByTestId('nav-factory').click();

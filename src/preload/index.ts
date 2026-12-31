@@ -62,6 +62,10 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_AUDIT_STYLE_V2, input),
   addBannedPhrase: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_ADD_BANNED_PHRASE, input),
+  preparePromptTrial: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROMPT_TRIAL_PREPARE, input),
+  runPromptTrial: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROMPT_TRIAL_RUN, input),
+  cancelPromptTrial: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROMPT_TRIAL_CANCEL, input),
+  adoptPromptTrial: (input) => ipcRenderer.invoke(IPC_CHANNELS.PROMPT_TRIAL_ADOPT, input),
   listPromptTemplates: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROMPT_LIST, input),
   savePromptTemplate: (input) =>
@@ -101,6 +105,12 @@ const api: NovelFactoryApi = {
     ipcRenderer.invoke(IPC_CHANNELS.CHAPTER_ADOPT_SWIPE, input),
   exportGitMirror: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.BOOK_EXPORT_GIT_MIRROR, input),
+  localMirror: (input) => ipcRenderer.invoke(IPC_CHANNELS.BOOK_LOCAL_MIRROR, input),
+  onLocalMirrorStatus: (listener) => {
+    const wrapped = (_event: IpcRendererEvent, data: Parameters<typeof listener>[0]) => listener(data);
+    ipcRenderer.on(IPC_CHANNELS.BOOK_LOCAL_MIRROR_STATUS, wrapped);
+    return () => { ipcRenderer.removeListener(IPC_CHANNELS.BOOK_LOCAL_MIRROR_STATUS, wrapped); };
+  },
   workshopChatSend: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.WORKSHOP_CHAT_SEND, input),
   workshopCreateLoreCandidate: (input) =>
